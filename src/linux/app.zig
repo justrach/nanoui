@@ -249,6 +249,7 @@ pub const App = struct {
         const w = try Window.create(self, options);
         errdefer w.close();
         try self.windows.append(self.gpa, w);
+        self.updateChrome();
         return w;
     }
 
@@ -257,7 +258,21 @@ pub const App = struct {
             _ = self.windows.orderedRemove(i);
             break;
         };
+        self.updateChrome();
         if (self.windows.items.len == 0 and self.options.quit_on_last_window_closed and self.running) self.quit();
+    }
+
+    /// Only change shared GTK chrome when every app window requests the same mode.
+    pub fn updateChrome(self: *App) void {
+        const appearance = @import("appearance.zig");
+        var common: ?bool = null;
+        for (self.windows.items) |window| {
+            const surface = window.surface orelse return appearance.setChrome(self, null);
+            const theme = surface.theme_override orelse surface.theme_chosen orelse return appearance.setChrome(self, null);
+            if (common) |dark| if (dark != theme.dark) return appearance.setChrome(self, null);
+            common = theme.dark;
+        }
+        appearance.setChrome(self, common);
     }
 
     pub fn run(self: *App) !void {

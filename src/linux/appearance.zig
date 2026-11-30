@@ -35,6 +35,39 @@ var scheme_cache: Scheme = .unset;
 var settings_dark: ?bool = null;
 var watchers: ?*Watch = null;
 
+const dark_property = "gtk-application-prefer-dark-theme";
+var chrome_owner: ?*anyopaque = null;
+var original_preference: bool = false;
+var writing_chrome = false;
+
+/// GtkSettings is shared. The app that changed it restores its original value.
+pub fn setChrome(owner: *anyopaque, forced: ?bool) void {
+    if (chrome_owner != null and chrome_owner != owner) return;
+    if (forced == null and chrome_owner == null) return;
+    if (!gtk.ready()) return;
+    const settings = gtk.api.gtk_settings_get_default() orelse return;
+    const current = gtkPreference(settings);
+    writing_chrome = true;
+    defer writing_chrome = false;
+    if (forced) |next| {
+        if (next == current) return;
+        if (chrome_owner == null) original_preference = current;
+        chrome_owner = owner;
+        gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(next)), @as(?*anyopaque, null));
+    } else {
+        chrome_owner = null;
+        settings_dark = null;
+        // Remove the app override so GTK follows future desktop changes.
+        gtk.api.gtk_settings_reset_property(settings, dark_property);
+    }
+}
+
+fn gtkPreference(settings: *anyopaque) bool {
+    var prefer: c_int = 0;
+    gtk.api.g_object_get(settings, dark_property, &prefer, @as(?*anyopaque, null));
+    return prefer != 0;
+}
+
 /// Whether the desktop asks for dark colors: `gtk_theme` (`GTK_THEME`), where
 /// set, as GTK itself reads it; else the portal's scheme; else GtkSettings.
 pub fn dark(gtk_theme: ?[]const u8) bool {
@@ -62,9 +95,8 @@ fn readSettings() bool {
     settings_reads += 1;
     if (!gtk.ready()) return false;
     const settings = gtk.api.gtk_settings_get_default() orelse return false;
-    var prefer: c_int = 0;
-    gtk.api.g_object_get(settings, "gtk-application-prefer-dark-theme", &prefer, @as(?*anyopaque, null));
-    if (prefer != 0) return true;
+    const prefer = if (chrome_owner != null) original_preference else gtkPreference(settings);
+    if (prefer) return true;
     var name: ?[*:0]u8 = null;
     gtk.api.g_object_get(settings, "gtk-theme-name", &name, @as(?*anyopaque, null));
     defer if (name) |n| gtk.api.g_free(n);
@@ -254,6 +286,7 @@ fn onSettingChanged(_: ?*anyopaque, _: ?[*:0]const u8, _: ?[*:0]const u8, _: ?[*
 }
 
 fn onSettingsChanged(_: ?*anyopaque, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) void {
+    if (writing_chrome) return;
     settings_dark = null;
     const watch: *Watch = @ptrCast(@alignCast(data.?));
     watch.notify(watch.ctx);

@@ -86,6 +86,40 @@ test "the view's theme choice draws that theme" {
     try testing.expect(p.seen != null);
 }
 
+test "GTK chrome follows a common fixed choice and restores the previous setting" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    const settings = gtk.api.gtk_settings_get_default().?;
+    const preference = "gtk-application-prefer-dark-theme";
+    var original: c_int = 0;
+    gtk.api.g_object_get(settings, preference, &original, @as(?*anyopaque, null));
+    const forced: c_int = if (original == 0) 1 else 0;
+    const theme = if (forced == 0) ui.Theme.light else ui.Theme.dark_theme;
+    const opposite = if (forced == 0) ui.Theme.dark_theme else ui.Theme.light;
+
+    var page: Themed = .{ .chosen = theme };
+    const first = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&page, Themed.view) } });
+    const surface = first.surface.?;
+    surface.size = .{ .w = 200, .h = 120 };
+    surface.frame();
+    var prefer: c_int = -1;
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(forced, prefer);
+
+    var other: Themed = .{ .chosen = theme };
+    const second = try app.newWindow(.{ .visible = false, .theme = opposite, .content = .{ .view = .init(&other, Themed.view) } });
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+    second.close();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(forced, prefer);
+
+    page.chosen = null;
+    surface.frame();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+}
+
 fn emit(obj: *anyopaque, signal: [*:0]const u8, args: anytype) void {
     const emit_signal: *const fn (*anyopaque, [*:0]const u8, ...) callconv(.c) void =
         @ptrCast(@alignCast(std.c.dlsym(null, "g_signal_emit_by_name").?));

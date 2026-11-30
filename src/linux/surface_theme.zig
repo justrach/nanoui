@@ -15,6 +15,7 @@ pub fn build(self: *Surface, dt: f32, time: f64) frame.Result {
     // Resolve a new choice in the same frame, including the first one.
     if (!themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
         self.theme_chosen = c.theme_chosen;
+        self.window.app.updateChrome();
         result = frame.run(c, self.view, &self.text, &self.instances, self.size, self.scale, theme(self), dt, time);
     }
     return result;
