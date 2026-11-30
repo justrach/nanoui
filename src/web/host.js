@@ -10,7 +10,7 @@ export function createHost(canvas, options = {}) {
   let semantics, zigFile;
   let cpu = options.cpu;
   let lastResize;
-  let runtime, context, frame = null, timer = null, unbindInput;
+  let runtime, context, frame = null, timer = null, unbindInput, unbindScheme;
   let stopped = false, lost = false, paused = true, generation = 0, forceRecovery = false;
   let inputEvents = [];
   const unwind = Symbol("nanoui.run");
@@ -169,6 +169,8 @@ export function createHost(canvas, options = {}) {
   function detachListeners() {
     unbindInput?.();
     unbindInput = null;
+    unbindScheme?.();
+    unbindScheme = null;
   }
   function useCpu(replacement) {
     const nextContext = replacement.getContext("2d", { alpha: false });
@@ -290,6 +292,7 @@ export function createHost(canvas, options = {}) {
         const pixels = new Uint8ClampedArray(runtime.exports.memory.buffer, ptr, width * height * 4);
         context.putImageData(new ImageData(pixels, width, height), 0, 0);
       },
+      prefers_dark: () => Number(!!globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches),
       request_frame: request, request_after: after, now_ms: () => performance.now(), run_forever() { throw unwind; },
     },
     attach(value) {
@@ -317,12 +320,20 @@ export function createHost(canvas, options = {}) {
     listen() {
       paused = false;
       resize(...(lastResize ?? [options.width, options.height, options.scale]));
-      if (canvas.getBoundingClientRect) unbindInput = bindInput(canvas, { pointer, pinch, wheel, key, resize }, {
-        keyboard: options.keyboard,
-        keyTargets: semantics ? [canvas, semantics.root] : [canvas],
-        scale: options.scale,
-        focusAt: (x, y) => semantics?.editorAt(x, y),
-      });
+      if (canvas.getBoundingClientRect) {
+        unbindInput = bindInput(canvas, { pointer, pinch, wheel, key, resize }, {
+          keyboard: options.keyboard,
+          keyTargets: semantics ? [canvas, semantics.root] : [canvas],
+          scale: options.scale,
+          focusAt: (x, y) => semantics?.editorAt(x, y),
+        });
+        if (globalThis.matchMedia) {
+          const schemeMedia = matchMedia("(prefers-color-scheme: dark)");
+          const onScheme = () => runtime.exports.nanoui_web_theme_changed?.();
+          schemeMedia.addEventListener("change", onScheme);
+          unbindScheme = () => schemeMedia.removeEventListener("change", onScheme);
+        }
+      }
     },
     debugLoseDevice() { forceRecovery = true; runtime.gpu.device.destroy(); },
     destroy() {
