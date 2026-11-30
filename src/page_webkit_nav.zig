@@ -5,6 +5,7 @@
 const std = @import("std");
 const objc = @import("objc.zig");
 const page_request = @import("page_request.zig");
+const download = @import("page_webkit_download.zig");
 
 const DecisionBlock = extern struct {
     isa: ?*anyopaque,
@@ -24,6 +25,9 @@ pub fn delegateClass() objc.Class {
         .protocols = &.{"WKNavigationDelegate"},
         .methods = &.{
             .{ .name = "webView:decidePolicyForNavigationAction:decisionHandler:", .imp = &decidePolicy, .types = "v@:@@@" },
+            .{ .name = "webView:decidePolicyForNavigationResponse:decisionHandler:", .imp = &decideResponsePolicy, .types = "v@:@@@" },
+            .{ .name = "webView:navigationAction:didBecomeDownload:", .imp = &didBecomeDownloadAction, .types = "v@:@@@" },
+            .{ .name = "webView:navigationResponse:didBecomeDownload:", .imp = &didBecomeDownloadResponse, .types = "v@:@@@" },
             .{ .name = "webView:didFinishNavigation:", .imp = &didFinish, .types = "v@:@@" },
             .{ .name = "webView:didFailProvisionalNavigation:withError:", .imp = &didFail, .types = "v@:@@@" },
             .{ .name = "webView:didFailNavigation:withError:", .imp = &didFail, .types = "v@:@@@" },
@@ -88,7 +92,36 @@ fn decidePolicy(self_obj: objc.Object, _: objc.SEL, _: objc.Object, action: objc
             }
         }
     }
+    if (download.actionPolicy(p, action)) |policy| {
+        callDecision(handler, policy);
+        return;
+    }
     callDecision(handler, wk_policy_allow);
+}
+
+fn decideResponsePolicy(self_obj: objc.Object, _: objc.SEL, _: objc.Object, nav_response: objc.Object, handler: objc.Object) callconv(.c) void {
+    const p = pageFromDelegate(self_obj) orelse return callDecision(handler, wk_policy_cancel);
+    if (download.responsePolicy(p, nav_response)) |policy| {
+        callDecision(handler, policy);
+        return;
+    }
+    callDecision(handler, wk_policy_allow);
+}
+
+fn didBecomeDownloadAction(self_obj: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, dl: objc.Object) callconv(.c) void {
+    const p = pageFromDelegate(self_obj) orelse {
+        objc.msg(void, dl, "cancel:", .{@as(?objc.Object, null)});
+        return;
+    };
+    download.attach(p, dl);
+}
+
+fn didBecomeDownloadResponse(self_obj: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, dl: objc.Object) callconv(.c) void {
+    const p = pageFromDelegate(self_obj) orelse {
+        objc.msg(void, dl, "cancel:", .{@as(?objc.Object, null)});
+        return;
+    };
+    download.attach(p, dl);
 }
 
 fn sameNav(p: anytype, nav_obj: ?objc.Object) bool {

@@ -1,6 +1,8 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { checkGalleryKeyboard } from './gallery_keyboard.mjs';
+import { checkSemantics } from './semantics_browser.mjs';
+import { checkWorker } from './worker_browser.mjs';
 import { serve } from './serve.mjs';
 import { chromiumOptions } from './browser_options.mjs';
 const host = await serve();
@@ -93,42 +95,7 @@ try {
   await page.waitForTimeout(300);
   {const result=await compare();assert.ok(result.mean<0.05);}
   await page.evaluate(()=>{const r=window.nanoui;r.destroy();r.device.destroy();});
-  await page.evaluate(async () => {
-    const old=document.querySelector('canvas');old.remove();
-    const canvas=document.createElement('canvas');canvas.style.width='420px';canvas.style.height='300px';document.body.append(canvas);
-    const worker=new Worker('./worker.js',{type:'module'});
-    let seq=0; const pending=new Map();
-    worker.onmessage=({data})=>{ if(data.error)throw Error(data.error); const f=pending.get(data.id??'ready');if(f){pending.delete(data.id??'ready');f(data);} };
-    const ready=new Promise(resolve=>pending.set('ready',resolve));
-    const offscreen=canvas.transferControlToOffscreen();
-    worker.postMessage({canvas:offscreen,width:840,height:600,scale:2},[offscreen]);await ready;
-    window.workerProbe={worker,info:()=>new Promise(resolve=>{const id=++seq;pending.set(id,resolve);worker.postMessage({info:id});})};
-  });
-  await page.waitForTimeout(400);
-  const workerBefore=await page.evaluate(()=>window.workerProbe.info());
-  assert.equal(workerBefore.value,0);
-  await page.evaluate(()=>{
-    window.workerProbe.worker.postMessage({pointer:[0,207,185]});
-    window.workerProbe.worker.postMessage({pointer:[1,207,185]});
-    window.workerProbe.worker.postMessage({pointer:[2,207,185]});
-  });
-  // Worker frames can still be settling after the click on a loaded host:
-  // retry until the click has landed and no frame runs for a second.
-  {
-    const info = () => page.evaluate(() => window.workerProbe.info());
-    const deadline = Date.now() + 8000;
-    let before, after;
-    for (;;) {
-      before = await info();
-      if (before.value === 1) {
-        await page.waitForTimeout(1000);
-        after = await info();
-        if (after.value === 1 && after.callbacks === before.callbacks) break;
-      } else await page.waitForTimeout(200);
-      if (Date.now() > deadline) throw new Error(`Worker did not settle idle after the click within 8 s: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
-    }
-  }
-  await page.evaluate(()=>window.workerProbe.worker.postMessage({destroy:true}));
+  await checkWorker(context, host.url, errors);
   const scaleOne=await browser.newContext({viewport:{width:420,height:300},deviceScaleFactor:1});
   const low=await scaleOne.newPage();low.on('pageerror',e=>errors.push(e.message));
   await low.goto(host.url+'/index.html');
@@ -197,6 +164,40 @@ try {
   await failover.evaluate(() => window.nanoui.destroy());
   await failover.close();
 
+  const composing = await context.newPage();
+  composing.on('pageerror', e => errors.push(e.message));
+  await composing.goto(host.url + '/gallery.html');
+  await composing.waitForFunction(() => window.nanoui?.gpu?.stats.frames > 0);
+  await composing.locator('canvas').focus();
+  await composing.keyboard.press('Control+k');
+  await composing.waitForFunction(() => document.activeElement.tagName === 'TEXTAREA');
+  const ime = await composing.context().newCDPSession(composing);
+  await ime.send('Input.imeSetComposition', { text: 'も', selectionStart: 1, selectionEnd: 1 });
+  await composing.evaluate(async () => {
+    window.composingEditor = document.activeElement;
+    if (window.composingEditor.style.opacity !== '1') throw new Error('Composition did not start');
+    const adapter = await navigator.gpu.requestAdapter();
+    const replacement = await adapter.requestDevice();
+    replacement.destroy();
+    // Stall recovery until the pending input has committed.
+    navigator.gpu.requestAdapter = () => new Promise(resolve => {
+      window.failRecovery = () => resolve({ features: adapter.features, requestDevice: async () => replacement });
+    });
+    window.nanoui.host.debugLoseDevice();
+  });
+  await composing.waitForFunction(() => !!window.failRecovery);
+  await ime.send('Input.insertText', { text: '日本' });
+  await composing.evaluate(() => window.failRecovery());
+  await composing.waitForFunction(() => !window.nanoui.gpu &&
+    window.nanoui.exports.gallery_palette_query_bytes() === 6);
+  assert.equal(await composing.evaluate(() => document.activeElement === window.composingEditor), true);
+  await composing.keyboard.press('Escape');
+  await composing.waitForFunction(() => window.nanoui.exports.gallery_palette_query_bytes() === -1 &&
+    document.activeElement === window.nanoui.canvas);
+  await composing.evaluate(() => window.nanoui.destroy());
+  await composing.close();
+
+  await checkSemantics(browser, host.url, errors);
   const closing = await context.newPage();
   closing.on('pageerror', e => errors.push(e.message));
   await closing.goto(host.url + '/counter.html');
@@ -224,6 +225,71 @@ try {
   assert.equal(await closing.evaluate(() => window.nanoui.canvas === window.closingCanvas &&
     window.nanoui.exports.nanoui_web_frames() === 0), true);
   await closing.close();
+  // The surface follows the browser's color scheme, live.
+  for (const cpu of [false, true]) {
+    const scheme = await browser.newContext({ viewport: { width: 420, height: 300 }, colorScheme: 'dark' });
+    const themed = await scheme.newPage();
+    themed.on('pageerror', e => errors.push(e.message));
+    if (cpu) await themed.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }));
+    await themed.goto(host.url + '/counter.html');
+    await themed.waitForFunction(() => window.nanoui?.exports.nanoui_web_frames() > 0);
+    const corner = async () => {
+      const png = await themed.locator('canvas').screenshot();
+      return themed.evaluate(async data => {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const scratch = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+        scratch.drawImage(bitmap, 0, 0);
+        return Array.from(scratch.getImageData(4, 4, 1, 1).data.slice(0, 3));
+      }, png.toString('base64'));
+    };
+    // Polls the drawn pixel rather than waiting a fixed time for the frame.
+    const cornerBecomes = async (want, message) => {
+      let got;
+      for (const end = Date.now() + 5000; Date.now() < end; await themed.waitForTimeout(25)) {
+        got = await corner();
+        if (got.every((v, i) => v === want[i])) return;
+      }
+      assert.deepEqual(got, want, message);
+    };
+    await cornerBecomes([0x1c, 0x1c, 0x1e], 'dark scheme background');
+    await themed.emulateMedia({ colorScheme: 'light' });
+    await cornerBecomes([0xf5, 0xf5, 0xf7], 'light scheme background after a live change');
+    await scheme.close();
+  }
+  // Characters no bundled font has are drawn with the browser's fonts.
+  const glyphs = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  glyphs.on('pageerror', e => errors.push(e.message));
+  await glyphs.addInitScript(() => {
+    window.measuredGlyphClusters = [];
+    const proto = OffscreenCanvasRenderingContext2D.prototype;
+    const measureText = proto.measureText;
+    proto.measureText = function(text) {
+      if (text.includes('\u20e3')) window.measuredGlyphClusters.push(text);
+      return measureText.call(this, text);
+    };
+  });
+  await glyphs.goto(host.url + '/index.html?app=gallery');
+  await glyphs.waitForFunction(() => window.nanoui?.exports.nanoui_web_frames() > 0);
+  await glyphs.mouse.click(88, 160); // Typography: 日本語, emoji clusters
+  await glyphs.waitForFunction(() => window.nanoui.host.stats.fallbackGlyphs >= 4);
+  assert.ok(await glyphs.evaluate(() => window.measuredGlyphClusters.includes('1️⃣')));
+  await glyphs.close();
+  // Without OffscreenCanvas they stay boxes, and the frame still finishes.
+  const bare = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  bare.on('pageerror', e => errors.push(e.message));
+  await bare.addInitScript(() => {
+    delete globalThis.OffscreenCanvas;
+    window.bareErrors = [];
+    addEventListener('error', e => window.bareErrors.push(e.message));
+  });
+  await bare.goto(host.url + '/index.html?app=gallery');
+  await bare.waitForFunction(() => window.nanoui?.exports.nanoui_web_frames() > 0);
+  const bareFrames = await bare.evaluate(() => window.nanoui.exports.nanoui_web_frames());
+  await bare.mouse.click(88, 160);
+  await bare.waitForFunction(n => window.bareErrors.length > 0 || window.nanoui.exports.nanoui_web_frames() > n + 1, bareFrames);
+  assert.deepEqual(await bare.evaluate(() => [window.bareErrors, window.nanoui.host.stats.fallbackGlyphs]), [[], undefined]);
+  await bare.close();
   assert.deepEqual(errors,[]);
-  console.log('PASS canvas, click, idle, resize/DPR, device loss, disposal, Worker input and idle, Gallery keyboard, Canvas 2D startup, Canvas 2D scale cap, live Canvas 2D failover, teardown during recovery');
+  console.log('PASS canvas, click, idle, resize/DPR, device loss, disposal, Worker input, idle, keyboard, recovery, decline and teardown, Gallery keyboard, Canvas 2D startup, Canvas 2D scale cap, live Canvas 2D failover, IME across failover, password editor, ARIA states, focus in a tap, overlay placement, teardown during recovery, system color scheme, browser fallback glyphs');
 } finally { await browser.close(); await host.close(); }

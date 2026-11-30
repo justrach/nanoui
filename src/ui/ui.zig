@@ -258,6 +258,7 @@ pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
+pub const TesterShared = @import("tester.zig").Shared;
 pub const textArea = @import("textarea.zig").textArea;
 pub const AreaOptions = @import("textarea.zig").AreaOptions;
 /// Focuses the field built next (`c.focusNext`), selecting all its text if asked.
@@ -266,6 +267,8 @@ pub const focusNext = @import("context_hooks.zig").focusNext;
 /// across panels (`drag_payload.zig`): `dragSource` on the box it starts
 /// from, `dragOver`/`dropTarget` on where it may land.
 pub const dragSource = @import("drag_payload.zig").dragSource;
+pub const dragSourceWith = @import("drag_payload.zig").dragSourceWith;
+pub const DragSourceOptions = @import("drag_payload.zig").Options;
 pub const dragOver = @import("drag_payload.zig").dragOver;
 pub const dropTarget = @import("drag_payload.zig").dropTarget;
 pub const dragging = @import("drag_payload.zig").dragging;
@@ -329,6 +332,7 @@ test {
     _ = @import("tests_context_parity.zig");
     _ = @import("tests_tooltip_parity.zig");
     _ = @import("tests_text_parity.zig");
+    _ = @import("tests_glyph_fallback.zig");
     _ = @import("tests_paint_parity.zig");
     _ = @import("tests_textfield_parity.zig");
     _ = @import("tests_live_theme.zig");
@@ -349,6 +353,7 @@ test {
     _ = @import("tests_turn.zig");
     _ = @import("tests_transform.zig");
     _ = @import("tests_settle.zig");
+    _ = @import("tests_tester_shared.zig");
     _ = types;
     _ = device;
     _ = @import("panes.zig");

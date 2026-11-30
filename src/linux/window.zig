@@ -20,6 +20,11 @@ pub const PageDropPhase = window_types.PageDropPhase;
 pub const PageDropOffer = window_types.PageDropOffer;
 pub const PageDropEvent = window_types.PageDropEvent;
 pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageDownloadRequest = window_types.PageDownloadRequest;
+pub const PageDownloadStatus = window_types.PageDownloadStatus;
+pub const PageDownloadResult = window_types.PageDownloadResult;
+pub const PageDownloadDestination = window_types.PageDownloadDestination;
+pub const PageDownload = window_types.PageDownload;
 pub const Content = window_types.Content;
 pub const TitleBar = window_types.TitleBar;
 pub const Callback = window_types.Callback(Window);
@@ -48,6 +53,7 @@ pub const Window = struct {
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     closed: bool = false,
+    file_chooser: ?*@import("dialog.zig").ChooserWait = null,
     full_screen: bool = false,
     title: [256:0]u8 = @splat(0),
     /// The layer-shell namespace, kept alive for the surface's lifetime.
@@ -194,6 +200,7 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.page) |p| p.destroy();
         self.page = null;
@@ -209,8 +216,15 @@ pub const Window = struct {
         self.destroyNow();
     }
 
+    fn cancelFileChooser(self: *Window) void {
+        const waiter = self.file_chooser orelse return;
+        self.file_chooser = null;
+        waiter.ownerClosed();
+    }
+
     /// Final App teardown has already resolved pending close decisions.
     pub fn destroyNow(self: *Window) void {
+        self.cancelFileChooser();
         // Destroying it calls `finish`, which frees it.
         if (self.gtkwindow) |win| {
             if (gtk.v4) gtk.v4api.gtk_window_destroy(win) else gtk.v3.gtk_widget_destroy(win);

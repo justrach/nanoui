@@ -201,6 +201,8 @@ const PageTestServer = struct {
     port: u16,
     stop: std.atomic.Value(bool) = .init(false),
     mu: std.Io.Mutex = .init,
+    conns: std.ArrayList(std.Io.net.Stream) = .empty,
+    workers: std.ArrayList(std.Thread) = .empty,
     allowed_hits: usize = 0,
     blocked_hits: usize = 0,
     thread: ?std.Thread = null,
@@ -209,7 +211,8 @@ const PageTestServer = struct {
         const s = try gpa.create(PageTestServer);
         errdefer gpa.destroy(s);
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        const srv = try addr.listen(testing.io, .{ .reuse_address = true });
+        var srv = try addr.listen(testing.io, .{ .reuse_address = true });
+        errdefer srv.deinit(testing.io);
         s.* = .{ .gpa = gpa, .srv = srv, .port = srv.socket.address.getPort() };
         s.thread = try std.Thread.spawn(.{}, serveLoop, .{s});
         return s;
@@ -220,6 +223,12 @@ const PageTestServer = struct {
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
         if (addr.connect(testing.io, .{ .mode = .stream })) |st| st.close(testing.io) else |_| {}
         if (self.thread) |t| t.join();
+        self.mu.lockUncancelable(testing.io);
+        for (self.conns.items) |st| st.shutdown(testing.io, .both) catch {};
+        self.mu.unlock(testing.io);
+        for (self.workers.items) |t| t.join();
+        self.conns.deinit(self.gpa);
+        self.workers.deinit(self.gpa);
         self.srv.deinit(testing.io);
         self.gpa.destroy(self);
     }
@@ -227,31 +236,66 @@ const PageTestServer = struct {
     fn serveLoop(self: *PageTestServer) void {
         while (!self.stop.load(.acquire)) {
             const st = self.srv.accept(testing.io) catch break;
-            defer st.close(testing.io);
-            if (self.stop.load(.acquire)) break;
-            var rbuf: [2048]u8 = undefined;
-            var used: usize = 0;
-            while (used < rbuf.len) {
-                var vecs = [1][]u8{rbuf[used..]};
-                const res = st.readWithControl(testing.io, &vecs, &.{}) catch break;
-                if (res.data_len == 0) break;
-                used += res.data_len;
-                if (std.mem.indexOf(u8, rbuf[0..used], "\r\n\r\n") != null) break;
+            if (self.stop.load(.acquire)) {
+                st.close(testing.io);
+                break;
             }
-            const req = rbuf[0..used];
-            if (req.len == 0) continue;
-            const path = blk: {
-                const sp1 = std.mem.indexOfScalar(u8, req, ' ') orelse break :blk "";
-                const rest = req[sp1 + 1 ..];
-                const sp2 = std.mem.indexOfScalar(u8, rest, ' ') orelse break :blk rest;
-                break :blk rest[0..sp2];
+            self.mu.lockUncancelable(testing.io);
+            self.conns.append(self.gpa, st) catch {
+                self.mu.unlock(testing.io);
+                st.close(testing.io);
+                continue;
             };
-            const body = self.bodyFor(path);
-            var wbuf: [4096]u8 = undefined;
-            var wr = st.writer(testing.io, &wbuf);
-            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch continue;
-            wr.interface.flush() catch {};
+            self.mu.unlock(testing.io);
+            const t = std.Thread.spawn(.{}, handleConn, .{ self, st }) catch {
+                self.removeConn(st);
+                st.close(testing.io);
+                continue;
+            };
+            self.workers.append(self.gpa, t) catch {
+                t.detach();
+            };
         }
+    }
+
+    fn removeConn(self: *PageTestServer, st: std.Io.net.Stream) void {
+        self.mu.lockUncancelable(testing.io);
+        defer self.mu.unlock(testing.io);
+        for (self.conns.items, 0..) |c, i| {
+            if (c.socket.handle == st.socket.handle) {
+                _ = self.conns.swapRemove(i);
+                break;
+            }
+        }
+    }
+
+    fn handleConn(self: *PageTestServer, st: std.Io.net.Stream) void {
+        defer {
+            self.removeConn(st);
+            st.close(testing.io);
+        }
+        var rbuf: [2048]u8 = undefined;
+        var used: usize = 0;
+        while (used < rbuf.len and !self.stop.load(.acquire)) {
+            var vecs = [1][]u8{rbuf[used..]};
+            const res = st.readWithControl(testing.io, &vecs, &.{}) catch break;
+            if (res.data_len == 0) break;
+            used += res.data_len;
+            if (std.mem.indexOf(u8, rbuf[0..used], "\r\n\r\n") != null) break;
+        }
+        const req = rbuf[0..used];
+        if (req.len == 0 or self.stop.load(.acquire)) return;
+        const path = blk: {
+            const sp1 = std.mem.indexOfScalar(u8, req, ' ') orelse break :blk "";
+            const rest = req[sp1 + 1 ..];
+            const sp2 = std.mem.indexOfScalar(u8, rest, ' ') orelse break :blk rest;
+            break :blk rest[0..sp2];
+        };
+        const body = self.bodyFor(path);
+        var wbuf: [4096]u8 = undefined;
+        var wr = st.writer(testing.io, &wbuf);
+        wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
+        wr.interface.flush() catch {};
     }
 
     fn bodyFor(self: *PageTestServer, target: []const u8) []const u8 {
@@ -274,15 +318,51 @@ const PageTestServer = struct {
     }
 };
 
+test "PageTestServer answers concurrent request while another socket sits idle" {
+    const srv = try PageTestServer.init(testing.allocator);
+    var srv_alive = true;
+    errdefer if (srv_alive) srv.deinit();
+
+    var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(srv.port) };
+    const idle = try addr.connect(testing.io, .{ .mode = .stream });
+    defer idle.close(testing.io);
+
+    const active = try addr.connect(testing.io, .{ .mode = .stream });
+    defer active.close(testing.io);
+
+    var wbuf: [256]u8 = undefined;
+    var wr = active.writer(testing.io, &wbuf);
+    try wr.interface.writeAll("GET /allowed HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    try wr.interface.flush();
+
+    var rbuf: [2048]u8 = undefined;
+    var used: usize = 0;
+    while (used < rbuf.len) {
+        var vecs = [1][]u8{rbuf[used..]};
+        const res = try active.readWithControl(testing.io, &vecs, &.{});
+        if (res.data_len == 0) break;
+        used += res.data_len;
+    }
+    const resp = rbuf[0..used];
+    try testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 200 OK\r\n"));
+    try testing.expect(std.mem.indexOf(u8, resp, "allowed-loaded") != null);
+    try testing.expectEqual(@as(usize, 1), srv.allowed_hits);
+
+    // Tear down while the idle client socket is still open so deinit proves
+    // it shuts down blocked connections rather than stalling.
+    srv_alive = false;
+    srv.deinit();
+}
+
 test "private pages isolate storage and cookies per WebKitGTK view" {
     _ = setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
     const gpa = testing.allocator;
+    const srv = try PageTestServer.init(gpa);
+    defer srv.deinit();
+
     const app = try makeApp(gpa);
     defer app.destroy();
     if (!wk.load()) return error.SkipZigTest;
-
-    const srv = try PageTestServer.init(gpa);
-    defer srv.deinit();
 
     var report: Report = .{ .gpa = gpa };
     defer report.deinit();
@@ -348,12 +428,12 @@ test "private pages isolate storage and cookies per WebKitGTK view" {
 test "allow_request blocks disallowed main-frame and iframe navigations before reaching the network" {
     _ = setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
     const gpa = testing.allocator;
+    const srv = try PageTestServer.init(gpa);
+    defer srv.deinit();
+
     const app = try makeApp(gpa);
     defer app.destroy();
     if (!wk.load() or !wk.has_request_api) return error.SkipZigTest;
-
-    const srv = try PageTestServer.init(gpa);
-    defer srv.deinit();
 
     var report: Report = .{ .gpa = gpa };
     defer report.deinit();

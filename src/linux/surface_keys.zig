@@ -15,7 +15,8 @@ fn of(data: ?*anyopaque) *Surface {
 fn keyOf(keyval: c_uint) ?ctx_mod.Key {
     return switch (keyval) {
         0xff08 => .backspace,
-        0xffff => .delete,
+        0xffff, 0xff9f => .delete,
+        0xff63, 0xff9e => .insert,
         0xff51 => .left,
         0xff52 => .up,
         0xff53 => .right,
@@ -119,4 +120,13 @@ fn editShortcut(s: *Surface, key: u21) bool {
     s.frame();
     s.ctx.input.ops = &.{};
     return true;
+}
+
+test "Linux keyOf maps Insert and keypad Insert/Delete keysyms" {
+    try std.testing.expectEqual(@as(?ctx_mod.Key, .insert), keyOf(0xff63));
+    try std.testing.expectEqual(@as(?ctx_mod.Key, .insert), keyOf(0xff9e));
+    try std.testing.expectEqual(@as(?ctx_mod.Key, .delete), keyOf(0xffff));
+    try std.testing.expectEqual(@as(?ctx_mod.Key, .delete), keyOf(0xff9f));
+    try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb6));
+    try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb7));
 }

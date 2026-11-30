@@ -214,6 +214,7 @@ fn keyOf(code: objc.NSInteger) ?Key {
     return switch (code) {
         0x2A => .backspace,
         0x4C => .delete,
+        0x49 => .insert,
         0x50 => .left,
         0x4F => .right,
         0x51 => .down,

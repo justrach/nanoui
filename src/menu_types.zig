@@ -137,11 +137,11 @@ test "a shifted digit is its digit with Shift" {
 fn keyOf(p: []const u8) u21 {
     const eq = std.ascii.eqlIgnoreCase;
     const named = .{
-        .{ "Up", 0xF700 },   .{ "Down", 0xF701 }, .{ "Left", 0xF702 },    .{ "Right", 0xF703 },
-        .{ "Enter", '\r' },  .{ "Return", '\r' }, .{ "Tab", '\t' },       .{ "Space", ' ' },
-        .{ "Escape", 0x1b }, .{ "Esc", 0x1b },    .{ "Backspace", 0x08 }, .{ "Delete", 0x7f },
-        .{ "Home", 0xF729 }, .{ "End", 0xF72B },  .{ "PageUp", 0xF72C },  .{ "PageDown", 0xF72D },
-        .{ "Plus", '+' },
+        .{ "Up", 0xF700 },     .{ "Down", 0xF701 }, .{ "Left", 0xF702 },    .{ "Right", 0xF703 },
+        .{ "Enter", '\r' },    .{ "Return", '\r' }, .{ "Tab", '\t' },       .{ "Space", ' ' },
+        .{ "Escape", 0x1b },   .{ "Esc", 0x1b },    .{ "Backspace", 0x08 }, .{ "Delete", 0x7f },
+        .{ "Home", 0xF729 },   .{ "End", 0xF72B },  .{ "PageUp", 0xF72C },  .{ "PageDown", 0xF72D },
+        .{ "Insert", 0xF727 }, .{ "Plus", '+' },
     };
     inline for (named) |n| if (eq(p, n[0])) return n[1];
     if ((p[0] == 'F' or p[0] == 'f') and p.len > 1) {

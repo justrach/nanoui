@@ -113,6 +113,11 @@ pub const PageDropPhase = @import("window_types.zig").PageDropPhase;
 pub const PageDropOffer = @import("window_types.zig").PageDropOffer;
 pub const PageDropEvent = @import("window_types.zig").PageDropEvent;
 pub const PageFileDrop = @import("window_types.zig").PageFileDrop;
+pub const PageDownloadRequest = @import("window_types.zig").PageDownloadRequest;
+pub const PageDownloadStatus = @import("window_types.zig").PageDownloadStatus;
+pub const PageDownloadResult = @import("window_types.zig").PageDownloadResult;
+pub const PageDownloadDestination = @import("window_types.zig").PageDownloadDestination;
+pub const PageDownload = @import("window_types.zig").PageDownload;
 /// How high a window stacks (`WindowOptions.level`, `Window.setLevel`).
 pub const WindowLevel = @import("window_types.zig").Level;
 /// A connected screen (`App.screens`), the About panel's options
@@ -142,6 +147,7 @@ pub const TrayOptions = plat.tray.Options;
 pub const TrayClick = plat.tray.Click;
 pub const TrayAnchor = plat.tray.Anchor;
 pub const dialog = if (builtin.os.tag == .wasi) @import("dialog_types.zig") else plat.dialog;
+pub const file_picker = @import("file_picker.zig");
 pub const fdwatch = plat.fdwatch;
 pub const clipboard = plat.desktop.clipboard;
 pub const shell = plat.desktop.shell;
@@ -181,6 +187,7 @@ fn rtPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
 }
 
 test {
+    _ = file_picker;
     _ = tsgen;
     _ = ui;
     _ = kit;
@@ -274,6 +281,7 @@ test {
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // A page in WebKitGTK, end to end, where one is installed.
@@ -305,4 +313,6 @@ test {
     _ = @import("tests_page_request.zig");
     // Opt-in native file-drop callbacks over webview content.
     _ = @import("tests_page_drop.zig");
+    // Opt-in WKDownload destination, policy, and cancellation lifecycle.
+    _ = @import("tests_page_download.zig");
 }

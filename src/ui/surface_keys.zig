@@ -227,6 +227,7 @@ fn keyOf(code: u16) ?input.Key {
     return switch (code) {
         51 => .backspace,
         117 => .delete,
+        114 => .insert,
         123 => .left,
         124 => .right,
         125 => .down,

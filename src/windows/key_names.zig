@@ -36,6 +36,7 @@ pub fn named(vk: u32) u21 {
         0x1B => S.escape,
         0x0D => S.enter,
         0x08 => S.backspace,
+        0x2D => S.insert,
         0x2E => S.forward_delete,
         0x24 => S.home,
         0x23 => S.end,

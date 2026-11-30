@@ -90,6 +90,7 @@ export fn nanoui_web_key(kind: u32, code: u32, mods: u32, typed: u32) void {
             c.input.shortcut = shortcut;
         c.input.key = switch (shortcut.key) {
             Sc.backspace => .backspace,
+            Sc.insert => .insert,
             Sc.forward_delete => .delete,
             Sc.left => .left,
             Sc.right => .right,
@@ -106,7 +107,7 @@ export fn nanoui_web_key(kind: u32, code: u32, mods: u32, typed: u32) void {
             else => null,
         };
         if (c.focused_text != null) {
-            if (shortcut.ctrl and !shortcut.alt and !shortcut.shift and shortcut.key == 'a') {
+            if ((shortcut.ctrl or shortcut.cmd) and !shortcut.alt and !shortcut.shift and shortcut.key == 'a') {
                 s.text_op[0] = .{ .command = .select_all };
                 c.input.ops = &s.text_op;
             } else if (typed != 0 and !shortcut.ctrl) {
@@ -127,6 +128,9 @@ export fn nanoui_web_wheel(x: f32, y: f32, dx: f32, dy: f32) void {
     s.requestFrame();
 }
 
+export fn nanoui_web_theme_changed() void {
+    if (web.active) |s| s.refreshTheme();
+}
 export fn nanoui_web_device_lost() void {
     if (web.active) |s| s.lost = true;
 }

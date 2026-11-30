@@ -86,6 +86,62 @@ pub const PageOptions = struct {
     /// Opt-in host file-drop callbacks over webview content (`null` preserves
     /// default browser drag/drop behavior).
     file_drop: ?PageFileDrop = null,
+    /// Opt-in download policy and destination callbacks for eligible page
+    /// downloads on WKWebView (`null` preserves default navigation behavior).
+    download: ?PageDownload = null,
+};
+
+/// Metadata describing an eligible download from a web page.
+pub const PageDownloadRequest = struct {
+    url: []const u8,
+    suggested_filename: []const u8 = "",
+    mime_type: []const u8 = "",
+    expected_bytes: i64 = -1,
+    is_main_frame: bool = true,
+};
+
+/// Terminal outcome of an intercepted page download.
+pub const PageDownloadStatus = enum { finished, cancelled, failed };
+
+/// Result delivered to `PageDownload.on_complete`. Strings are valid only
+/// until the callback returns; copy any values retained beyond return.
+pub const PageDownloadResult = struct {
+    status: PageDownloadStatus,
+    url: []const u8,
+    suggested_filename: []const u8,
+    path: []const u8,
+    error_message: []const u8 = "",
+};
+
+/// Asynchronous destination handle passed to `PageDownload.decide_destination`.
+/// Call `choose(path)` to save to `path` (replacing any existing file at that
+/// path) or `cancel()` to decline the download. Calling either after the
+/// download has already settled (including on window close) is a safe no-op.
+pub const PageDownloadDestination = struct {
+    id: u64 = 0,
+    resolve_fn: *const fn (id: u64, path: ?[]const u8) void,
+
+    pub fn choose(self: PageDownloadDestination, path: []const u8) void {
+        self.resolve_fn(self.id, path);
+    }
+
+    pub fn cancel(self: PageDownloadDestination) void {
+        self.resolve_fn(self.id, null);
+    }
+};
+
+/// Host download interception configuration for `PageOptions.download`.
+pub const PageDownload = struct {
+    ctx: ?*anyopaque = null,
+    /// Optional policy filter called when the webview detects an eligible
+    /// download. Returning `false` cancels it (`null` allows all eligible).
+    should_download: ?*const fn (ctx: ?*anyopaque, request: PageDownloadRequest) bool = null,
+    /// Required destination chooser. Invoke `dest.choose(path)` or
+    /// `dest.cancel()` synchronously or asynchronously on the main thread.
+    decide_destination: *const fn (ctx: ?*anyopaque, request: PageDownloadRequest, dest: *PageDownloadDestination) void,
+    /// Optional completion callback invoked once on the main thread for every
+    /// accepted or cancelled download, including cancellation when the window closes.
+    on_complete: ?*const fn (ctx: ?*anyopaque, result: PageDownloadResult) void = null,
 };
 
 /// Host routing decision returned from `PageFileDrop.on_offer`.
