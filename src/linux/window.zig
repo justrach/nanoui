@@ -242,6 +242,12 @@ pub const Window = struct {
         if (g.gtk_window_is_maximized(win) != 0) g.gtk_window_unmaximize(win) else g.gtk_window_maximize(win);
     }
 
+    /// Whether the window is maximized.
+    pub fn isMaximized(self: *Window) bool {
+        const win = self.gtkwindow orelse return false;
+        return gtk.api.gtk_window_is_maximized(win) != 0;
+    }
+
     pub fn frame(self: *Window) Frame {
         var x: c_int = 0;
         var y: c_int = 0;

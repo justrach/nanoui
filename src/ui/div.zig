@@ -281,6 +281,19 @@ pub const Div = struct {
         return d.set("control", true);
     }
 
+    /// A single press on it moves the window, as a title bar's does
+    /// (`Style.window_drag`).
+    pub fn windowDrag(d: Div) Div {
+        return d.set("window_drag", true);
+    }
+
+    /// The window's maximize button, drawn by the app in its own title bar
+    /// (`TitleBar.hidden`): Windows hit-tests it as the system's, so
+    /// hovering it offers Windows 11's snap layouts (`Style.window_maximize`).
+    pub fn windowMaximize(d: Div) Div {
+        return d.set("window_maximize", true);
+    }
+
     /// Blocks clicks, hover, scrollbar grabs and scroll/wheel events from
     /// passing through to boxes behind this one (for overlays, panels and
     /// backdrops), without turning the box itself into a clickable control or

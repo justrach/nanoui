@@ -111,6 +111,11 @@ pub const Window = struct {
     pub fn minimize(_: *Window) void {}
     pub fn zoom(_: *Window) void {}
 
+    /// No window of a phone is maximized: its screen is the window.
+    pub fn isMaximized(_: *Window) bool {
+        return false;
+    }
+
     pub fn frame(self: *Window) Frame {
         if (self.surface) |s| if (s.size.w > 0) return .{ .x = 0, .y = 0, .width = s.size.w, .height = s.size.h };
         return .{ .x = 0, .y = 0, .width = self.width, .height = self.height };

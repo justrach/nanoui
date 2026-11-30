@@ -227,6 +227,11 @@ pub const Window = struct {
         objc.msg(void, self.nswindow, "zoom:", .{@as(?objc.Object, null)});
     }
 
+    /// Whether the window is zoomed (maximized).
+    pub fn isMaximized(self: *Window) bool {
+        return objc.msg(bool, self.nswindow, "isZoomed", .{});
+    }
+
     pub const Frame = struct { x: f64, y: f64, width: f64, height: f64 };
 
     /// The window's frame in screen points from the primary screen's top left.

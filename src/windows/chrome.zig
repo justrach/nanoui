@@ -78,6 +78,13 @@ pub fn chromeless(win: *const Window) bool {
     return win.decorations and win.title_bar == .hidden;
 }
 
+/// Whether the window is maximized, so a caption's button shows "restore"
+/// rather than "maximize" (`kit.captionButtons`).
+pub fn maximized(win: *const Window) bool {
+    const h = win.hwnd orelse return false;
+    return w.IsZoomed(h) != 0;
+}
+
 /// The frame's thickness at the top, in pixels at `dpi`: what a maximized
 /// window's outer rect overhangs the monitor by, and the reclaimed band's
 /// resize grip.

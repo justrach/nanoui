@@ -151,6 +151,22 @@ pub const Gallery = struct {
             defer ui.end(c);
             sidebar.view(g, c);
             g.content(c);
+            // The window's own buttons, at the window's top right over the
+            // page's heading. macOS keeps its traffic lights, and GTK keeps
+            // its own caption (`.hidden` there only lets content under it),
+            // so this is Windows, where `chrome.zig` takes the system caption
+            // away and the view draws its band.
+            if (comptime !web and @import("builtin").os.tag == .windows) {
+                if (g.window) |win| {
+                    // As tall as the page's heading, so the buttons center
+                    // on the same line as its title, and only as wide as the
+                    // buttons: the rest of the band stays the page's.
+                    const buttons = 3 * kit.caption.width;
+                    const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, 0).h(@import("page.zig").head_h).itemsStretch().layer(1);
+                    defer bar.end();
+                    kit.captionButtons(c, win, .{});
+                }
+            }
         }
         g.palette.overlay(g, c);
     }

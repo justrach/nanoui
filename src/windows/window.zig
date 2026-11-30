@@ -428,6 +428,9 @@ pub const Window = struct {
         self.onFullscreen();
     }
 
+    /// Whether the window is maximized (`chrome.zig`).
+    pub const isMaximized = chrome.maximized;
+
     pub fn contentSize(self: *Window) [2]f64 {
         const s = self.surface orelse return .{ self.width, self.height };
         return .{ s.size.w, s.size.h };
