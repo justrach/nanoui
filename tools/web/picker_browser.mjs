@@ -21,9 +21,9 @@ try {
     const trigger = page.getByRole("button", { name: "Choose collection" });
     await trigger.focus();
     await page.keyboard.press("Enter");
-    const input = page.getByRole("textbox", { name: "Search collections" });
+    const input = page.getByRole("combobox", { name: "Search collections" });
     await input.waitFor();
-    await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "combobox");
 
     if (engine === "chromium") {
       const ime = await page.context().newCDPSession(page);
@@ -39,9 +39,31 @@ try {
         el.dispatchEvent(new CompositionEvent("compositionend", { data: "日本" }));
       });
     }
-    const result = page.getByRole("button", { name: "日本語の資料" });
+    const result = page.getByRole("option", { name: "日本語の資料" });
     await result.waitFor();
-    await page.getByRole("button", { name: "Art history" }).waitFor({ state: "detached" });
+
+    await page.getByRole("option", { name: "Art history" }).waitFor({ state: "detached" });
+    // The results are a list box of options; the highlighted one is selected
+    // and is the query's active descendant while focus stays in the query.
+    const listbox = page.getByRole("listbox", { name: "Collections" });
+    await listbox.waitFor();
+    assert.equal(await result.getAttribute("aria-selected"), "true");
+    assert.equal(await result.getAttribute("aria-posinset"), "1");
+    assert.equal(await result.getAttribute("aria-setsize"), "1");
+    assert.equal(await input.getAttribute("aria-controls"), await listbox.getAttribute("id"));
+    assert.equal(await input.getAttribute("aria-expanded"), "true");
+    assert.equal(await input.getAttribute("aria-autocomplete"), "list");
+    assert.equal(await result.evaluate(node => node.tabIndex), -1);
+    assert.equal(await input.getAttribute("aria-activedescendant"), await result.getAttribute("id"));
+
+    await page.keyboard.press("End");
+    await page.keyboard.type("zzzz");
+    await page.getByText("No matching collections", { exact: true }).waitFor();
+    assert.equal(await input.getAttribute("aria-expanded"), "false");
+    assert.equal(await input.getAttribute("aria-controls"), null);
+    assert.equal(await input.getAttribute("aria-activedescendant"), null);
+    for (let i = 0; i < 4; i++) await page.keyboard.press("Backspace");
+    await result.waitFor();
 
     await page.keyboard.press("Control+a");
     await page.waitForFunction(() => !document.activeElement?.value);
@@ -58,13 +80,13 @@ try {
       return event.clipboardData.getData("text/plain");
     });
     assert.equal(cut, "日本");
-    await page.getByRole("button", { name: "Art history" }).waitFor();
+    await page.getByRole("option", { name: "Art history" }).waitFor();
     await input.evaluate(el => {
       const data = new DataTransfer();
       data.setData("text/plain", "Café");
       el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     });
-    const cafe = page.getByRole("button", { name: "Café notebooks" });
+    const cafe = page.getByRole("option", { name: "Café notebooks" });
     await cafe.waitFor();
     // DOM action on the projected button goes through Zig's a11y action path.
     await cafe.focus();
@@ -74,7 +96,7 @@ try {
 
     await page.keyboard.press("Enter");
     await input.waitFor();
-    await page.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "combobox");
     await page.keyboard.press("Escape");
     await input.waitFor({ state: "detached" });
     await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "Choose collection");

@@ -16,6 +16,15 @@ const Item = struct {
     header: bool,
     password: bool,
     file_picker: ?@import("file_bridge.zig").Descriptor,
+    /// A heading's level (0: assume 2) and the list or listbox it is in (0: none).
+    level: u8,
+    container: u64,
+    /// A query field's listbox and its highlighted option (0: none).
+    controls: u64,
+    active_descendant: u64,
+    /// An option's 1-based place among its listbox's options, and their count.
+    position: u32,
+    set_size: u32,
 };
 const Focus = struct {
     id: u64,
@@ -46,6 +55,12 @@ pub fn publish(s: *web.Surface) void {
         .password = el.password,
         // A disabled bound button keeps its request; its node ignores clicks.
         .file_picker = if (el.role == .button) s.files.descriptor(el.id) else null,
+        .level = el.level,
+        .container = el.container,
+        .controls = el.controls,
+        .active_descendant = el.active_descendant,
+        .position = el.position,
+        .set_size = el.set_size,
     };
     s.files.discardStale(s.gpa);
     const focused: ?Focus = if (s.ctx.focused_text) |f| blk: {
@@ -103,7 +118,7 @@ export fn nanoui_web_access(id: u64, activate: bool) void {
         if (item.id != id or !item.enabled) continue;
         switch (item.role) {
             .text_field => if (activate) return,
-            .button, .tab, .checkbox, .switch_toggle, .radio_button, .row, .menu_button, .link => {},
+            .button, .tab, .checkbox, .switch_toggle, .radio_button, .row, .option, .menu_button, .link => {},
             else => return,
         }
         if (activate) s.ctx.a11yPress(id) else s.ctx.focus = id;
