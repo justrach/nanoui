@@ -54,3 +54,8 @@ Call `dialog.open` on the app thread, outside a view frame. It returns one
 staged path. After reading the copy, remove it and its staging folder and
 release the paths with `dialog.freePaths`. The activity owns unfinished
 copies and cleanup on activity teardown. This entry point is for one file.
+
+`nanoui.haptics.selection`, `impact`, and `notify` request interaction
+feedback from the Activity's view. Android honors the system touch-feedback
+setting and needs no vibration permission for these calls. The platform
+provides the effect and may play nothing on devices without haptics.
