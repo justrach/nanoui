@@ -25,6 +25,10 @@ function glyphs() {
 
 export function createHost(canvas, options = {}) {
   const decoder = new TextDecoder();
+  const themeStyle = options.themeRoot?.style;
+  const themeProperties = ['color-scheme', '--nanoui-background'];
+  const previousTheme = themeStyle && themeProperties.map(name => [name, themeStyle.getPropertyValue(name), themeStyle.getPropertyPriority(name)]);
+  let appliedTheme = false;
   const files = canvas.ownerDocument ? createFilePicker(canvas.ownerDocument) : null;
   let semantics, zigFile;
   let cpu = options.cpu;
@@ -313,6 +317,13 @@ export function createHost(canvas, options = {}) {
         context.putImageData(new ImageData(pixels, width, height), 0, 0);
       },
       prefers_dark: () => Number(!!globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches),
+      page_theme(dark, r, g, b, alpha) {
+        if (!themeStyle) return;
+        const channels = [r, g, b].map(c => Math.round(255 * Math.max(0, Math.min(1, c))));
+        themeStyle.setProperty("color-scheme", dark ? "dark" : "light");
+        themeStyle.setProperty("--nanoui-background", `rgba(${channels.join(", ")}, ${alpha})`);
+        appliedTheme = true;
+      },
       request_frame: request, request_after: after, now_ms: () => performance.now(), run_forever() { throw unwind; },
       glyph_measure(ptr, len, size) {
         const g = glyphs();
@@ -392,6 +403,7 @@ export function createHost(canvas, options = {}) {
     destroy() {
       if (stopped) return;
       stopped = true; generation++;
+      if (appliedTheme) for (const [name, value, priority] of previousTheme) themeStyle.setProperty(name, value, priority);
       inputEvents.length=0;
       cancelFrame();
       detachListeners();

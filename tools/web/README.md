@@ -59,7 +59,11 @@ const runtime = await start({canvas, url: './my-app.wasm', device});
 
 On a page-hosted canvas, `nanoui.web.mount` follows the browser's
 `prefers-color-scheme` on both WebGPU and Canvas 2D. `Options.theme` sets a
-fixed theme, and a view's `Context.theme_chosen` takes precedence. In a Worker,
+fixed theme. When it is unset, the view's `Context.theme_chosen` wins over
+system appearance. The default shell also uses the drawn background and
+color scheme for the surrounding page. Custom shells can pass a `themeRoot`
+element to `start`. The host updates `color-scheme` and `--nanoui-background`
+on that element and restores both inline values on teardown. In a Worker,
 supply an explicit `Options.theme` for a theme other than light. The Worker does
 not receive page color-scheme changes.
 

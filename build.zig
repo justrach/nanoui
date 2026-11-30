@@ -547,6 +547,11 @@ fn addWebDemo(b: *std.Build) void {
         const exe = b.addExecutable(.{ .name = name, .root_module = root });
         step.dependOn(web.install(b, exe, b.path(".")));
     }
+    const appearance = b.addExecutable(.{
+        .name = "appearance-probe",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/web/appearance_probe.zig"), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .imports = &.{.{ .name = "nanoui", .module = core }} }),
+    });
+    step.dependOn(web.install(b, appearance, b.path(".")));
     for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js", "index.html", "worker.js" }) |file| {
         step.dependOn(&b.addInstallFile(b.path(b.fmt("src/web/{s}", .{file})), b.fmt("web/{s}", .{file})).step);
     }

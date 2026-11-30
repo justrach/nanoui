@@ -253,8 +253,21 @@ try {
       assert.deepEqual(got, want, message);
     };
     await cornerBecomes([0x1c, 0x1c, 0x1e], 'dark scheme background');
+    await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'dark');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(28, 28, 30)');
     await themed.emulateMedia({ colorScheme: 'light' });
     await cornerBecomes([0xf5, 0xf5, 0xf7], 'light scheme background after a live change');
+    await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'light');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(245, 245, 247)');
+    await themed.evaluate(() => window.nanoui.destroy());
+    assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), '');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.getPropertyValue('--nanoui-background')), '');
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await themed.goto(host.url + '/appearance-probe.html');
+    await themed.waitForFunction(() => window.nanoui?.exports.nanoui_web_frames() > 1 ||
+      window.nanoui?.host.stats.callbacks > 1 || document.documentElement.style.colorScheme === 'light');
+    await cornerBecomes([0xf5, 0xf5, 0xf7], 'fixed light wins over dark view and browser');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), 'light');
     await scheme.close();
   }
   // Characters no bundled font has are drawn with the browser's fonts.
