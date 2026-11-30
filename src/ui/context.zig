@@ -403,7 +403,7 @@ pub const Context = struct {
         c.building = true;
         c.nodes.append(c.gpa, .{
             .id = 0x9e3779b97f4a7c15,
-            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h }, .background = if (c.transparent_root) null else c.theme.background },
+            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h } },
         }) catch @panic("OOM");
         c.stack.append(c.gpa, 0) catch @panic("OOM");
     }

@@ -12,7 +12,8 @@ const types = @import("../ui/types.zig");
 const metal = @import("../ui/metal.zig");
 const text = @import("../ui/text.zig");
 const frame_mod = @import("../ui/frame.zig");
-const Theme = @import("../ui/theme.zig").Theme;
+const themes = @import("../ui/theme.zig");
+const Theme = themes.Theme;
 const ctx_mod = @import("../ui/context.zig");
 const Context = ctx_mod.Context;
 const ui = @import("../ui/ui.zig");
@@ -57,6 +58,9 @@ pub const Surface = struct {
     pending: bool = false,
     in_frame: bool = false,
     theme_override: ?Theme = null,
+    /// Last view choice. A fixed window theme takes precedence.
+    theme_chosen: ?Theme = null,
+    applied_style: ?objc.NSInteger = null,
     full_bleed: bool,
     /// What the system covers: the view's safe area insets, and the
     /// keyboard's height over the view's bottom.
@@ -230,10 +234,21 @@ pub const Surface = struct {
     }
 
     fn theme(self: *Surface) Theme {
-        if (self.theme_override) |t| return t;
+        if (self.theme_override orelse self.theme_chosen) |t| return t;
         const traits = objc.msg(objc.Object, self.uiview, "traitCollection", .{});
         // UIUserInterfaceStyleDark
         return if (objc.msg(objc.NSInteger, traits, "userInterfaceStyle", .{}) == 2) Theme.dark_theme else Theme.light;
+    }
+
+    fn applyStyle(self: *Surface) void {
+        const chosen = self.theme_override orelse self.theme_chosen;
+        // UIUserInterfaceStyle: unspecified, light, or dark.
+        const style: objc.NSInteger = if (chosen) |t| if (t.dark) 2 else 1 else 0;
+        if (self.applied_style == style) return;
+        const controller = self.window.controller orelse return;
+        self.applied_style = style;
+        objc.msg(void, controller, "setOverrideUserInterfaceStyle:", .{style});
+        objc.msg(void, controller, "setNeedsStatusBarAppearanceUpdate", .{});
     }
 
     fn canDraw(self: *Surface) bool {
@@ -266,7 +281,13 @@ pub const Surface = struct {
         ios_access.beforeFrame(self);
         c.safe_area = self.safeArea();
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
+        self.applyStyle();
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, access.themed(c, self.theme()), dt, now - self.start_time);
+        if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
+            self.theme_chosen = c.theme_chosen;
+            // Rebuild on the next frame without delivering this frame's input twice.
+            self.pending = true;
+        }
         handles.paint(self.gpa, &self.instances, c);
         @import("../play.zig").paint(self.gpa, &self.instances);
         // Native views (maps) go where their holes are.

@@ -18,7 +18,8 @@ const opengl = @import("../ui/opengl.zig");
 const text = @import("../ui/text.zig");
 const frame_mod = @import("../ui/frame.zig");
 const clock = @import("../ui/clock.zig");
-const Theme = @import("../ui/theme.zig").Theme;
+const themes = @import("../ui/theme.zig");
+const Theme = themes.Theme;
 const Context = @import("../ui/context.zig").Context;
 const ui = @import("../ui/ui.zig");
 const Window = @import("window.zig").Window;
@@ -48,6 +49,8 @@ pub const Surface = struct {
     last_frame_time: f64 = 0,
     start_time: f64,
     theme_override: ?Theme,
+    /// Last view choice. A fixed window theme takes precedence.
+    theme_chosen: ?Theme = null,
     full_bleed: bool,
     touch: touch.State = .{},
     keys: keys.State,
@@ -150,7 +153,7 @@ pub const Surface = struct {
     }
 
     fn theme(self: *Surface) Theme {
-        if (self.theme_override) |t| return t;
+        if (self.theme_override orelse self.theme_chosen) |t| return t;
         return if (self.app.dark) Theme.dark_theme else Theme.light;
     }
 
@@ -182,6 +185,11 @@ pub const Surface = struct {
         }
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
+        if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
+            self.theme_chosen = c.theme_chosen;
+            // Rebuild on the next frame without delivering this frame's input twice.
+            self.pending = true;
+        }
         if (self.dead) {
             // The view closed its window: nothing left to draw into.
             self.in_frame = false;

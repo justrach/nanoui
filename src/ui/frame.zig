@@ -70,6 +70,10 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
         if ((!c.changed and !c.input.pendingKeys()) or passes >= 3) break;
         c.rebuild();
     }
+    // Resolve the default after building so a view's final theme colors the
+    // entire surface. An explicit root background takes precedence.
+    if (!c.transparent_root and c.node(0).style.background == null)
+        c.node(0).style.background = c.theme.background;
 
     // Copy with no field's selection to take: the page's selection.
     if (c.copy_requested and !c.copy_done and c.selection.text.items.len > 0) c.clipboard.write(c.clipboard.ctx, c.selection.text.items);
