@@ -150,3 +150,19 @@ test "file URLs for dropped paths" {
     try std.testing.expect(point("12, 30").?[1] == 30);
     try std.testing.expect(point("Play") == null);
 }
+
+test "script key:insert delivers Key.insert to the view" {
+    const State = struct {
+        seen_insert: bool = false,
+        fn view(s: *@This(), c: *ctx_mod.Context) void {
+            if (c.input.key == .insert) s.seen_insert = true;
+            @import("widgets.zig").text(c, "ok", .{});
+        }
+    };
+    var s: State = .{};
+    var t: Tester = undefined;
+    try t.init(std.testing.allocator, .init(&s, State.view), .{});
+    defer t.deinit();
+    try run(&t, "key:insert");
+    try std.testing.expect(s.seen_insert);
+}

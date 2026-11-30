@@ -70,6 +70,7 @@ fn keyOf(code: i32) ?Key {
     return switch (code) {
         67 => .backspace,
         112 => .delete,
+        124 => .insert,
         21 => .left,
         22 => .right,
         19 => .up,

@@ -117,6 +117,7 @@ pub fn keyDown(self: *Surface, vk: u32, repeat: bool) bool {
     const key: ?ctx_mod.Key = switch (vk) {
         0x08 => .backspace,
         0x2E => .delete,
+        0x2D => .insert,
         0x25 => .left,
         0x26 => .up,
         0x27 => .right,

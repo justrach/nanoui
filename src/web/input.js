@@ -3,7 +3,7 @@
 // each passes its own sink.
 const namedKeys = {
   ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
-  Escape: 27, Tab: 9, Enter: 13, Backspace: 127, Delete: 0xf728,
+  Escape: 27, Tab: 9, Enter: 13, Backspace: 127, Delete: 0xf728, Insert: 0xf727,
   Home: 0xf729, End: 0xf72b, PageUp: 0xf72c, PageDown: 0xf72d,
 };
 

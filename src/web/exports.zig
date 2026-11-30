@@ -90,6 +90,7 @@ export fn nanoui_web_key(kind: u32, code: u32, mods: u32, typed: u32) void {
             c.input.shortcut = shortcut;
         c.input.key = switch (shortcut.key) {
             Sc.backspace => .backspace,
+            Sc.insert => .insert,
             Sc.forward_delete => .delete,
             Sc.left => .left,
             Sc.right => .right,
