@@ -93,6 +93,10 @@ pub const Shared = struct {
         // could mean another picture.
         s.text.images.deinit();
         s.text.images = .{ .gpa = s.gpa };
+        if (@hasField(@TypeOf(s.text), "fallback_glyphs")) {
+            s.text.fallback_glyphs = null;
+            s.text.fallback_cache.deinit(s.gpa);
+        }
         keep(&s.text.family, &s.family);
         keep(&s.text.mono_family, &s.mono_family);
     }

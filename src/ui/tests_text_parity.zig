@@ -113,6 +113,6 @@ test "glyph position wrapping uses styled fonts and tracking without cutting UTF
     // The plain-text path's newer tracking option must still affect its
     // paragraph positions under this opt-in rule.
     const tracked = try t.text.breakAtGlyphs("ABCD", .{ .size = 13, .tracking = 2 }, &.{}, 1000);
-    defer testing.allocator.free(tracked);
+    defer t.text.gpa.free(tracked);
     try testing.expectApproxEqAbs(t.text.width("ABCD", .{ .size = 13, .tracking = 2 }), tracked[0].width, 0.01);
 }

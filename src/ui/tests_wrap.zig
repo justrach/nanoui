@@ -35,7 +35,7 @@ test "a line that fits wraps to itself, as the typesetter says" {
             const fast = ts.oneLine(s, style, spans, w) orelse continue;
             answered += 1;
             const slow = try ts.breakLines(s, style, spans, w);
-            defer std.testing.allocator.free(slow);
+            defer ts.gpa.free(slow);
             errdefer std.debug.print("\"{s}\" at {d}: {any} vs {any}\n", .{ s, w, fast, slow });
             try std.testing.expectEqual(@as(usize, 1), slow.len);
             try std.testing.expectEqual(slow[0].start, fast.start);
