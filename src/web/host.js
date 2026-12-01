@@ -320,6 +320,11 @@ export function createHost(canvas, options = {}) {
       page_theme(dark, r, g, b, alpha) {
         if (!themeStyle) return;
         const channels = [r, g, b].map(c => Math.round(255 * Math.max(0, Math.min(1, c))));
+        if (appliedTheme) themeProperties.forEach((name, index) => {
+          const value = themeStyle.getPropertyValue(name);
+          const priority = themeStyle.getPropertyPriority(name);
+          if (value !== appliedTheme[index] || priority) previousTheme[index] = [name, value, priority];
+        });
         themeStyle.setProperty("color-scheme", dark ? "dark" : "light");
         themeStyle.setProperty("--nanoui-background", `rgba(${channels.join(", ")}, ${alpha})`);
         appliedTheme = themeProperties.map(name => themeStyle.getPropertyValue(name));

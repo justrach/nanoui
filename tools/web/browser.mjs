@@ -259,8 +259,13 @@ try {
     await cornerBecomes([0xf5, 0xf5, 0xf7], 'light scheme background after a live change');
     await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'light');
     assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(245, 245, 247)');
+    await themed.evaluate(() => document.documentElement.style.setProperty('color-scheme', 'light dark', 'important'));
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await cornerBecomes([0x1c, 0x1c, 0x1e], 'host still follows a second live change');
+    await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'dark');
     await themed.evaluate(() => window.nanoui.destroy());
-    assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), '');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), 'light dark');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.getPropertyPriority('color-scheme')), 'important');
     assert.equal(await themed.evaluate(() => document.documentElement.style.getPropertyValue('--nanoui-background')), '');
     await themed.emulateMedia({ colorScheme: 'dark' });
     await themed.goto(host.url + '/appearance-probe.html');
