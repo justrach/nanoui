@@ -269,8 +269,9 @@ pub const App = struct {
         const present = self.windows.items.len > 0;
         var common: ?bool = null;
         for (self.windows.items) |window| {
-            const surface = window.surface orelse return self.chrome.update(present, null);
-            const theme = surface.theme_override orelse surface.theme_chosen orelse return self.chrome.update(present, null);
+            if (window.gtkwindow == null) return self.chrome.update(present, null);
+            const chosen = if (window.surface) |surface| surface.theme_chosen else null;
+            const theme = window.theme orelse chosen orelse return self.chrome.update(present, null);
             if (common) |dark| if (dark != theme.dark) return self.chrome.update(present, null);
             common = theme.dark;
         }

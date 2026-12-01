@@ -141,6 +141,30 @@ test "GTK chrome follows a common fixed choice and restores the previous setting
     try testing.expectEqual(original, prefer);
 }
 
+test "GTK chrome keeps an already matching fixed choice across an embedder update" {
+    const app = try makeApp(testing.allocator);
+    const settings = gtk.api.gtk_settings_get_default().?;
+    const property = "gtk-application-prefer-dark-theme";
+    defer gtk.api.gtk_settings_reset_property(settings, property);
+    defer app.destroy();
+    var before: c_int = 0;
+    gtk.api.g_object_get(settings, property, &before, @as(?*anyopaque, null));
+    var page: Themed = .{};
+    const window = try app.newWindow(.{
+        .visible = false,
+        .theme = if (before == 0) ui.Theme.light else ui.Theme.dark_theme,
+        .content = .{ .view = .init(&page, Themed.view) },
+    });
+    const next: c_int = @intFromBool(before == 0);
+    gtk.api.g_object_set(settings, property, next, @as(?*anyopaque, null));
+    var actual: c_int = 0;
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(before, actual);
+    window.close();
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(next, actual);
+}
+
 fn emit(obj: *anyopaque, signal: [*:0]const u8, args: anytype) void {
     const emit_signal: *const fn (*anyopaque, [*:0]const u8, ...) callconv(.c) void =
         @ptrCast(@alignCast(std.c.dlsym(null, "g_signal_emit_by_name").?));
