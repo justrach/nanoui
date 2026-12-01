@@ -158,12 +158,11 @@ pub const Gallery = struct {
             // away and the view draws its band.
             if (comptime !web and @import("builtin").os.tag == .windows) {
                 if (g.window) |win| {
-                    // As tall as Windows' own caption, centered on the page
-                    // heading's line, and only as wide as the buttons: the
-                    // rest of the band stays the page's.
+                    // Windows' caption: flush with the window's top edge, as
+                    // the system's own is, and only as wide as the buttons,
+                    // so the rest of the heading stays the page's.
                     const buttons = 3 * kit.caption.width;
-                    const y = (@import("page.zig").head_h - kit.caption.height) / 2;
-                    const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, y).h(kit.caption.height).itemsStretch().layer(1);
+                    const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, 0).h(kit.caption.height).itemsStretch().layer(1);
                     defer bar.end();
                     kit.captionButtons(c, win, .{});
                 }
