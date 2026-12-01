@@ -67,7 +67,6 @@ const assets = [_]@import("../window_types.zig").Asset{
 };
 
 test "a page window's fixed theme reaches GTK chrome" {
-    _ = setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
     const app = try makeApp(testing.allocator);
     defer app.destroy();
     if (!wk.load()) return error.SkipZigTest;
@@ -78,7 +77,7 @@ test "a page window's fixed theme reaches GTK chrome" {
     const window = try app.newWindow(.{
         .title = "Fixed theme page",
         .theme = if (before == 0) ui.Theme.dark_theme else ui.Theme.light,
-        .content = .{ .page = .{ .url = "/", .assets = &assets } },
+        .content = .{ .page = .{ .url = "/", .defer_initial_load = true } },
     });
     try testing.expect(window.page != null);
     var actual: c_int = 0;

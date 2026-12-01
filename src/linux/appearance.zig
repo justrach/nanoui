@@ -37,7 +37,7 @@ var watchers: ?*Watch = null;
 
 const dark_property = "gtk-application-prefer-dark-theme";
 var chrome_apps: ?*Chrome = null;
-var original_preference: ?bool = null;
+var unforced_preference: ?bool = null;
 var chrome_watch: c_ulong = 0;
 var writing_chrome = false;
 
@@ -80,29 +80,29 @@ fn commonChrome() ?bool {
 }
 
 fn applyChrome(forced: ?bool) void {
-    if (forced == null and original_preference == null) return;
+    if (forced == null and unforced_preference == null) return;
     if (!gtk.ready()) return;
     const settings = gtk.api.gtk_settings_get_default() orelse return;
     const current = gtkPreference(settings);
     writing_chrome = true;
     defer writing_chrome = false;
     if (forced) |next| {
-        if (original_preference == null) {
-            original_preference = current;
+        if (unforced_preference == null) {
+            unforced_preference = current;
             chrome_watch = gtk.api.g_signal_connect_data(settings, "notify::" ++ dark_property, @ptrCast(&onChromePreferenceChanged), null, null, 0);
         } else if (next == current) return;
         gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(next)), @as(?*anyopaque, null));
     } else {
-        const original = original_preference orelse return;
+        const previous = unforced_preference orelse return;
         gtk.api.g_signal_handler_disconnect(settings, chrome_watch);
         chrome_watch = 0;
-        original_preference = null;
+        unforced_preference = null;
         settings_dark = null;
         // Remove our override first. GTK exposes the resolved value, so
         // preserve a prior caller preference if reset changed what we saved.
         gtk.api.gtk_settings_reset_property(settings, dark_property);
-        if (gtkPreference(settings) != original)
-            gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(original)), @as(?*anyopaque, null));
+        if (gtkPreference(settings) != previous)
+            gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(previous)), @as(?*anyopaque, null));
     }
 }
 
@@ -112,7 +112,7 @@ fn onChromePreferenceChanged(settings: *anyopaque, _: ?*anyopaque, _: ?*anyopaqu
     const current = gtkPreference(settings);
     // GTK may deliver another notification for the write inside this handler.
     if (current == forced) return;
-    original_preference = current;
+    unforced_preference = current;
     settings_dark = null;
     applyChrome(forced);
 }
@@ -150,7 +150,7 @@ fn readSettings() bool {
     settings_reads += 1;
     if (!gtk.ready()) return false;
     const settings = gtk.api.gtk_settings_get_default() orelse return false;
-    const prefer = original_preference orelse gtkPreference(settings);
+    const prefer = unforced_preference orelse gtkPreference(settings);
     if (prefer) return true;
     var name: ?[*:0]u8 = null;
     gtk.api.g_object_get(settings, "gtk-theme-name", &name, @as(?*anyopaque, null));
