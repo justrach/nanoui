@@ -20,6 +20,9 @@ pub const methods = [_]objc.Method{
     .{ .name = "acceptsFirstResponder", .imp = &yes, .types = "c@:" },
     .{ .name = "resignFirstResponder", .imp = &resignFirstResponder, .types = "c@:" },
     .{ .name = "acceptsFirstMouse:", .imp = &yes1, .types = "c@:@" },
+    // A transparent NSView normally lets its superview claim title-bar
+    // gestures. Route them through our hit boxes in press instead.
+    .{ .name = "mouseDownCanMoveWindow", .imp = &no, .types = "c@:" },
     .{ .name = "hitTest:", .imp = &hitTest, .types = "@@:{CGPoint=dd}" },
     .{ .name = "mouseDown:", .imp = &mouseDown, .types = "v@:@" },
     .{ .name = "mouseUp:", .imp = &mouseUp, .types = "v@:@" },

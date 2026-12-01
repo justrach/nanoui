@@ -131,6 +131,8 @@ test "traffic_lights puts the buttons in a taller bar, and clicks beside them re
     const h = objc.msg(objc.CGRect, theme_frame, "bounds", .{}).size.height;
     const hit = objc.msg(?objc.Object, theme_frame, "hitTest:", .{objc.CGPoint{ .x = 300, .y = h - 40 }}) orelse return error.NoHit;
     try testing.expect(objc.msg(objc.BOOL, hit, "isDescendantOf:", .{content}) == objc.YES);
+    // The hit view must also keep the press so its controls can handle it.
+    try testing.expect(objc.msg(objc.BOOL, hit, "mouseDownCanMoveWindow", .{}) == objc.NO);
 }
 
 test "traffic_lights repairs a layout that finishes after its frame notification" {
