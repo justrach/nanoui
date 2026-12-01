@@ -57,8 +57,11 @@ pub fn setChrome(owner: *anyopaque, forced: ?bool) void {
     } else {
         chrome_owner = null;
         settings_dark = null;
-        // Remove the app override so GTK follows future desktop changes.
+        // Remove our override first. GTK exposes the resolved value, so
+        // preserve a prior caller preference if reset changed what we saved.
         gtk.api.gtk_settings_reset_property(settings, dark_property);
+        if (gtkPreference(settings) != original_preference)
+            gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(original_preference)), @as(?*anyopaque, null));
     }
 }
 

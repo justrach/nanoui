@@ -88,12 +88,18 @@ test "the view's theme choice draws that theme" {
 
 test "GTK chrome follows a common fixed choice and restores the previous setting" {
     const app = try makeApp(testing.allocator);
-    defer app.destroy();
     const settings = gtk.api.gtk_settings_get_default().?;
+    defer gtk.api.gtk_settings_reset_property(settings, "gtk-application-prefer-dark-theme");
+    defer app.destroy();
     const preference = "gtk-application-prefer-dark-theme";
     var original: c_int = 0;
     gtk.api.g_object_get(settings, preference, &original, @as(?*anyopaque, null));
-    const forced: c_int = if (original == 0) 1 else 0;
+    // A native embedder may already have set its own preference. The
+    // toolkit's temporary chrome must leave that value in place.
+    const gtk_default = original;
+    original = if (gtk_default == 0) 1 else 0;
+    gtk.api.g_object_set(settings, preference, original, @as(?*anyopaque, null));
+    const forced = gtk_default;
     const theme = if (forced == 0) ui.Theme.light else ui.Theme.dark_theme;
     const opposite = if (forced == 0) ui.Theme.dark_theme else ui.Theme.light;
 
@@ -116,6 +122,12 @@ test "GTK chrome follows a common fixed choice and restores the previous setting
 
     page.chosen = null;
     surface.frame();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+
+    page.chosen = theme;
+    surface.frame();
+    first.close();
     gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
     try testing.expectEqual(original, prefer);
 }
