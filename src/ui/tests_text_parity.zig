@@ -102,7 +102,7 @@ test "glyph position wrapping uses styled fonts and tracking without cutting UTF
     const s = "héllo world again";
     const style: types.TextStyle = .{ .size = 13, .tracking = 0.5 };
     const spans: [1]types.Span = .{.{ .start = 0, .end = s.len, .mono = true }};
-    const room = text.rich.layout(&t.text, "héllo world", style, &spans, 0).width + 1;
+    const room = text.rich.layout(t.text, "héllo world", style, &spans, 0).width + 1;
     const lines = t.text.wrapAttributed(s, style, &spans, room);
     try testing.expect(lines.len > 1);
     for (lines) |line| {
@@ -113,6 +113,6 @@ test "glyph position wrapping uses styled fonts and tracking without cutting UTF
     // The plain-text path's newer tracking option must still affect its
     // paragraph positions under this opt-in rule.
     const tracked = try t.text.breakAtGlyphs("ABCD", .{ .size = 13, .tracking = 2 }, &.{}, 1000);
-    defer testing.allocator.free(tracked);
+    defer t.text.gpa.free(tracked);
     try testing.expectApproxEqAbs(t.text.width("ABCD", .{ .size = 13, .tracking = 2 }), tracked[0].width, 0.01);
 }

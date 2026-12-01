@@ -7,7 +7,7 @@ const std = @import("std");
 pub const Pen = @import("pen.zig").Pen;
 const types = @import("types.zig");
 
-pub const Key = enum { backspace, delete, left, right, up, down, home, end, enter, tab, escape, page_up, page_down, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12 };
+pub const Key = enum { backspace, delete, insert, left, right, up, down, home, end, enter, tab, escape, page_up, page_down, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12 };
 
 /// A key with modifiers, offered to the view before text editing sees it:
 /// characters lowercase, other keys as `Shortcut.up` and the like.
@@ -27,6 +27,7 @@ pub const Shortcut = struct {
     pub const enter: u21 = '\r';
     /// The Delete key above Return (backspace), and the forward delete.
     pub const backspace: u21 = 0x7f;
+    pub const insert: u21 = 0xF727;
     pub const forward_delete: u21 = 0xF728;
     pub const home: u21 = 0xF729;
     pub const end: u21 = 0xF72B;
@@ -54,11 +55,11 @@ pub const Shortcut = struct {
             const eq = std.ascii.eqlIgnoreCase;
             if (eq(p, "cmd")) s.cmd = true else if (eq(p, "ctrl")) s.ctrl = true else if (eq(p, "alt") or eq(p, "opt")) s.alt = true else if (eq(p, "shift")) s.shift = true else {
                 const named = [_]struct { []const u8, u21 }{
-                    .{ "enter", enter },        .{ "return", enter },                 .{ "escape", escape },  .{ "esc", escape },
-                    .{ "tab", tab },            .{ "up", up },                        .{ "down", down },      .{ "left", left },
-                    .{ "right", right },        .{ "space", ' ' },                    .{ "backspace", 0x7f }, .{ "delete", 0x7f },
-                    .{ "plus", '+' },           .{ "home", home },                    .{ "end", end },        .{ "pageup", page_up },
-                    .{ "pagedown", page_down }, .{ "forwarddelete", forward_delete },
+                    .{ "enter", enter },        .{ "return", enter },  .{ "escape", escape },                .{ "esc", escape },
+                    .{ "tab", tab },            .{ "up", up },         .{ "down", down },                    .{ "left", left },
+                    .{ "right", right },        .{ "space", ' ' },     .{ "backspace", 0x7f },               .{ "delete", 0x7f },
+                    .{ "plus", '+' },           .{ "home", home },     .{ "end", end },                      .{ "pageup", page_up },
+                    .{ "pagedown", page_down }, .{ "insert", insert }, .{ "forwarddelete", forward_delete },
                 };
                 s.key = for (named) |n| {
                     if (eq(p, n[0])) break n[1];
@@ -362,3 +363,9 @@ pub const Input = struct {
         i.repeat = false;
     }
 };
+
+test "Shortcut.parse handles insert key" {
+    const s = Shortcut.parse("insert").?;
+    try std.testing.expectEqual(Shortcut.insert, s.key);
+    try std.testing.expect(!s.ctrl and !s.shift);
+}

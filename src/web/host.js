@@ -1,28 +1,42 @@
+import { createFilePicker } from "./files.js";
+import { bindInput } from "./input.js";
+import { createSemantics } from "./semantics.js";
+
 // Canvas lifecycle and event delivery. Applications opt in to keyboard
 // events so they can keep the browser's own shortcuts where appropriate.
-const namedKeys = {
-  ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
-  Escape: 27, Tab: 9, Enter: 13, Backspace: 127, Delete: 0xf728,
-  Home: 0xf729, End: 0xf72b, PageUp: 0xf72c, PageDown: 0xf72d,
-};
-
-function keyCode(name) {
-  if (Object.hasOwn(namedKeys, name)) return namedKeys[name];
-  if (/^F(?:[1-9]|1[0-2])$/.test(name)) return 0xf703 + Number(name.slice(1));
-  return Array.from(name).length === 1 ? name.codePointAt(0) : 0;
+// Characters no registered font has are drawn with the browser's fonts.
+let glyphCanvas, glyphContext;
+const glyphDecoder = new TextDecoder();
+const glyphFont = px => `${px}px system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", sans-serif`;
+// Without OffscreenCanvas (or its 2D context) there is no fallback: the
+// helpers answer 0 and those characters stay missing-glyph boxes.
+function glyphs() {
+  if (glyphContext === undefined) {
+    glyphContext = null;
+    try {
+      if (typeof OffscreenCanvas === "function") {
+        glyphCanvas = new OffscreenCanvas(64, 64);
+        glyphContext = glyphCanvas.getContext("2d", { willReadFrequently: true }) ?? null;
+      }
+    } catch { glyphContext = null; }
+  }
+  return glyphContext;
 }
+
 export function createHost(canvas, options = {}) {
+  const decoder = new TextDecoder();
+  const files = canvas.ownerDocument ? createFilePicker(canvas.ownerDocument) : null;
+  let semantics, zigFile;
   let cpu = options.cpu;
   let lastResize;
-  let runtime, context, frame = null, timer = null, observer, media;
+  let runtime, context, frame = null, timer = null, unbindInput, unbindScheme;
   let stopped = false, lost = false, paused = true, generation = 0, forceRecovery = false;
-  const listeners = [];
-  const inputEvents = [];
+  let inputEvents = [];
   const unwind = Symbol("nanoui.run");
   const stats = { callbacks: 0 };
   const raf = options.requestAnimationFrame ?? globalThis.requestAnimationFrame.bind(globalThis);
+  const glyphText = (ptr, len) => glyphDecoder.decode(new Uint8Array(runtime.exports.memory.buffer, ptr, len));
   const caf = options.cancelAnimationFrame ?? globalThis.cancelAnimationFrame.bind(globalThis);
-  const on = (object, name, fn, opts) => { object.addEventListener(name, fn, opts); listeners.push(() => object.removeEventListener(name, fn, opts)); };
   function request() {
     if (stopped || lost || paused || frame !== null) return;
     if (timer !== null) { clearTimeout(timer); timer = null; }
@@ -38,7 +52,15 @@ export function createHost(canvas, options = {}) {
           const event = inputEvents.shift();
           if (event[0] === "pinch") runtime.exports.nanoui_web_pinch(...event.slice(1));
           else if (event[0] === "key") runtime.exports.nanoui_web_key(...event.slice(1));
-          else runtime.exports.nanoui_web_pointer(...event);
+          else if (event[0] === "access") runtime.exports.nanoui_web_access(...event.slice(1));
+          else if (event[0] === "text") {
+            const [, id, bytes, cut] = event;
+            if (bytes.length <= 65536) {
+              const e = runtime.exports;
+              new Uint8Array(e.memory.buffer, e.nanoui_web_text_buffer(), bytes.length).set(bytes);
+              e.nanoui_web_text(id, bytes.length, cut);
+            }
+          } else runtime.exports.nanoui_web_pointer(...event);
           if (event[0] !== 0 && !(event[0] === "key" && event[1] === 3)) break;
         }
         const submitted = runtime.gpu?.stats.frames;
@@ -112,6 +134,49 @@ export function createHost(canvas, options = {}) {
     inputEvents.push(["key", kind, code, mods, typed]);
     request();
   }
+  async function pickFromZig(id, options) {
+    if (!files || stopped || zigFile) return;
+    const e = runtime.exports;
+    const token = e.nanoui_web_file_begin(id) >>> 0;
+    if (!token) return;
+    const request = { token, abort: new AbortController() };
+    zigFile = request;
+    let status = 2;
+    try {
+      const file = await files.pickFile({
+        accept: options.accept,
+        maxBytes: options.max_bytes,
+        signal: request.abort.signal,
+      });
+      if (zigFile !== request || stopped) return;
+      status = 0;
+      if (file) {
+        const name = new TextEncoder().encode(file.name);
+        if (name.length === 0 || name.length > 4096) {
+          status = 2;
+        } else {
+          const ptr = e.nanoui_web_file_reserve(token, name.length, file.bytes.length);
+          status = 4;
+          if (ptr) {
+            const out = new Uint8Array(e.memory.buffer, ptr, name.length + file.bytes.length);
+            out.set(name);
+            out.set(file.bytes, name.length);
+            status = 1;
+          }
+        }
+      }
+    } catch (error) {
+      if (error instanceof RangeError) status = 3;
+      else if (error.name === "InvalidStateError") status = 5;
+      else if (error.name === "NotAllowedError") status = 6;
+    } finally {
+      if (zigFile === request) {
+        zigFile = null;
+        if (!stopped) e.nanoui_web_file_finish(token, status);
+      }
+    }
+  }
+
   function configure() {
     context.configure({ device: runtime.gpu.device, format: options.format,
       alphaMode: "opaque", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST });
@@ -122,8 +187,10 @@ export function createHost(canvas, options = {}) {
     if (timer !== null) { clearTimeout(timer); timer = null; }
   }
   function detachListeners() {
-    observer?.disconnect();
-    for (const off of listeners.splice(0)) off();
+    unbindInput?.();
+    unbindInput = null;
+    unbindScheme?.();
+    unbindScheme = null;
   }
   function useCpu(replacement) {
     const nextContext = replacement.getContext("2d", { alpha: false });
@@ -146,6 +213,7 @@ export function createHost(canvas, options = {}) {
     }
     canvas = replacement;
     context = nextContext;
+    semantics?.setCanvas(replacement);
     host.listen();
     if (restoreFocus) replacement.focus({ preventScroll: true });
     request();
@@ -154,9 +222,12 @@ export function createHost(canvas, options = {}) {
   async function recoverOnCpu(operation, error) {
     if (stopped || operation !== generation) return;
     if (options.cpuFallback) {
-      // A canvas keeps its context type, so Canvas 2D needs a fresh element.
+      // A canvas keeps its context type. In a Worker, the embedder must
+      // transfer a fresh canvas from the page that owns the visible element.
       try {
-        const replacement = canvas.ownerDocument && canvas.parentNode && canvas.cloneNode(false);
+        const replacement = canvas.ownerDocument
+          ? canvas.parentNode && canvas.cloneNode(false)
+          : await options.replaceOffscreenCanvas?.();
         if (stopped || operation !== generation) return;
         if (replacement && replacement !== canvas && useCpu(replacement)) return;
       } catch (fallbackError) {
@@ -173,9 +244,10 @@ export function createHost(canvas, options = {}) {
       lost = true;
       runtime.exports.nanoui_web_device_lost();
       cancelFrame();
-      // A release can arrive while rendering is suspended.
+      // A release can arrive while rendering is suspended. Preserve input
+      // already committed by the browser's semantic editor.
       runtime.exports.nanoui_web_cancel_input();
-      inputEvents.length = 0;
+      inputEvents = inputEvents.filter(([kind]) => kind === "text" || kind === "access");
       const recover = info.reason !== "destroyed" || forceRecovery;
       forceRecovery = false;
       options.onDeviceLost?.(info);
@@ -219,19 +291,72 @@ export function createHost(canvas, options = {}) {
   }
   const host = {
     get canvas() { return canvas; },
+    pickFile: options => files?.pickFile(options) ?? Promise.reject(new Error("File picking requires a document")),
     stats, unwind, requestFrame: request, resize, pointer, wheel, pinch, key, setDevice,
     imports: {
+      cancel_file(token) {
+        if (zigFile?.token !== (token >>> 0)) return;
+        const request = zigFile;
+        zigFile = null;
+        request.abort.abort();
+      },
       cpu_backend: () => Number(cpu),
+      semantics_enabled: () => Number(!!semantics),
+      publish_semantics(ptr, len) {
+        const bytes = new Uint8Array(runtime.exports.memory.buffer, ptr, len);
+        semantics?.publish(decoder.decode(bytes));
+      },
       present_cpu(ptr, width, height) {
         if (!context || stopped) return;
         // Zig wrote opaque RGBA; ImageData can view WASM memory directly.
         const pixels = new Uint8ClampedArray(runtime.exports.memory.buffer, ptr, width * height * 4);
         context.putImageData(new ImageData(pixels, width, height), 0, 0);
       },
+      prefers_dark: () => Number(!!globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches),
       request_frame: request, request_after: after, now_ms: () => performance.now(), run_forever() { throw unwind; },
+      glyph_measure(ptr, len, size) {
+        const g = glyphs();
+        if (!g) return 0;
+        g.font = glyphFont(size);
+        return g.measureText(glyphText(ptr, len)).width;
+      },
+      glyph_box(ptr, len, px, out) {
+        const g = glyphs();
+        if (!g) return 0;
+        g.font = glyphFont(px);
+        const m = g.measureText(glyphText(ptr, len));
+        const left = Math.ceil(m.actualBoundingBoxLeft ?? 0) + 1;
+        const right = Math.ceil(m.actualBoundingBoxRight ?? m.width) + 1;
+        const ascent = Math.ceil(m.actualBoundingBoxAscent ?? m.fontBoundingBoxAscent ?? px * 0.9) + 1;
+        const descent = Math.ceil(m.actualBoundingBoxDescent ?? m.fontBoundingBoxDescent ?? px * 0.25) + 1;
+        new Float32Array(runtime.exports.memory.buffer, out, 4).set([left + right, ascent + descent, ascent, left]);
+        return 1;
+      },
+      glyph_draw(ptr, len, px, out, width, height, ascent, left) {
+        const g = glyphs();
+        if (!g) return 0;
+        stats.fallbackGlyphs = (stats.fallbackGlyphs ?? 0) + 1;
+        if (glyphCanvas.width < width) glyphCanvas.width = width;
+        if (glyphCanvas.height < height) glyphCanvas.height = height;
+        g.clearRect(0, 0, width, height);
+        g.font = glyphFont(px);
+        g.fillStyle = "#fff";
+        g.textBaseline = "alphabetic";
+        g.fillText(glyphText(ptr, len), left, ascent);
+        const pixels = g.getImageData(0, 0, width, height).data;
+        new Uint8Array(runtime.exports.memory.buffer, out, width * height * 4).set(pixels);
+        return 1;
+      },
     },
     attach(value) {
       runtime = value;
+      if (options.semantics && canvas.ownerDocument) {
+        semantics = createSemantics(canvas, event => {
+          if (stopped) return;
+          inputEvents.push(event);
+          request();
+        }, pickFromZig);
+      }
       if (cpu) {
         context = canvas.getContext("2d", { alpha: false });
         if (!context) throw new Error("Canvas 2D context is unavailable");
@@ -249,118 +374,18 @@ export function createHost(canvas, options = {}) {
       paused = false;
       resize(...(lastResize ?? [options.width, options.height, options.scale]));
       if (canvas.getBoundingClientRect) {
-        if (options.keyboard) {
-          const forwarded = new Map();
-          // AltGr reports Ctrl and Alt on Windows; it types, it is not a shortcut.
-          const altGraph = e => !!e.getModifierState?.("AltGraph");
-          const mods = e => Number(e.shiftKey) | (Number(e.ctrlKey && !altGraph(e)) << 1) |
-            (Number(e.altKey && !altGraph(e)) << 2) | (Number(e.metaKey) << 3) | (Number(e.repeat) << 4);
-          const down = e => {
-            if (e.defaultPrevented || e.isComposing || !options.keyboard(e)) return;
-            const code = keyCode(e.key);
-            if (!code) return;
-            const typed = Array.from(e.key).length === 1 && (!e.ctrlKey || altGraph(e)) && !e.metaKey ? code : 0;
-            forwarded.set(e.code, code);
-            key(0, code, mods(e), typed);
-            e.preventDefault();
-          };
-          const up = e => {
-            const code = forwarded.get(e.code);
-            if (code === undefined) return;
-            forwarded.delete(e.code);
-            key(1, code, mods(e));
-            e.preventDefault();
-          };
-          on(canvas, "keydown", down);
-          on(canvas, "keyup", up);
-          on(canvas, "blur", () => {
-            forwarded.clear();
-            key(2, 0, 0);
-          });
+        unbindInput = bindInput(canvas, { pointer, pinch, wheel, key, resize }, {
+          keyboard: options.keyboard,
+          keyTargets: semantics ? [canvas, semantics.root] : [canvas],
+          scale: options.scale,
+          focusAt: (x, y) => semantics?.editorAt(x, y),
+        });
+        if (globalThis.matchMedia) {
+          const schemeMedia = matchMedia("(prefers-color-scheme: dark)");
+          const onScheme = () => runtime.exports.nanoui_web_theme_changed?.();
+          schemeMedia.addEventListener("change", onScheme);
+          unbindScheme = () => schemeMedia.removeEventListener("change", onScheme);
         }
-        const coords = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-        const touches = touchInput(pointer, pinch);
-        let pressed, lastClick;
-        const near = (point, x, y) => Math.hypot(x - point.x, y - point.y) <= 5;
-        const touchAction = canvas.style.touchAction;
-        canvas.style.touchAction = "none";
-        listeners.push(() => { canvas.style.touchAction = touchAction; });
-        for (const [event, kind] of [["pointermove", 0], ["pointerdown", 1], ["pointerup", 2], ["pointercancel", 3]]) {
-          on(canvas, event, e => {
-            const mods = Number(e.shiftKey) | (Number(e.ctrlKey) << 1) | (Number(e.altKey) << 2) | (Number(e.metaKey) << 3);
-            if (kind === 1) {
-              canvas.setPointerCapture(e.pointerId);
-              if (options.keyboard) canvas.focus({ preventScroll: true });
-            }
-            const [x, y] = coords(e);
-            if (e.pointerType === "touch") touches.event(kind, e.pointerId, x, y);
-            else {
-              if (kind === 1) {
-                const repeated = e.button === 0 && lastClick && e.timeStamp - lastClick.time <= 500 && near(lastClick, x, y);
-                pressed = e.button === 0 ? { x, y, clicks: repeated ? Math.min(lastClick.clicks + 1, 3) : 1 } : null;
-                lastClick = null;
-              } else if (kind === 2 || kind === 3) {
-                if (kind === 2 && pressed && near(pressed, x, y)) lastClick = { ...pressed, time: e.timeStamp };
-                pressed = null;
-              }
-              pointer(kind, x, y, e.button, mods, pressed?.clicks ?? 1);
-            }
-            if (kind === 2 || kind === 3) { if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId); }
-            e.preventDefault();
-          });
-        }
-        // Off the canvas with no button held: move the UI pointer outside,
-        // as the native mouse-exit paths do, so nothing stays hovered. A
-        // held button keeps the capture, and its release reports the exit.
-        on(canvas, "pointerleave", e => {
-          if (e.pointerType !== "touch" && e.buttons === 0) pointer(0, -1e6, -1e6, 0, 0, 1);
-        });
-        on(canvas, "lostpointercapture", e => {
-          if (e.pointerType === "touch") touches.event(3, e.pointerId, ...coords(e));
-        });
-        // Safari reports a cumulative scale; Chromium and Firefox use
-        // ctrl-modified wheel deltas for trackpad pinch gestures.
-        let gestureScale = null;
-        on(canvas, "gesturestart", e => {
-          gestureScale = touches.active() ? null : 1;
-          e.preventDefault();
-        }, { passive: false });
-        on(canvas, "gesturechange", e => {
-          if (gestureScale !== null && !touches.active() && e.scale > 0) {
-            pinch(...coords(e), e.scale / gestureScale);
-            gestureScale = e.scale;
-          }
-          e.preventDefault();
-        }, { passive: false });
-        on(canvas, "gestureend", e => {
-          gestureScale = null;
-          e.preventDefault();
-        }, { passive: false });
-        on(canvas, "wheel", e => {
-          const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1;
-          if (e.ctrlKey && e.deltaY !== 0) {
-            if (gestureScale === null && !touches.active())
-              pinch(...coords(e), Math.exp(Math.max(-1, Math.min(1, -e.deltaY * unit * 0.01))));
-          } else wheel(...coords(e), -e.deltaX * unit, -e.deltaY * unit);
-          e.preventDefault();
-        }, { passive: false });
-        on(canvas, "contextmenu", e => e.preventDefault());
-        observer = new ResizeObserver(entries => {
-          const box = entries[0].devicePixelContentBoxSize?.[0];
-          const dpr = options.scale ?? globalThis.devicePixelRatio ?? 1;
-          const expected = Math.round(entries[0].contentRect.width * dpr);
-          if (box && Math.abs(box.inlineSize - expected) <= 1) resize(box.inlineSize, box.blockSize); else resize();
-        });
-        try { observer.observe(canvas, { box: "device-pixel-content-box" }); }
-        catch { observer.observe(canvas); }
-        const dprChanged = () => {
-          media?.removeEventListener("change", dprChanged);
-          media = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
-          media.addEventListener("change", dprChanged, { once: true });
-          resize();
-        };
-        dprChanged();
-        listeners.push(() => media?.removeEventListener("change", dprChanged));
       }
     },
     debugLoseDevice() { forceRecovery = true; runtime.gpu.device.destroy(); },
@@ -370,6 +395,9 @@ export function createHost(canvas, options = {}) {
       inputEvents.length=0;
       cancelFrame();
       detachListeners();
+      files?.destroy();
+      zigFile = null;
+      semantics?.destroy();
       runtime?.exports.nanoui_web_destroy();
       context?.unconfigure?.();
       runtime?.gpu?.dispose();
@@ -377,69 +405,4 @@ export function createHost(canvas, options = {}) {
     },
   };
   return host;
-}
-
-
-// A finger becomes an editor pointer on a drag or a tap. A second finger
-// takes over as a pinch, canceling any speculative edit from the first.
-function touchInput(pointer, pinch) {
-  const contacts = new Map();
-  let dragging = false;
-  let multi = false;
-  let baseline;
-  const dragThreshold = 5;
-
-  function measure() {
-    const [a, b] = contacts.values();
-    if (!b) return undefined;
-    return {
-      x: (a.x + b.x) / 2,
-      y: (a.y + b.y) / 2,
-      distance: Math.hypot(a.x - b.x, a.y - b.y),
-    };
-  }
-
-  function event(kind, id, x, y) {
-    if (kind === 1) {
-      contacts.set(id, { x, y, startX: x, startY: y });
-      if (contacts.size >= 2) {
-        if (dragging) pointer(3, x, y);
-        multi = true;
-        dragging = false;
-        baseline = measure();
-      }
-      return;
-    }
-    const contact = contacts.get(id);
-    if (!contact) return;
-    if (kind === 0) {
-      contact.x = x;
-      contact.y = y;
-      if (multi) {
-        const next = measure();
-        if (next && baseline && next.distance >= 1 && baseline.distance >= 1)
-          pinch(next.x, next.y, next.distance / baseline.distance, next.x - baseline.x, next.y - baseline.y);
-        baseline = next;
-      } else {
-        if (!dragging && Math.hypot(x - contact.startX, y - contact.startY) >= dragThreshold) {
-          pointer(1, contact.startX, contact.startY);
-          dragging = true;
-        }
-        if (dragging) pointer(0, x, y);
-      }
-      return;
-    }
-    if (!multi) {
-      if (kind === 2 && !dragging) pointer(1, contact.startX, contact.startY);
-      if (dragging || kind === 2) pointer(kind, x, y);
-    }
-    contacts.delete(id);
-    baseline = measure();
-    if (contacts.size === 0) {
-      dragging = false;
-      multi = false;
-    }
-  }
-
-  return { active: () => contacts.size > 0, event };
 }

@@ -38,7 +38,8 @@
 
 Set `PageOptions.file_drag = true`. In the trusted app handler for a press,
 capture `Window.pageFileDragGesture()` before deferring any work. Pass that
-gesture to `Window.startPageFileDrag(offer)` while the press is live.
+gesture to `Window.startPageFileDrag(offer)` on the main thread while the
+press is live. Capture the gesture on the main thread as well.
 Docked pages use `Page.fileDragGesture` and `Page.startFileDrag`.
 The offer includes a caller token, 1 to 64 absolute paths to prepared
 regular files, and a terminal callback. The array may be released when the call

@@ -6,7 +6,7 @@ pub const ios = @import("tools/ios/bundle.zig");
 pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 
-const examples = [_][]const u8{ "hello", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop" };
+const examples = [_][]const u8{ "hello", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "menu", "collection-picker" };
 const frameworks = [_][]const u8{ "AppKit", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -25,6 +25,8 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "in_rt", false);
     // The one place the version is kept: build.zig.zon (tools/version.sh).
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
+    // An app's tests lend every Tester one renderer and text system (`ui.TesterShared`).
+    options.addOption(bool, "tester_shares_caches", b.option(bool, "tester-shares-caches", "Lend every Tester in a test binary one renderer and text system, kept warm (tests only)") orelse false);
 
     const os = target.result.os.tag;
     const nanoui = b.addModule("nanoui", .{
@@ -223,6 +225,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "nanoui", .module = nanoui }},
     }) })).step);
+    // The collection picker's search, keyboard choice and focus return.
+    if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("examples/collection-picker/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+    }) })).step);
     // The gallery's pages, command palette, dock studio, and phone layout.
     if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("examples/gallery/tests.zig"),
@@ -329,6 +338,18 @@ fn addIosExample(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         check.addFileArg(b.path("tools/ios/check-bundle.sh"));
         check.addDirectoryArg(full);
         b.step("test-bundle", "Check an iOS bundle with every option (-Dtarget=aarch64-ios-simulator)").dependOn(&check.step);
+
+        const symbols = b.step("test-ios-symbols", "Check the iOS executable and its dSYM in a release build");
+        if (optimize == .debug) {
+            symbols.dependOn(&b.addFail("test-ios-symbols requires a release optimize mode").step);
+        } else {
+            const with_symbols = ios.appWithSymbols(b, exe, opts);
+            const verify = b.addSystemCommand(&.{"sh"});
+            verify.addFileArg(b.path("tools/ios/check-symbols.sh"));
+            verify.addFileArg(with_symbols.bundle.path(b, name));
+            verify.addDirectoryArg(with_symbols.dsym.?);
+            symbols.dependOn(&verify.step);
+        }
     }
 }
 
@@ -346,7 +367,10 @@ fn addAndroidExample(b: *std.Build, name: []const u8, target: std.Build.Resolved
         .nanoui = nanoui,
     });
     const title = b.fmt("{c}{s}", .{ std.ascii.toUpper(name[0]), name[1..] });
-    const opts: android.Options = .{ .name = title, .id = b.fmt("dev.nanoui.{s}", .{name}) };
+    // Android package names allow letters, digits and underscores per segment.
+    const id = b.allocator.dupe(u8, name) catch @panic("OOM");
+    std.mem.replaceScalar(u8, id, '-', '_');
+    const opts: android.Options = .{ .name = title, .id = b.fmt("dev.nanoui.{s}", .{id}) };
     const apk = android.apk(b, lib, opts);
     b.getInstallStep().dependOn(&b.addInstallFileWithDir(apk, .prefix, b.fmt("android/{s}.apk", .{title})).step);
     const run = android.runOnDevice(b, apk, opts, b.path("."));
@@ -504,7 +528,7 @@ fn addWebParity(b: *std.Build) void {
     exe.rdynamic = true;
     exe.wasi_exec_model = .reactor;
     step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
-    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js" }) |file| {
+    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js", "input.js", "semantics.js", "files.js" }) |file| {
         step.dependOn(&b.addInstallFile(b.path(b.fmt("src/web/{s}", .{file})), b.fmt("web/{s}", .{file})).step);
     }
 }
@@ -518,7 +542,7 @@ fn addWebDemo(b: *std.Build) void {
     options.addOption(bool, "in_rt", false);
     options.addOption([]const u8, "version", @import("build.zig.zon").version);
     core.addOptions("build_options", options);
-    for ([_][]const u8{ "counter", "gallery" }) |name| {
+    for ([_][]const u8{ "counter", "gallery", "collection-picker" }) |name| {
         const root = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .imports = &.{.{ .name = "nanoui", .module = core }} });
         const exe = b.addExecutable(.{ .name = name, .root_module = root });
         step.dependOn(web.install(b, exe, b.path(".")));

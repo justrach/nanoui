@@ -12,6 +12,7 @@ const app_mod = if (ios) @import("ios/app.zig") else @import("app.zig");
 const window_mod = if (ios) @import("ios/window.zig") else @import("window.zig");
 const ipc = @import("ipc.zig").ipc(window_mod.Window, app_mod.App);
 const nav = @import("page_webkit_nav.zig");
+const nav_download = @import("page_webkit_download.zig");
 const nav_drop = @import("page_webkit_drop.zig");
 const file_drag = @import("page_webkit_file_drag.zig");
 const FileDrag = @import("window_types.zig").PageFileDrag;
@@ -32,12 +33,15 @@ pub const Page = struct {
     nav_delegate: objc.Object,
     last_mouse_down: ?objc.Object = null,
     file_drag_gesture: ?FileDrag.Gesture = null,
+    file_drag_releases: u32 = 0,
     file_drag_monitor: ?objc.Object = null,
     file_drag_slot: file_drag.Slot = .{},
     scope: page_request.ActiveScope = .{},
     scope_nav: ?objc.Object = null,
     drop_session: page_drop.Session = .{},
     drop_busy: usize = 0,
+    downloads: nav_download.Tracker = .{},
+    download_busy: usize = 0,
     last_drop_webview: bool = true,
 
     pub fn clearScope(self: *Page) void {
@@ -46,15 +50,28 @@ pub const Page = struct {
         self.scope.clear(self.queue.gpa);
     }
 
+    fn maybeFree(self: *Page) void {
+        if (self.queue.dead and !self.queue.flush_scheduled and !self.queue.dispatching and self.drop_busy == 0 and self.download_busy == 0) {
+            self.queue.gpa.destroy(self);
+        }
+    }
+
     pub fn enterDrop(self: *Page) void {
         self.drop_busy += 1;
     }
 
     pub fn leaveDrop(self: *Page) void {
         self.drop_busy -= 1;
-        if (self.drop_busy == 0 and self.queue.dead and !self.queue.flush_scheduled and !self.queue.dispatching) {
-            self.queue.gpa.destroy(self);
-        }
+        self.maybeFree();
+    }
+
+    pub fn enterDownload(self: *Page) void {
+        self.download_busy += 1;
+    }
+
+    pub fn leaveDownload(self: *Page) void {
+        self.download_busy -= 1;
+        self.maybeFree();
     }
 
     pub fn create(window: *Window, options: window_mod.PageOptions) !*Page {
@@ -144,9 +161,13 @@ pub const Page = struct {
     }
 
     pub fn destroy(self: *Page) void {
+        self.queue.dead = true;
         if (!ios) {
+            self.invalidateFileDragGesture();
             self.file_drag_slot.detach();
             if (self.file_drag_monitor) |monitor| {
+                const pool = objc.Pool.push();
+                defer pool.pop();
                 objc.msg(void, objc.class("NSEvent"), "removeMonitor:", .{monitor});
                 objc.release(monitor);
                 const center = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
@@ -154,6 +175,7 @@ pub const Page = struct {
             }
         }
         self.drop_session.onClose();
+        self.downloads.cancelAll(self.queue.gpa);
         const ucc = objc.msg(objc.Object, objc.msg(objc.Object, self.webview, "configuration", .{}), "userContentController", .{});
         objc.msg(void, ucc, "removeScriptMessageHandlerForName:", .{objc.nsString("nanoui")});
         objc.msg(void, self.webview, "stopLoading", .{});
@@ -168,10 +190,9 @@ pub const Page = struct {
         if (self.last_mouse_down) |e| objc.release(e);
         self.clearScope();
         self.queue.deinit();
-        // A scheduled flush frees the page when it runs, a message or drop
-        // being handled when it returns; without any of them, now.
-        if (self.queue.flush_scheduled or self.queue.dispatching or self.drop_busy > 0) return;
-        self.queue.gpa.destroy(self);
+        // A scheduled flush, message dispatch, drop, or download callback frees
+        // the page once it unwinds; without any of them, free now.
+        self.maybeFree();
     }
 
     pub fn enqueue(self: *Page, msg: []const u8, hold: bool) void {
@@ -221,8 +242,9 @@ pub const Page = struct {
         objc.msg(void, self.queue.window.nswindow, "performWindowDragWithEvent:", .{ev});
     }
 
-    /// Capture this before deferring a request made by the current press.
+    /// Capture on the main thread before deferring work for this press.
     pub fn fileDragGesture(self: *const Page) ?FileDrag.Gesture {
+        std.debug.assert(objc.isMainThread());
         return if (self.queue.dead) null else self.file_drag_gesture;
     }
 
@@ -235,10 +257,10 @@ pub const Page = struct {
         if (ios) return error.FileDragUnsupported;
         if (self.fileDragGesture() != offer.gesture) return error.NoFileDragGesture;
         const event = self.last_mouse_down orelse return error.NoFileDragGesture;
-        // A native gesture can start one session. Don't touch the owner after
-        // entering AppKit, which can deliver callbacks.
-        self.invalidateFileDragGesture();
-        try self.file_drag_slot.start(self.queue.window.app.io, self.webview, event, offer);
+        // Keep this page alive while AppKit can call back into the app.
+        self.enterDrop();
+        defer self.leaveDrop();
+        try self.file_drag_slot.start(self.queue.window.app.io, self.webview, event, offer, &self.file_drag_gesture, self.file_drag_releases);
     }
 
     fn monitorFileDragGesture(self: *Page) void {
@@ -311,7 +333,8 @@ fn sendJs(ctx: *anyopaque, js: []const u8) void {
 fn flushJob(ctx: ?*anyopaque) callconv(.c) void {
     const self: *Page = @ptrCast(@alignCast(ctx));
     if (self.queue.dead) {
-        self.queue.gpa.destroy(self);
+        self.queue.flush_scheduled = false;
+        self.maybeFree();
         return;
     }
     self.queue.flush();
@@ -370,7 +393,10 @@ fn webViewMouseDown(self_obj: objc.Object, _: objc.SEL, event: objc.Object) call
     // let go, and WebKit's own press still runs.
     if (self.last_mouse_down) |old| objc.release(old);
     self.last_mouse_down = objc.retain(event);
-    self.file_drag_gesture = if (self.file_drag_monitor != null) file_drag.nextGesture() else null;
+    if (self.file_drag_monitor != null) {
+        self.file_drag_releases = file_drag.releaseCount();
+        self.file_drag_gesture = file_drag.nextGesture();
+    }
     objc.msgSuper(void, self_obj, objc.class("WKWebView"), "mouseDown:", .{event});
 }
 

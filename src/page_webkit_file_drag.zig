@@ -8,6 +8,13 @@ const copy = 1;
 const max_files = 64;
 var last_gesture: u64 = 0;
 
+extern "CoreGraphics" fn CGEventSourceCounterForEventType(state: i32, event_type: u32) u32;
+
+/// The session-wide release count includes events consumed by tracking loops.
+pub fn releaseCount() u32 {
+    return CGEventSourceCounterForEventType(0, 2); // Combined session, left mouse up.
+}
+
 pub fn nextGesture() drag.Gesture {
     last_gesture += 1;
     return @fromBackingInt(@intCast(last_gesture));
@@ -21,17 +28,15 @@ pub const Slot = struct {
         slot.active = null;
     }
 
-    pub fn start(slot: *Slot, io: std.Io, view: objc.Object, event: objc.Object, offer: drag) !void {
+    pub fn start(slot: *Slot, io: std.Io, view: objc.Object, event: objc.Object, offer: drag, gesture: *?drag.Gesture, releases: u32) !void {
         if (slot.active != null) return error.FileDragBusy;
-        try validatePaths(io, offer.paths);
+        _ = objc.retain(view);
+        defer objc.release(view);
+        _ = objc.retain(event);
+        defer objc.release(event);
         const window = objc.msg(?objc.Object, view, "window", .{}) orelse return error.NoFileDragGesture;
-        const app = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
-        if (objc.msg(objc.BOOL, app, "isActive", .{}) == objc.NO or
-            objc.msg(?objc.Object, event, "window", .{}) != window or
-            objc.msg(objc.NSUInteger, event, "type", .{}) != 1 or
-            objc.msg(objc.BOOL, window, "isKeyWindow", .{}) == objc.NO or
-            objc.msg(objc.NSUInteger, objc.class("NSEvent"), "pressedMouseButtons", .{}) & 1 == 0)
-            return error.NoFileDragGesture;
+        if (!pressIsLive(window, event, releases)) return error.NoFileDragGesture;
+        try validatePaths(io, offer.paths);
 
         const pool = objc.Pool.push();
         defer pool.pop();
@@ -50,6 +55,9 @@ pub const Slot = struct {
             objc.msg(void, items, "addObject:", .{item});
         }
 
+        // File metadata and icon lookups can take time. Check the same
+        // press again immediately before giving the offer to AppKit.
+        if (gesture.* != offer.gesture or !pressIsLive(window, event, releases)) return error.NoFileDragGesture;
         const state = try std.heap.c_allocator.create(Session);
         state.* = .{ .owner = slot, .token = offer.token, .ctx = offer.ctx, .on_end = offer.on_end };
         const source = objc.msg(objc.Object, sourceClass(), "new", .{});
@@ -59,10 +67,7 @@ pub const Slot = struct {
         defer objc.release(source);
         objc.setZig(source, state);
         slot.active = state;
-        _ = objc.retain(view);
-        defer objc.release(view);
-        _ = objc.retain(event);
-        defer objc.release(event);
+        gesture.* = null;
         const session = objc.msg(?objc.Object, view, "beginDraggingSessionWithItems:event:source:", .{ items, event, source });
         if (session == null) {
             if (objc.getZig(Session, source)) |unstarted| {
@@ -75,6 +80,16 @@ pub const Slot = struct {
         }
     }
 };
+
+fn pressIsLive(window: objc.Object, event: objc.Object, releases: u32) bool {
+    const app = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
+    return objc.msg(objc.BOOL, app, "isActive", .{}) != objc.NO and
+        objc.msg(?objc.Object, event, "window", .{}) == window and
+        objc.msg(objc.NSUInteger, event, "type", .{}) == 1 and
+        objc.msg(objc.BOOL, window, "isKeyWindow", .{}) != objc.NO and
+        objc.msg(objc.NSUInteger, objc.class("NSEvent"), "pressedMouseButtons", .{}) & 1 != 0 and
+        releaseCount() == releases;
+}
 
 const Session = struct {
     owner: ?*Slot,
@@ -208,4 +223,21 @@ test "outbound page file drag requires every path to be an existing regular file
     try validatePaths(io, &.{file});
     try std.testing.expectError(error.FileNotFound, validatePaths(io, &.{ file, missing }));
     try std.testing.expectError(error.InvalidFileDragPath, validatePaths(io, &.{base}));
+}
+
+test "outbound page file drag navigation invalidates the press alongside download delegation" {
+    const Page = @import("page_webkit.zig").Page;
+    const nav = @import("page_webkit_nav.zig");
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const delegate = objc.msg(objc.Object, nav.delegateClass(), "new", .{});
+    defer objc.release(delegate);
+    var page: Page = undefined;
+    page.queue.dead = false;
+    page.file_drag_gesture = nextGesture();
+    objc.setZig(delegate, &page);
+    defer objc.setZig(delegate, null);
+    try std.testing.expect(objc.msg(objc.BOOL, delegate, "respondsToSelector:", .{objc.sel("webView:navigationResponse:didBecomeDownload:")}) != objc.NO);
+    objc.msg(void, delegate, "webView:didStartProvisionalNavigation:", .{ delegate, delegate });
+    try std.testing.expectEqual(null, page.fileDragGesture());
 }

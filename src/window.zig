@@ -18,6 +18,11 @@ pub const PageDropPhase = window_types.PageDropPhase;
 pub const PageDropOffer = window_types.PageDropOffer;
 pub const PageDropEvent = window_types.PageDropEvent;
 pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageDownloadRequest = window_types.PageDownloadRequest;
+pub const PageDownloadStatus = window_types.PageDownloadStatus;
+pub const PageDownloadResult = window_types.PageDownloadResult;
+pub const PageDownloadDestination = window_types.PageDownloadDestination;
+pub const PageDownload = window_types.PageDownload;
 pub const Content = window_types.Content;
 pub const TitleBar = window_types.TitleBar;
 pub const Callback = window_types.Callback(Window);
@@ -413,13 +418,13 @@ pub const Window = struct {
         return p.loadRequest(req);
     }
 
-    /// The current live press of this window's opted-in page, if any.
+    /// The current press of this window's opted-in page. Main thread only.
     pub fn pageFileDragGesture(self: *const Window) ?window_types.PageFileDrag.Gesture {
         const p = self.page orelse return null;
         return p.fileDragGesture();
     }
 
-    /// Starts a copy-only file drag from this window's opted-in page.
+    /// Starts a copy-only page file drag. Main thread only.
     pub fn startPageFileDrag(self: *Window, offer: window_types.PageFileDrag) !void {
         const p = self.page orelse return error.NoPage;
         try p.startFileDrag(offer);
