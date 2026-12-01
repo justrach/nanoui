@@ -244,11 +244,11 @@ try {
       }, png.toString('base64'));
     };
     // Polls the drawn pixel rather than waiting a fixed time for the frame.
-    const cornerBecomes = async (want, message) => {
+    const cornerBecomes = async (want, message, tolerance = 0) => {
       let got;
       for (const end = Date.now() + 5000; Date.now() < end; await themed.waitForTimeout(25)) {
         got = await corner();
-        if (got.every((v, i) => v === want[i])) return;
+        if (got.every((v, i) => Math.abs(v - want[i]) <= tolerance)) return;
       }
       assert.deepEqual(got, want, message);
     };
@@ -274,6 +274,13 @@ try {
     await cornerBecomes([0x22, 0x44, 0x66], 'fixed light wins over dark view and browser');
     assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(34, 68, 102)');
     assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), 'light');
+    await themed.evaluate(() => {
+      window.nanoui.exports.appearance_translucent();
+      window.nanoui.requestFrame();
+    });
+    await themed.waitForFunction(() => getComputedStyle(document.body).backgroundColor !== 'rgb(34, 68, 102)');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(123, 123, 124)');
+    await cornerBecomes([123, 123, 124], 'translucent root blends to the shell color', 1);
     if (cpu) await themed.evaluate(async () => {
       const { start } = await import('./nanoui.js');
       const canvas = document.createElement('canvas');

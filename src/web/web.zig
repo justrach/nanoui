@@ -108,6 +108,8 @@ pub const Surface = struct {
         const next = systemTheme();
         if (std.meta.eql(next, s.theme)) return;
         s.theme = next;
+        // A wheel event in the same frame must not retain the old palette.
+        s.ctx.retain.scroll_scene_ok = false;
         s.requestFrame();
     }
 
@@ -151,7 +153,7 @@ pub const Surface = struct {
             renderer.gradients = s.ctx.gradients.items;
             renderer.textures = s.ctx.textures.items;
             renderer.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
-            renderer.drawCanvas(s.instances.items, s.size, s.scale, s.ctx.theme.background, width, height, time - s.start_time);
+            renderer.drawCanvas(s.instances.items, s.size, s.scale, canvasBackdrop(s.ctx.theme.background), width, height, time - s.start_time);
         } else {
             s.drawCpu(width, height);
         }
@@ -185,13 +187,22 @@ pub const Surface = struct {
 
     const PageTheme = struct { dark: bool, background: ui.Color };
 
+    fn canvasBackdrop(background: ui.Color) ui.Color {
+        // The browser presents an opaque canvas. Both backends treat a
+        // nonzero clear alpha as opaque and a transparent clear as black.
+        if (background.a == 0) return .black;
+        var opaque_color = background;
+        opaque_color.a = 1;
+        return opaque_color;
+    }
+
     fn pageBackground(c: *const ui.Context) ui.Color {
-        const backdrop = c.theme.background;
+        const backdrop = canvasBackdrop(c.theme.background);
         if (c.nodes.items.len == 0) return backdrop;
         const root = c.nodes.items[0].style.background orelse return backdrop;
-        const alpha = root.a + backdrop.a * (1 - root.a);
-        if (alpha <= 0) return .transparent;
-        return backdrop.mix(root, root.a / alpha).alpha(alpha);
+        var color = backdrop.mix(root, root.a);
+        color.a = 1;
+        return color;
     }
 
     fn currentTheme(s: *const Surface) ui.Theme {
@@ -220,7 +231,7 @@ pub const Surface = struct {
             .bytes = s.pixels.items,
             .width = width,
             .height = height,
-        }, s.instances.items, s.text.atlas.mask(), pictures, s.scale, s.ctx.theme.background);
+        }, s.instances.items, s.text.atlas.mask(), pictures, s.scale, canvasBackdrop(s.ctx.theme.background));
         // Canvas 2D takes RGBA; swapping here is far cheaper than in JS.
         const px = s.pixels.items;
         var i: usize = 0;
