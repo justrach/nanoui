@@ -4,6 +4,7 @@
 //! window: which GTK depends on whether it shows a page (`webkit.zig`).
 const std = @import("std");
 
+const appearance = @import("appearance.zig");
 const dev = @import("../dev.zig");
 const gtk = @import("gtk.zig");
 const ipc = @import("../ipc.zig").ipc(window_mod.Window, App);
@@ -42,6 +43,7 @@ pub const App = struct {
     io: std.Io,
     options: Options,
     windows: std.ArrayList(*Window) = .empty,
+    chrome: appearance.Chrome = .{},
     main_menu: ?*menu_mod.Menu = null,
     /// Icons published on the session bus (`newTray`), destroyed with the app.
     trays: std.ArrayList(*tray_mod.Tray) = .empty,
@@ -262,17 +264,17 @@ pub const App = struct {
         if (self.windows.items.len == 0 and self.options.quit_on_last_window_closed and self.running) self.quit();
     }
 
-    /// Only change shared GTK chrome when every app window requests the same mode.
+    /// Vote for shared GTK chrome only when all our windows agree.
     pub fn updateChrome(self: *App) void {
-        const appearance = @import("appearance.zig");
+        const present = self.windows.items.len > 0;
         var common: ?bool = null;
         for (self.windows.items) |window| {
-            const surface = window.surface orelse return appearance.setChrome(self, null);
-            const theme = surface.theme_override orelse surface.theme_chosen orelse return appearance.setChrome(self, null);
-            if (common) |dark| if (dark != theme.dark) return appearance.setChrome(self, null);
+            const surface = window.surface orelse return self.chrome.update(present, null);
+            const theme = surface.theme_override orelse surface.theme_chosen orelse return self.chrome.update(present, null);
+            if (common) |dark| if (dark != theme.dark) return self.chrome.update(present, null);
             common = theme.dark;
         }
-        appearance.setChrome(self, common);
+        self.chrome.update(present, common);
     }
 
     pub fn run(self: *App) !void {

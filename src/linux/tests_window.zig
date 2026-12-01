@@ -120,6 +120,15 @@ test "GTK chrome follows a common fixed choice and restores the previous setting
     gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
     try testing.expectEqual(forced, prefer);
 
+    const other_app = try makeApp(testing.allocator);
+    defer other_app.destroy();
+    const other_window = try other_app.newWindow(.{ .visible = false, .theme = opposite, .content = .{ .view = .init(&other, Themed.view) } });
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+    other_window.close();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(forced, prefer);
+
     page.chosen = null;
     surface.frame();
     gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
