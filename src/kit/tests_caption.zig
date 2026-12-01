@@ -42,10 +42,10 @@ const App = struct {
         const root = ui.div(c).column().sizeFull().bg(c.theme.background);
         defer root.end();
         if (a.fixed) {
-            // Only as wide as the buttons, at the window's top right, as the
-            // gallery puts them over its page heading.
+            // Only as wide and as tall as the buttons, at the window's top
+            // right, as the gallery puts them over its page heading.
             const buttons = (if (a.maximizable) @as(f32, 3) else 2) * kit.caption.width;
-            const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, 0).h(c.title_bar_height).itemsStretch();
+            const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, 0).h(kit.caption.height).itemsStretch();
             defer bar.end();
             kit.captionButtons(c, a.win, .{ .maximizable = a.maximizable });
         } else {

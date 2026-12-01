@@ -20,6 +20,9 @@ const Color = ui.Color;
 
 /// A caption button's width, as Windows 11's.
 pub const width: f32 = 46;
+/// A caption button's height, as Windows 11's caption: the buttons do not
+/// grow to a taller heading they're put over, they sit on its line.
+pub const height: f32 = 32;
 
 pub const Options = struct {
     /// Whether the window can be maximised: the button is drawn and `zoom`
