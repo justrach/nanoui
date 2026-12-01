@@ -198,10 +198,12 @@ pub const Surface = struct {
         }
         // A dialog waited inside the frame, and another window may cover
         // this one since: the frame waits for it to show again.
-        if (self.canDraw()) self.present() else self.pending = true;
-        self.in_frame = false;
         const app = self.app;
-        app.barsFor(!c.theme.dark);
+        if (self.canDraw()) {
+            self.present();
+            app.barsFor(!c.theme.dark);
+        } else self.pending = true;
+        self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
         const more = c.animating or r.hot_changed or self.touch.flinging();
         if (more or self.pending) app.wantFrame() else if (c.frame_in) |s| app.wantFrameIn(s);

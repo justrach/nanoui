@@ -13,6 +13,8 @@ const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 
+const Theme = @import("theme.zig").Theme;
+
 pub const skirt: f32 = 384;
 
 pub const ScrollOffset = struct {
@@ -36,6 +38,7 @@ pub const State = struct {
     scroll_scene: std.ArrayList(gpu.Instance) = .empty,
     scroll_offsets: std.ArrayList(ScrollOffset) = .empty,
     scroll_scene_ok: bool = false,
+    host_theme: Theme = .light,
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.scroll_scene.deinit(gpa);
@@ -43,7 +46,7 @@ pub const State = struct {
     }
 };
 
-pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance)) void {
+pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme) void {
     const rs = &c.retain;
     rs.scroll_scene_ok = false;
     rs.scroll_offsets.clearRetainingCapacity();
@@ -65,15 +68,17 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance)) void {
             .view = n.rect,
         }) catch return;
     }
+    rs.host_theme = theme;
     rs.scroll_scene_ok = true;
 }
 
 /// Shifts the stored scene when this event only scrolled. False means the
 /// caller builds the frame as usual.
-pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32) bool {
+pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, theme: Theme) bool {
     const rs = &c.retain;
     defer rs.scroll_delta = false;
     if (!rs.scroll_delta or !rs.scroll_scene_ok or rs.scroll_scene.items.len == 0) return false;
+    if (!std.meta.eql(rs.host_theme, theme)) return false;
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
     const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
     if (quiet or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;

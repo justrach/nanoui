@@ -60,3 +60,27 @@ test "a root explicitly set to the starting palette keeps its color" {
     defer pixels.deinit(testing.allocator);
     try testing.expectEqualSlices(u8, &.{ 0xf7, 0xf5, 0xf5, 255 }, pixels.bytes[0..4]);
 }
+
+test "a changed host palette is drawn even when the frame also scrolls" {
+    const View = struct {
+        fn build(_: *u8, c: *ui.Context) void {
+            const scroll = ui.div(c).column().sizeFull().scrollY();
+            defer scroll.end();
+            for (0..10) |_| _ = c.leaf(.{ .width = .fill, .height = .{ .px = 36 }, .background = c.theme.background }, .none, null);
+        }
+    };
+    var state: u8 = 0;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&state, View.build), .{ .width = 120, .height = 160 });
+    defer t.deinit();
+    t.settle(0.1);
+    t.moveTo(40, 40);
+    try testing.expect(t.ctx.applyScroll(-30));
+    try testing.expect(t.ctx.retain.scroll_scene_ok);
+    t.theme = ui.Theme.dark_theme;
+    t.frame();
+    try testing.expect(!t.ctx.stats.retained);
+    const pixels = try t.render(testing.allocator);
+    defer pixels.deinit(testing.allocator);
+    try testing.expectEqualSlices(u8, &.{ 0x1e, 0x1c, 0x1c, 255 }, pixels.bytes[0..4]);
+}

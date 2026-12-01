@@ -131,6 +131,7 @@ pub const Context = struct {
     nodes: std.ArrayList(Node) = .empty,
     stack: std.ArrayList(u32) = .empty,
 
+    /// Skip the default root fill. Set this before painting a transparent view.
     transparent_root: bool = false,
     stage_rects: [4]types.Rect = @splat(.{}),
     stage_nodes: [4]u32 = @splat(none),

@@ -24,7 +24,7 @@ pub const Result = struct {
 
 pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, theme: Theme, dt: f32, time: f64) Result {
     defer if (view.after_frame) |after| after(view.ptr, c);
-    if (retain.shift(c, instances, size, scale)) {
+    if (retain.shift(c, instances, size, scale, theme)) {
         c.stats.retained = true;
         c.stats.build_ms = 0;
         c.stats.layout_ms = 0;
@@ -125,6 +125,6 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     // A nested burst may outlive the build-pass budget: wake another frame.
     if (c.input.pendingKeys()) c.animating = true;
     c.stats.retained = false;
-    retain.store(c, instances);
+    retain.store(c, instances, theme);
     return .{ .hot_changed = c.hot != hot_before };
 }
