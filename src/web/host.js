@@ -6,6 +6,7 @@ import { createSemantics } from "./semantics.js";
 // events so they can keep the browser's own shortcuts where appropriate.
 // Characters no registered font has are drawn with the browser's fonts.
 let glyphCanvas, glyphContext;
+const themeOwners = new WeakMap();
 const glyphDecoder = new TextDecoder();
 const glyphFont = px => `${px}px system-ui, -apple-system, "Segoe UI", "Noto Sans", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans", "Microsoft YaHei", sans-serif`;
 // Without OffscreenCanvas (or its 2D context) there is no fallback: the
@@ -27,8 +28,7 @@ export function createHost(canvas, options = {}) {
   const decoder = new TextDecoder();
   const themeStyle = options.themeRoot?.style;
   const themeProperties = ['color-scheme', '--nanoui-background'];
-  const previousTheme = themeStyle && themeProperties.map(name => [name, themeStyle.getPropertyValue(name), themeStyle.getPropertyPriority(name)]);
-  let appliedTheme = false;
+  let previousTheme, appliedTheme;
   const files = canvas.ownerDocument ? createFilePicker(canvas.ownerDocument) : null;
   let semantics, zigFile;
   let cpu = options.cpu;
@@ -322,7 +322,7 @@ export function createHost(canvas, options = {}) {
         const channels = [r, g, b].map(c => Math.round(255 * Math.max(0, Math.min(1, c))));
         themeStyle.setProperty("color-scheme", dark ? "dark" : "light");
         themeStyle.setProperty("--nanoui-background", `rgba(${channels.join(", ")}, ${alpha})`);
-        appliedTheme = true;
+        appliedTheme = themeProperties.map(name => themeStyle.getPropertyValue(name));
       },
       request_frame: request, request_after: after, now_ms: () => performance.now(), run_forever() { throw unwind; },
       glyph_measure(ptr, len, size) {
@@ -361,6 +361,11 @@ export function createHost(canvas, options = {}) {
     },
     attach(value) {
       runtime = value;
+      if (themeStyle) {
+        if (themeOwners.has(themeStyle)) throw new Error("This themeRoot already belongs to a NanoUI host");
+        previousTheme = themeProperties.map(name => [name, themeStyle.getPropertyValue(name), themeStyle.getPropertyPriority(name)]);
+        themeOwners.set(themeStyle, host);
+      }
       if (options.semantics && canvas.ownerDocument) {
         semantics = createSemantics(canvas, event => {
           if (stopped) return;
@@ -403,7 +408,13 @@ export function createHost(canvas, options = {}) {
     destroy() {
       if (stopped) return;
       stopped = true; generation++;
-      if (appliedTheme) for (const [name, value, priority] of previousTheme) themeStyle.setProperty(name, value, priority);
+      if (themeStyle && themeOwners.get(themeStyle) === host) {
+        themeOwners.delete(themeStyle);
+        if (appliedTheme) previousTheme.forEach(([name, value, priority], index) => {
+          if (themeStyle.getPropertyValue(name) === appliedTheme[index] && !themeStyle.getPropertyPriority(name))
+            themeStyle.setProperty(name, value, priority);
+        });
+      }
       inputEvents.length=0;
       cancelFrame();
       detachListeners();

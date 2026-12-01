@@ -129,7 +129,10 @@ pub const Surface = struct {
         const wrapped_view: ui.View = .{ .ptr = s, .build = build, .after_frame = afterBuild };
         const result = frames.run(&s.ctx, wrapped_view, &s.text, &s.instances, s.size, s.scale, theme, dt, time - s.start_time);
         if (!std.meta.eql(theme, s.currentTheme())) s.dirty = true;
-        const look: PageTheme = .{ .dark = s.ctx.theme.dark, .background = s.ctx.theme.background };
+        const look: PageTheme = .{
+            .dark = s.ctx.theme.dark,
+            .background = pageBackground(&s.ctx),
+        };
         if (!std.meta.eql(s.last_page_theme, @as(?PageTheme, look))) {
             s.last_page_theme = look;
             const color = look.background;
@@ -181,6 +184,15 @@ pub const Surface = struct {
     }
 
     const PageTheme = struct { dark: bool, background: ui.Color };
+
+    fn pageBackground(c: *const ui.Context) ui.Color {
+        const backdrop = c.theme.background;
+        if (c.nodes.items.len == 0) return backdrop;
+        const root = c.nodes.items[0].style.background orelse return backdrop;
+        const alpha = root.a + backdrop.a * (1 - root.a);
+        if (alpha <= 0) return .transparent;
+        return backdrop.mix(root, root.a / alpha).alpha(alpha);
+    }
 
     fn currentTheme(s: *const Surface) ui.Theme {
         return s.theme_override orelse s.ctx.theme_chosen orelse s.theme;

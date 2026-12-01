@@ -63,7 +63,8 @@ fixed theme. When it is unset, the view's `Context.theme_chosen` wins over
 system appearance. The default shell also uses the drawn background and
 color scheme for the surrounding page. Custom shells can pass a `themeRoot`
 element to `start`. The host updates `color-scheme` and `--nanoui-background`
-on that element and restores both inline values on teardown. In a Worker,
+on that element and restores its own inline changes on teardown. A theme root
+has one active host at a time. In a Worker,
 supply an explicit `Options.theme` for a theme other than light. The Worker does
 not receive page color-scheme changes.
 

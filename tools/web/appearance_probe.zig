@@ -5,6 +5,7 @@ const ui = nanoui.ui;
 
 fn view(_: *u8, c: *ui.Context) void {
     c.theme_chosen = ui.Theme.dark_theme;
+    c.node(0).style.background = ui.Color.hex(if (c.theme.dark) 0x112233 else 0x224466);
 }
 
 pub fn main(_: std.process.Init) !void {
