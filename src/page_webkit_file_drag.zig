@@ -58,6 +58,10 @@ pub const Slot = struct {
         // File metadata and icon lookups can take time. Check the same
         // press again immediately before giving the offer to AppKit.
         if (gesture.* != offer.gesture or !pressIsLive(window, event, releases)) return error.NoFileDragGesture;
+        try slot.begin(view, event, items, offer, gesture);
+    }
+
+    fn begin(slot: *Slot, view: objc.Object, event: objc.Object, items: objc.Object, offer: drag, gesture: *?drag.Gesture) !void {
         const state = try std.heap.c_allocator.create(Session);
         state.* = .{ .owner = slot, .token = offer.token, .ctx = offer.ctx, .on_end = offer.on_end };
         const source = objc.msg(objc.Object, sourceClass(), "new", .{});
@@ -143,6 +147,8 @@ fn ended(source: objc.Object, _: objc.SEL, _: objc.Object, _: objc.CGPoint, oper
 
 test "outbound page file drag rejects an invalid batch before AppKit" {
     try std.testing.expectError(error.FileDragCount, validatePaths(std.testing.io, &.{}));
+    const oversized: [max_files + 1][]const u8 = @splat("/tmp/prepared.epub");
+    try std.testing.expectError(error.FileDragCount, validatePaths(std.testing.io, &oversized));
     try std.testing.expectError(error.InvalidFileDragPath, validatePaths(std.testing.io, &.{"relative"}));
     try std.testing.expectError(error.InvalidFileDragPath, validatePaths(std.testing.io, &.{"/tmp/a\x00b"}));
 }
@@ -184,10 +190,41 @@ test "outbound page file drag delivers the native result once while its owner li
     }
 }
 
+test "outbound page file drag releases the slot when AppKit refuses to start" {
+    const Probe = struct {
+        fn decline(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, _: objc.Object) callconv(.c) ?objc.Object {
+            return null;
+        }
+
+        fn done(_: ?*anyopaque, _: u64, _: drag.Result) void {
+            unreachable;
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const holder = objc.defineClass(.{
+        .name = "NanoUIRefusedFileDragTest",
+        .methods = &.{.{ .name = "beginDraggingSessionWithItems:event:source:", .imp = &Probe.decline, .types = "@@:@@@" }},
+    });
+    const view = objc.msg(objc.Object, holder, "new", .{});
+    defer objc.release(view);
+    var slot: Slot = .{};
+    var gesture: ?drag.Gesture = nextGesture();
+    try std.testing.expectError(error.FileDragNotStarted, slot.begin(view, view, view, .{
+        .paths = &.{"/tmp/prepared.epub"},
+        .gesture = gesture.?,
+        .token = 1,
+        .on_end = Probe.done,
+    }, &gesture));
+    try std.testing.expectEqual(null, slot.active);
+    try std.testing.expectEqual(null, gesture);
+}
+
 test "outbound page file drag rejects an offer captured during a previous press" {
     const Page = @import("page_webkit.zig").Page;
     var page: Page = undefined;
     page.queue.dead = false;
+    page.file_drag_releases = releaseCount();
     page.file_drag_gesture = nextGesture();
     const stale = page.fileDragGesture().?;
     page.invalidateFileDragGesture();
@@ -205,6 +242,15 @@ test "outbound page file drag rejects an offer captured during a previous press"
     }));
     try std.testing.expectEqual(current, page.fileDragGesture());
     page.invalidateFileDragGesture();
+    try std.testing.expectEqual(null, page.fileDragGesture());
+}
+
+test "outbound page file drag does not expose a press that has been released" {
+    const Page = @import("page_webkit.zig").Page;
+    var page: Page = undefined;
+    page.queue.dead = false;
+    page.file_drag_releases = releaseCount() -% 1;
+    page.file_drag_gesture = nextGesture();
     try std.testing.expectEqual(null, page.fileDragGesture());
 }
 
@@ -234,6 +280,7 @@ test "outbound page file drag navigation invalidates the press alongside downloa
     defer objc.release(delegate);
     var page: Page = undefined;
     page.queue.dead = false;
+    page.file_drag_releases = releaseCount();
     page.file_drag_gesture = nextGesture();
     objc.setZig(delegate, &page);
     defer objc.setZig(delegate, null);

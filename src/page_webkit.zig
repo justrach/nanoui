@@ -247,7 +247,10 @@ pub const Page = struct {
     /// Capture on the main thread before deferring work for this press.
     pub fn fileDragGesture(self: *const Page) ?FileDrag.Gesture {
         std.debug.assert(objc.isMainThread());
-        return if (self.queue.dead) null else self.file_drag_gesture;
+        if (ios or self.queue.dead) return null;
+        const gesture = self.file_drag_gesture orelse return null;
+        // AppKit's tracking loops can consume mouse-up before the monitor.
+        return if (self.file_drag_releases == file_drag.releaseCount()) gesture else null;
     }
 
     pub fn invalidateFileDragGesture(self: *Page) void {
