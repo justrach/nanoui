@@ -98,14 +98,16 @@ pub const Page = struct {
                 .{ .name = "webView:stopURLSchemeTask:", .imp = &stopURLSchemeTask, .types = "v@:@@" },
             },
         });
-        const mac_methods = [_]objc.Method{
+        // Keep the AppKit callbacks out of the iOS build graph. Taking
+        // their addresses can emit references even if the table is unused.
+        const methods: []const objc.Method = if (ios) &.{} else &([_]objc.Method{
             .{ .name = "mouseDown:", .imp = &webViewMouseDown, .types = "v@:@" },
             .{ .name = "nanouiFileDragAppResigned:", .imp = &fileDragAppResigned, .types = "v@:@" },
-        } ++ nav_drop.methods;
+        } ++ nav_drop.methods);
         const webview_class = objc.defineClass(.{
             .name = "NanoUIWebView",
             .superclass = "WKWebView",
-            .methods = if (ios) &.{} else &mac_methods,
+            .methods = methods,
         });
 
         const handler = objc.msg(objc.Object, handler_class, "new", .{});
