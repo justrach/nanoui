@@ -428,6 +428,18 @@ pub const Window = struct {
         return p.loadRequest(req);
     }
 
+    /// The current press of this window's opted-in page. Main thread only.
+    pub fn pageFileDragGesture(self: *const Window) ?window_types.PageFileDrag.Gesture {
+        const p = self.page orelse return null;
+        return p.fileDragGesture();
+    }
+
+    /// Starts a copy-only page file drag. Main thread only.
+    pub fn startPageFileDrag(self: *Window, offer: window_types.PageFileDrag) !void {
+        const p = self.page orelse return error.NoPage;
+        try p.startFileDrag(offer);
+    }
+
     /// Shows entry `i` of `PageOptions.pages` (the bar's buttons).
     pub fn showPage(self: *Window, i: usize) void {
         const p = self.page orelse return;

@@ -122,6 +122,7 @@ pub const PageDropPhase = @import("window_types.zig").PageDropPhase;
 pub const PageDropOffer = @import("window_types.zig").PageDropOffer;
 pub const PageDropEvent = @import("window_types.zig").PageDropEvent;
 pub const PageFileDrop = @import("window_types.zig").PageFileDrop;
+pub const PageFileDrag = @import("window_types.zig").PageFileDrag;
 pub const PageDownloadRequest = @import("window_types.zig").PageDownloadRequest;
 pub const PageDownloadStatus = @import("window_types.zig").PageDownloadStatus;
 pub const PageDownloadResult = @import("window_types.zig").PageDownloadResult;
@@ -324,4 +325,8 @@ test {
     _ = @import("tests_page_drop.zig");
     // Opt-in WKDownload destination, policy, and cancellation lifecycle.
     _ = @import("tests_page_download.zig");
+}
+
+test {
+    if (builtin.os.tag == .macos) _ = @import("page_webkit_file_drag.zig");
 }
