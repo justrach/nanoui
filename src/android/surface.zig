@@ -18,7 +18,8 @@ const opengl = @import("../ui/opengl.zig");
 const text = @import("../ui/text.zig");
 const frame_mod = @import("../ui/frame.zig");
 const clock = @import("../ui/clock.zig");
-const Theme = @import("../ui/theme.zig").Theme;
+const themes = @import("../ui/theme.zig");
+const Theme = themes.Theme;
 const Context = @import("../ui/context.zig").Context;
 const ui = @import("../ui/ui.zig");
 const Window = @import("window.zig").Window;
@@ -48,6 +49,8 @@ pub const Surface = struct {
     last_frame_time: f64 = 0,
     start_time: f64,
     theme_override: ?Theme,
+    /// Last view choice. A fixed window theme takes precedence.
+    theme_chosen: ?Theme = null,
     full_bleed: bool,
     touch: touch.State = .{},
     keys: keys.State,
@@ -150,7 +153,7 @@ pub const Surface = struct {
     }
 
     fn theme(self: *Surface) Theme {
-        if (self.theme_override) |t| return t;
+        if (self.theme_override orelse self.theme_chosen) |t| return t;
         return if (self.app.dark) Theme.dark_theme else Theme.light;
     }
 
@@ -182,6 +185,11 @@ pub const Surface = struct {
         }
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
+        if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
+            self.theme_chosen = c.theme_chosen;
+            // Rebuild on the next frame without delivering this frame's input twice.
+            self.pending = true;
+        }
         if (self.dead) {
             // The view closed its window: nothing left to draw into.
             self.in_frame = false;
@@ -190,10 +198,11 @@ pub const Surface = struct {
         }
         // A dialog waited inside the frame, and another window may cover
         // this one since: the frame waits for it to show again.
-        if (self.canDraw()) self.present() else self.pending = true;
-        self.in_frame = false;
         const app = self.app;
-        app.barsFor(!c.theme.dark);
+        if (self.canDraw()) {
+            if (self.present()) app.barsFor(!c.theme.dark);
+        } else self.pending = true;
+        self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
         const more = c.animating or r.hot_changed or self.touch.flinging();
         if (more or self.pending) app.wantFrame() else if (c.frame_in) |s| app.wantFrameIn(s);
@@ -213,8 +222,8 @@ pub const Surface = struct {
         self.view.build(self.view.ptr, c);
     }
 
-    /// Puts the frame painted on the screen.
-    fn present(self: *Surface) void {
+    /// Reports whether the painted frame reached the screen buffer.
+    fn present(self: *Surface) bool {
         const app = self.app;
         if (app.gl) |*g| {
             // OpenGL ES failing once it worked (a lost context) would leave
@@ -235,15 +244,15 @@ pub const Surface = struct {
             self.text.images.device_side = opengl.Renderer.maxTextureSide();
             r.sync(self.text.atlas.mask(), self.text.atlas.generation, self.text.images.pictures(), self.text.images.generation);
             r.draw(self.instances.items, self.size, self.scale, self.ctx.theme.background, 0, self.ctx.time);
-            if (g.swap()) return;
+            if (g.swap()) return true;
             app.cpuFromNow();
         }
-        self.presentCpu();
+        return self.presentCpu();
     }
 
     /// The CPU's frame, drawn where it changed, copied into the window.
-    fn presentCpu(self: *Surface) void {
-        const win = self.app.screen orelse return;
+    fn presentCpu(self: *Surface) bool {
+        const win = self.app.screen orelse return false;
         self.pixels.draw(self.gpa, .{
             .instances = self.instances.items,
             .text = &self.text,
@@ -254,15 +263,21 @@ pub const Surface = struct {
             .gradients = self.ctx.gradients.items,
         });
         const p = &self.pixels;
-        if (p.bytes.len == 0) return;
+        if (p.bytes.len == 0) return false;
         var buf: ndk.ANativeWindow_Buffer = undefined;
-        if (ndk.ANativeWindow_lock(win, &buf, null) != 0) return;
-        defer _ = ndk.ANativeWindow_unlockAndPost(win);
-        const bits = buf.bits orelse return;
+        if (ndk.ANativeWindow_lock(win, &buf, null) != 0) return false;
+        const copied = self.copyFrame(buf);
+        return ndk.ANativeWindow_unlockAndPost(win) == 0 and copied;
+    }
+
+    fn copyFrame(self: *Surface, buf: ndk.ANativeWindow_Buffer) bool {
+        const bits = buf.bits orelse return false;
+        const p = &self.pixels;
         const w = @min(p.width, @as(usize, @intCast(@max(0, buf.width))));
         const h = @min(p.height, @as(usize, @intCast(@max(0, buf.height))));
         const stride: usize = @intCast(@max(0, buf.stride));
         for (0..h) |y| bgraToRgba(bits[y * stride * 4 ..][0 .. w * 4], p.bytes[y * p.width * 4 ..][0 .. w * 4]);
+        return w != 0 and h != 0;
     }
 
     /// A frame at the display's next refresh: for changes from outside

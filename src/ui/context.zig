@@ -131,6 +131,8 @@ pub const Context = struct {
     nodes: std.ArrayList(Node) = .empty,
     stack: std.ArrayList(u32) = .empty,
 
+    /// Skip the default root fill. An unset root background otherwise uses
+    /// the view's final theme. Set this for a transparent view.
     transparent_root: bool = false,
     stage_rects: [4]types.Rect = @splat(.{}),
     stage_nodes: [4]u32 = @splat(none),
@@ -403,7 +405,7 @@ pub const Context = struct {
         c.building = true;
         c.nodes.append(c.gpa, .{
             .id = 0x9e3779b97f4a7c15,
-            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h }, .background = if (c.transparent_root) null else c.theme.background },
+            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h } },
         }) catch @panic("OOM");
         c.stack.append(c.gpa, 0) catch @panic("OOM");
     }
