@@ -489,13 +489,17 @@ test "a material switched off and on leaves the presentation alone" {
     // the tint over the material and only means anything while one is on —
     // without one the clear colour carries the window's `opacity` instead, and
     // a root wash as well would multiply the two.
-    win.setBackdrop(.mica, .{ .opacity = 0.4 });
+    // The wash over a material is the backdrop's own tint — a different
+    // question from the window's opacity, which `clearColour` answers when
+    // there is no material. Setting one must not move the other.
+    win.setOpacity(0.4);
+    win.setBackdrop(.mica, .{ .opacity = 0.7 });
     loop.runFor(0.05);
     if (win.surface) |s| {
         try testing.expect(s.ctx.transparent_root);
-        try testing.expectEqual(@as(f32, 0.4), s.ctx.root_alpha);
+        try testing.expectApproxEqAbs(@as(f32, 0.7), s.ctx.root_alpha, 0.001);
     }
-    win.setBackdrop(.none, .{ .opacity = 0.4 });
+    win.setBackdrop(.none, .{});
     loop.runFor(0.05);
     if (win.surface) |s| {
         try testing.expect(s.ctx.transparent_root);
@@ -530,8 +534,8 @@ test "an opacity set during a material is what the frame is cleared to after it"
     win.setOpacity(0.5);
     loop.runFor(0.02);
 
-    // With the material on, nothing of ours is under the frame: the DWM's
-    // layer is the background, whatever the opacity says.
+    // With the material on the frame is cleared to nothing, or the clear
+    // would cover the very material it exists to show.
     try testing.expectEqual(@as(f32, 0), gpu.clearColour(s).a);
 
     win.setBackdrop(.none, .{});
@@ -543,5 +547,12 @@ test "an opacity set during a material is what the frame is cleared to after it"
     try testing.expect(!win.backdrop.isMaterial());
     const clear = gpu.clearColour(s);
     try testing.expectApproxEqAbs(@as(f32, 0.5), clear.a, 0.01);
-    try testing.expectApproxEqAbs(s.ctx.theme.background.r, clear.r, 0.001);
+    // Premultiplied, like the chain it is written into: every channel is scaled
+    // by the alpha. A channel greater than the alpha would make source-over add
+    // instead of blend — `DXGI_ALPHA_MODE_PREMULTIPLIED`'s documented rule — and
+    // a half-opaque window would come out bright instead of faded.
+    try testing.expectApproxEqAbs(s.ctx.theme.background.r * 0.5, clear.r, 0.001);
+    try testing.expect(clear.r <= clear.a + 0.001);
+    try testing.expect(clear.g <= clear.a + 0.001);
+    try testing.expect(clear.b <= clear.a + 0.001);
 }

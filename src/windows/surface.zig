@@ -99,6 +99,13 @@ pub const Surface = struct {
     /// Set when there is no Direct3D 11 renderer to draw with, so that the
     /// canvas is not kept trying.
     no_gpu: bool = false,
+    /// How many times a swap chain has been asked for and refused. A creation
+    /// that fails is retried by the next frame — that is what makes a material
+    /// switched off and on again come back — but a window that can never have
+    /// one must stop asking, or it retries at frame rate and fills the log with
+    /// the same line. Past the limit the window is left to the canvas and the
+    /// failure was already reported once.
+    chain_tries: u8 = 0,
     /// A size arrived that no frame has been built for yet.
     size_dirty: bool = false,
     /// The client area is being worked out again: the call that does it can
@@ -249,7 +256,7 @@ pub const Surface = struct {
     pub fn buildFrame(self: *Surface) void {
         if (self.size.w <= 0 or self.size.h <= 0) return;
         const c = &self.ctx;
-        // A backdrop's tint can change between frames (a slider), and it is
+        // A backdrop's cover can change between frames (a slider), and it is
         // the view's own background alpha, not the DWM's: read it per frame.
         //
         // Only a composition window can have its root vanish into the DWM's
@@ -257,10 +264,12 @@ pub const Surface = struct {
         // `transparent_root` false is what makes `root_alpha` moot — and both
         // are set here, together, so they cannot drift.
         c.transparent_root = self.window.transparent or self.window.composition;
-        // The tint is the view's own layer over the DWM's material, so it only
-        // means anything while a material is on: no material, no tint, at any
-        // value. `clearColour` owns the window's own `opacity`; the two never
-        // both apply, which is what keeps one from multiplying the other.
+        // How much of the theme's own background sits over the DWM's material,
+        // 0 to 1: at 0 the material is the whole background, at 1 the window is
+        // an ordinary opaque surface. One number, one meaning — the window's
+        // own `opacity` does not enter it. A material window has no alpha of
+        // its own to give: the system draws the material, and the only thing
+        // this window can do is cover it with its own background.
         c.root_alpha = if (self.window.backdrop.isMaterial()) self.window.backdrop_tint.opacity else 0;
         const now = clock.now();
         const raw_dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 1.0)) else 1.0 / 60.0;

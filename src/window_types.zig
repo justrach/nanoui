@@ -393,6 +393,22 @@ pub fn Options(comptime Window: type) type {
         backdrop: Backdrop = .none,
         /// How the backdrop is tinted; ignored without one.
         backdrop_tint: BackdropTint = .{},
+        /// Present through DirectComposition from the start, whether or not a
+        /// material is set yet.
+        ///
+        /// A window's presentation cannot change after creation, so a window
+        /// made `.none` can never show a material it is given later — the DWM
+        /// has already allocated its redirection surface. Setting this makes
+        /// the window composition-ready up front, which is what a control panel
+        /// that switches materials at runtime needs.
+        ///
+        /// Costs a window its redirection surface: GDI cannot draw into it, so
+        /// the window depends on DirectComposition for its whole life. On a
+        /// session where that cannot be made — some RDP sessions, some VMs —
+        /// the window is empty and the log says so once. Ignored when
+        /// `transparent` is set: a transparent window presents through
+        /// `UpdateLayeredWindow` and cannot be a composition one as well.
+        composition_ready: bool = false,
         /// No background: only what the view draws shows, antialiased
         /// against what is behind the window (a launcher's rounded panel,
         /// with nothing square behind its corners). For a borderless window
