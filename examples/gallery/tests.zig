@@ -300,6 +300,31 @@ test "the foundations list the theme's colors and filter the icons" {
     try testing.expect(!t.hasText("trash"));
 }
 
+test "Windows Gallery keeps the icon search hit target below the caption buttons" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var g: Gallery = .{ .page = catalog.icons };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 700 });
+    defer t.deinit();
+    for ([_]f32{ 1040, 600 }) |width| {
+        g.foundations.icon_search.clear();
+        t.resize(width, 700);
+        t.settle(2);
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var tree: std.ArrayList(ui.access.Element) = .empty;
+        try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+        const field = for (tree.items) |el| {
+            if (el.role == .text_field and std.mem.eql(u8, el.label, "Search icons")) break el.rect;
+        } else return error.MissingIconSearch;
+        try testing.expect(field.y >= kit.caption.height);
+        t.click(field.x + field.w - 2, field.y + 1);
+        t.typeText("chevron");
+        try testing.expectEqualStrings("chevron", g.foundations.icon_search.text());
+    }
+}
+
 fn c_count(_: *Gallery) []const u8 {
     const S = struct {
         var buf: [32]u8 = undefined;
@@ -309,4 +334,28 @@ fn c_count(_: *Gallery) []const u8 {
 
 test {
     _ = catalog;
+}
+
+test "a closed demo window clears the pointer only if it is the one held" {
+    // What the review asked for: closing the demo through *its own* window
+    // must clear `demo_window`, not just the page's Toggle. The identity check
+    // is what makes a deferred close safe — by the time it runs, the toggle may
+    // already have opened a replacement, and clearing then would lose it.
+    const windows = @import("windows.zig");
+    var d: windows.Demo = .{};
+
+    // Two addresses that are never dereferenced: the callback only compares
+    // them, so this needs no live window and no app.
+    const first: *nanoui.Window = @ptrFromInt(@alignOf(nanoui.Window) * 8);
+    const second: *nanoui.Window = @ptrFromInt(@alignOf(nanoui.Window) * 16);
+
+    d.demo_window = first;
+    windows.Demo.closed(@ptrCast(&d), first);
+    try testing.expectEqual(@as(?*nanoui.Window, null), d.demo_window);
+
+    // A deferred close for a window that is no longer the one held must leave
+    // the replacement alone.
+    d.demo_window = second;
+    windows.Demo.closed(@ptrCast(&d), first);
+    try testing.expectEqual(second, d.demo_window.?);
 }

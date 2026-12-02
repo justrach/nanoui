@@ -151,6 +151,16 @@ pub const Gallery = struct {
             defer ui.end(c);
             sidebar.view(g, c);
             g.content(c);
+            // The window's own buttons, at its top right: the DWM draws no
+            // non-client area for this window, so the app draws them.
+            if (comptime !web and @import("builtin").os.tag == .windows) {
+                if (g.window) |win| {
+                    const buttons = 3 * kit.caption.width;
+                    const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, 0).h(kit.caption.height).itemsStretch().layer(1);
+                    defer bar.end();
+                    kit.captionButtons(c, win, .{});
+                }
+            }
         }
         g.palette.overlay(g, c);
     }
@@ -499,9 +509,26 @@ pub fn main(init: std.process.Init) !void {
         .title = "Gallery",
         .width = 1040,
         .height = 700,
-        .min_width = 600,
+        // Below the phone's breakpoint (`phone.compact`: `size.w < 600`), so
+        // the narrow layout is reachable — a minimum at the breakpoint itself
+        // would pin the window at the widest "compact" width and never let the
+        // layout switch.
+        .min_width = 420,
         .min_height = 400,
         .title_bar = .hidden,
+        // The Windows page's Backdrop card retargets this window whenever the
+        // demo window is closed, so it is made with a material already: Mica
+        // where the build can draw it.
+        //
+        // Whether it presents through DirectComposition is decided here, once,
+        // from that material — it cannot change later, which is why the card
+        // can switch the material freely and `.none` still comes back.
+        .backdrop = g.windows.backdrop,
+        // How much of the theme's own background sits over the material: at 1
+        // nothing of the material shows, at 0 the whole client is the material.
+        // High enough that the content reads on its own, with the material as
+        // its edge.
+        .backdrop_tint = .{ .opacity = 0.92 },
         .content = .{ .view = .init(&g, Gallery.view) },
     });
     g.window = win;

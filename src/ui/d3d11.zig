@@ -354,7 +354,9 @@ pub const Renderer = struct {
 
         setViewport(g, @floatFromInt(w), @floatFromInt(h));
         bindTarget(g, f.rtv.?);
-        const rgba: [4]f32 = .{ clear.r, clear.g, clear.b, 1 };
+        // The clear keeps the colour's own alpha: a backdrop window's client
+        // area is transparent so the DWM's material shows through it.
+        const rgba: [4]f32 = .{ clear.r, clear.g, clear.b, clear.a };
         g.slot(*const fn (*Com, *Com, *const [4]f32) callconv(.winapi) void, ClearRenderTargetView)(g, f.rtv.?, &rgba);
         // The instances go up first: `setState` binds their view, and on the
         // first frame the buffer and its view are only made by the upload.

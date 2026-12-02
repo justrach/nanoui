@@ -111,6 +111,12 @@ pub const Window = struct {
     pub fn minimize(_: *Window) void {}
     pub fn zoom(_: *Window) void {}
 
+    /// Whether the window is maximised. A phone's window is the screen: it is never a maximised window, and
+    /// `zoom` does nothing there either.
+    pub fn isMaximized(_: *Window) bool {
+        return false;
+    }
+
     pub fn frame(self: *Window) Frame {
         if (self.surface) |s| if (s.size.w > 0) return .{ .x = 0, .y = 0, .width = s.size.w, .height = s.size.h };
         return .{ .x = 0, .y = 0, .width = self.width, .height = self.height };
@@ -129,6 +135,9 @@ pub const Window = struct {
     pub fn setResizable(_: *Window, _: bool) void {}
     pub fn setAlwaysOnTop(_: *Window, _: bool) void {}
     pub fn setOpacity(_: *Window, _: f64) void {}
+    /// No system material on a phone; accepted so a shared window
+    /// description compiles (`Options.backdrop`).
+    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
 
     /// The window is the screen.
     pub fn monitorSize(self: *Window) [2]f64 {

@@ -227,6 +227,11 @@ pub const Window = struct {
         objc.msg(void, self.nswindow, "zoom:", .{@as(?objc.Object, null)});
     }
 
+    /// Whether the window is zoomed (maximised): NSWindow keeps the state.
+    pub fn isMaximized(self: *Window) bool {
+        return objc.msg(objc.BOOL, self.nswindow, "isZoomed", .{});
+    }
+
     pub const Frame = struct { x: f64, y: f64, width: f64, height: f64 };
 
     /// The window's frame in screen points from the primary screen's top left.
@@ -320,6 +325,11 @@ pub const Window = struct {
     pub fn setOpacity(self: *Window, opacity: f64) void {
         objc.msg(void, self.nswindow, "setAlphaValue:", .{std.math.clamp(opacity, 0, 1)});
     }
+
+    /// Windows 11's materials are the DWM's; AppKit has no counterpart, so
+    /// this is accepted and does nothing — the shape `Options.backdrop` has on
+    /// every platform but Windows.
+    pub fn setBackdrop(_: *Window, _: @import("window_types.zig").Backdrop, _: @import("window_types.zig").BackdropTint) void {}
 
     /// The visible frame of the screen the window is on, in points: the menu
     /// bar and the Dock left out, so it is the room there is for a window.

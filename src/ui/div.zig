@@ -281,6 +281,16 @@ pub const Div = struct {
         return d.set("control", true);
     }
 
+    /// A single press moves the window (`Style.window_drag`).
+    pub fn windowDrag(d: Div) Div {
+        return d.set("window_drag", true);
+    }
+
+    /// The maximize button; Windows hit-tests it as its own (`Style.window_maximize`).
+    pub fn windowMaximize(d: Div) Div {
+        return d.set("window_maximize", true);
+    }
+
     /// Blocks clicks, hover, scrollbar grabs and scroll/wheel events from
     /// passing through to boxes behind this one (for overlays, panels and
     /// backdrops), without turning the box itself into a clickable control or

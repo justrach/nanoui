@@ -51,6 +51,10 @@ fn heading(c: *ui.Context, title: []const u8, subtitle: []const u8, actions: ?Ac
     {
         const head = ui.div(c).row().wFull().h(head_h).px(pad).gap(16).itemsCenter();
         defer head.end();
+        // Windows draws its caption buttons over the top of the desktop heading.
+        // Use the space below them, even when the page is too narrow to fit beside them.
+        if (@import("builtin").os.tag == .windows and actions != null and !@import("phone.zig").compact(c))
+            _ = head.pt(nanoui.kit.caption.height);
         {
             const words = ui.div(c).column().grow().gap(5);
             defer words.end();

@@ -305,3 +305,243 @@ test "after_frame runs after each frame with its layout; a dock without WebView2
     const style: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_STYLE))));
     try testing.expect(style & 0x02000000 != 0);
 }
+
+test "hit codes: a window with no system frame answers all four edges itself" {
+    // `all_edges` is what `hitAt` sets for a window whose client is the whole
+    // window: nothing else would answer the side and bottom grips.
+    var p: chrome.Probe = .{ .x = 500, .y = 300, .client_width = 1000, .client_height = 600, .resizable = true, .zoomed = false, .maximizable = true, .frame_top = 8, .corner = 8, .part = .client, .all_edges = true };
+    try testing.expectEqual(chrome.HTCLIENT, chrome.hitCode(p));
+    p.y = 596;
+    try testing.expectEqual(chrome.HTBOTTOM, chrome.hitCode(p));
+    p.x = 2;
+    try testing.expectEqual(chrome.HTBOTTOMLEFT, chrome.hitCode(p));
+    p.x = 998;
+    try testing.expectEqual(chrome.HTBOTTOMRIGHT, chrome.hitCode(p));
+    p.y = 300;
+    try testing.expectEqual(chrome.HTRIGHT, chrome.hitCode(p));
+    p.x = 2;
+    try testing.expectEqual(chrome.HTLEFT, chrome.hitCode(p));
+    // The top band wins over the view, as it does on an ordinary chromeless
+    // window: its extreme corners are the top grips.
+    p.y = 2;
+    p.x = 500;
+    try testing.expectEqual(chrome.HTTOP, chrome.hitCode(p));
+    p.x = 2;
+    try testing.expectEqual(chrome.HTTOPLEFT, chrome.hitCode(p));
+    p.x = 998;
+    try testing.expectEqual(chrome.HTTOPRIGHT, chrome.hitCode(p));
+    // Maximised there is nothing to resize, so the view answers again.
+    p.zoomed = true;
+    p.part = .caption;
+    p.y = 596;
+    try testing.expectEqual(chrome.HTCAPTION, chrome.hitCode(p));
+    // Without `all_edges` the same point is the view's: an ordinary chromeless
+    // window's side and bottom grips are the system's.
+    p.zoomed = false;
+    p.all_edges = false;
+    p.part = .client;
+    try testing.expectEqual(chrome.HTCLIENT, chrome.hitCode(p));
+}
+
+test "a backdrop window's client is the whole window" {
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var bar: Bar = .{};
+    // Created with the material, because `baseStyle` decides the style once:
+    // setting `backdrop` afterwards leaves the window a `WS_OVERLAPPEDWINDOW`
+    // with a frame. `.title_bar = .hidden` is what asks for the app-drawn bar.
+    const win = app.newWindow(.{
+        .title = "backdrop",
+        .width = 400,
+        .height = 260,
+        .visible = false,
+        .title_bar = .hidden,
+        .backdrop = .mica,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    }) catch return error.SkipZigTest;
+    defer win.destroyNow();
+    // A build without materials turns this into the ordinary model; the test
+    // only means something where the window really has none.
+    if (!win.backdrop.isMaterial()) return error.SkipZigTest;
+    const h = win.hwnd orelse return error.SkipZigTest;
+    loop.runFor(0.05);
+    var client: w.RECT = .{};
+    _ = w.GetClientRect(h, &client);
+    var outer: w.RECT = .{};
+    _ = w.GetWindowRect(h, &outer);
+    var origin: w.POINT = .{};
+    _ = w.ClientToScreen(h, &origin);
+    // No system frame is left: the client starts at the window's own corner
+    // and is as tall and as wide as the window, not inset on any side.
+    try testing.expectEqual(outer.left, origin.x);
+    try testing.expectEqual(outer.top, origin.y);
+    try testing.expectEqual(outer.bottom - outer.top, client.bottom);
+    try testing.expectEqual(outer.right - outer.left, client.right);
+}
+
+test "baseStyle: a material takes the caption away only when the app draws the bar" {
+    const hidden = chrome.baseStyle(true, .hidden, .mica);
+    try testing.expectEqual(@as(u32, 0x80000000 | 0x00040000 | 0x00020000 | 0x00010000 | 0x00080000), hidden);
+    // The system's caption, its menu and its buttons stay: what Microsoft's
+    // own Win32 Mica sample does, and the only combination that keeps them.
+    const native = chrome.baseStyle(true, .default, .mica);
+    try testing.expectEqual(w.WS_OVERLAPPEDWINDOW, native);
+    // And with no material at all the two title bars differ only in whether
+    // the caption is there.
+    try testing.expectEqual(w.WS_OVERLAPPEDWINDOW, chrome.baseStyle(true, .hidden, .none));
+    try testing.expectEqual(w.WS_OVERLAPPEDWINDOW, chrome.baseStyle(true, .default, .none));
+    // Borderless is borderless however the title bar is asked for.
+    try testing.expectEqual(w.WS_POPUP, chrome.baseStyle(false, .hidden, .mica));
+}
+
+test "a size outside the modal loop is never deferred" {
+    // The bug this pins: a `WM_SIZE` from a maximise set the presenter's
+    // `resizing` flag, but only `WM_EXITSIZEMOVE` ever cleared it, and a
+    // maximise never enters that loop. The flag stayed raised for the rest of
+    // the window's life, so `ResizeBuffers` was deferred forever and every
+    // frame was stretched into the old chain -- the trail that followed the
+    // window, and the ring of stale pixels around it.
+    const d3d = @import("d3d.zig");
+
+    // A drag: the loop is open and will close it again.
+    try std.testing.expect(d3d.deferResize(true));
+
+    // A maximise, a `SetWindowPos`, a restore: no loop is open, so nothing
+    // would ever end the resize and it must not begin.
+    try std.testing.expect(!d3d.deferResize(false));
+}
+
+test "a material and layered presentation are exclusive, at creation and after" {
+    // The bug this pins: a window made with a material and switched to `.none`
+    // kept `WS_EX_NOREDIRECTIONBITMAP`, so GDI had no surface to draw into and
+    // the window came apart on the switch. The reverse double-presented.
+    const neither: u32 = 0;
+
+    // A material: no redirection surface, and never layered.
+    const material = @import("chrome.zig").backdropExStyle(neither, true, true);
+    try std.testing.expect(material & w.WS_EX_NOREDIRECTIONBITMAP != 0);
+    try std.testing.expect(material & w.WS_EX_LAYERED == 0);
+
+    // Translucent, no material: layered, and no redirection surface claim.
+    const translucent = @import("chrome.zig").backdropExStyle(neither, false, true);
+    try std.testing.expect(translucent & w.WS_EX_LAYERED != 0);
+    try std.testing.expect(translucent & w.WS_EX_NOREDIRECTIONBITMAP == 0);
+
+    // Neither: plain, and the bits are actively cleared rather than left over.
+    const plain = @import("chrome.zig").backdropExStyle(material, false, false);
+    try std.testing.expect(plain & w.WS_EX_NOREDIRECTIONBITMAP == 0);
+    try std.testing.expect(plain & w.WS_EX_LAYERED == 0);
+
+    // Losing a material keeps whatever the window also asked for, and anything
+    // that has nothing to do with presenting.
+    const tool = w.WS_EX_TOOLWINDOW;
+    const from_material = @import("chrome.zig").backdropExStyle(material | tool, false, true);
+    try std.testing.expect(from_material & w.WS_EX_NOREDIRECTIONBITMAP == 0);
+    try std.testing.expect(from_material & w.WS_EX_LAYERED != 0);
+    try std.testing.expect(from_material & tool != 0);
+}
+
+test "a material switched off and on leaves the presentation alone" {
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const win = app.newWindow(.{
+        .title = "backdrop switch",
+        .width = 400,
+        .height = 260,
+        .visible = false,
+        .title_bar = .hidden,
+        .backdrop = .mica,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    }) catch return error.SkipZigTest;
+    defer win.destroyNow();
+    if (!win.backdrop.isMaterial()) return error.SkipZigTest;
+    const h = win.hwnd orelse return error.SkipZigTest;
+
+    // The bug this pins, and it was worth a window to find: switching a
+    // material off cleared `WS_EX_NOREDIRECTIONBITMAP`, and switching it back
+    // on set the style again — but the DWM decides whether to allocate a
+    // redirection surface at `CreateWindowExW`, and does not revisit it. The
+    // window kept its surface, the composition visual had nowhere to draw, and
+    // a material switched off and on again never came back.
+    //
+    // So the presentation is a property of the window and does not move.
+    try testing.expect(win.composition);
+    const before: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_EXSTYLE))));
+    try testing.expect(before & w.WS_EX_NOREDIRECTIONBITMAP != 0);
+
+    win.setBackdrop(.none, .{});
+    const off: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_EXSTYLE))));
+    try testing.expect(!win.backdrop.isMaterial());
+    try testing.expect(win.composition);
+    try testing.expectEqual(before, off);
+
+    win.setBackdrop(.mica, .{});
+    const on: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_EXSTYLE))));
+    try testing.expect(win.backdrop.isMaterial());
+    try testing.expect(win.composition);
+    try testing.expectEqual(before, on);
+
+    // The root stays the composition window's for both states: `.none` is a
+    // different clear colour, not a different kind of window. `root_alpha` is
+    // the tint over the material and only means anything while one is on —
+    // without one the clear colour carries the window's `opacity` instead, and
+    // a root wash as well would multiply the two.
+    win.setBackdrop(.mica, .{ .opacity = 0.4 });
+    loop.runFor(0.05);
+    if (win.surface) |s| {
+        try testing.expect(s.ctx.transparent_root);
+        try testing.expectEqual(@as(f32, 0.4), s.ctx.root_alpha);
+    }
+    win.setBackdrop(.none, .{ .opacity = 0.4 });
+    loop.runFor(0.05);
+    if (win.surface) |s| {
+        try testing.expect(s.ctx.transparent_root);
+        try testing.expectEqual(@as(f32, 0), s.ctx.root_alpha);
+    }
+}
+
+test "an opacity set during a material is what the frame is cleared to after it" {
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const win = app.newWindow(.{
+        .title = "opacity round trip",
+        .width = 300,
+        .height = 200,
+        .visible = false,
+        .title_bar = .hidden,
+        .backdrop = .mica,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    }) catch return error.SkipZigTest;
+    defer win.destroyNow();
+    if (!win.backdrop.isMaterial()) return error.SkipZigTest;
+    const s = win.surface orelse return error.SkipZigTest;
+    const gpu = @import("surface_gpu.zig");
+
+    // A composition chain carries alpha, so the clear colour is the only thing
+    // an opacity can mean on such a window: `SetLayeredWindowAttributes` does
+    // not reach a chain. This asserts the colour the frame is really cleared
+    // to, which is the part the bug was in — asserting `win.opacity` proves
+    // nothing, because `setOpacity` writes that field before it branches.
+    win.setOpacity(0.5);
+    loop.runFor(0.02);
+
+    // With the material on, nothing of ours is under the frame: the DWM's
+    // layer is the background, whatever the opacity says.
+    try testing.expectEqual(@as(f32, 0), gpu.clearColour(s).a);
+
+    win.setBackdrop(.none, .{});
+    loop.runFor(0.02);
+
+    // Without it, the frame is cleared to the theme's background at the
+    // opacity the window was told to have — which is the round trip the review
+    // asked for: set during a material, honoured once it is gone.
+    try testing.expect(!win.backdrop.isMaterial());
+    const clear = gpu.clearColour(s);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), clear.a, 0.01);
+    try testing.expectApproxEqAbs(s.ctx.theme.background.r, clear.r, 0.001);
+}

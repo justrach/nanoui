@@ -104,6 +104,15 @@ pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
 pub const WindowOptions = plat.window.Options;
+/// A material the system draws behind a window's client area (Windows 11's
+/// Mica, Acrylic and Tabbed backdrops), and how it is tinted.
+pub const Backdrop = @import("window_types.zig").Backdrop;
+pub const BackdropTint = @import("window_types.zig").BackdropTint;
+/// Windows' backdrop decisions (`supported`, `effective`): which materials
+/// this build can draw. Empty on other systems.
+pub const windows_backdrop = if (builtin.os.tag == .windows) @import("windows/backdrop.zig") else struct {};
+/// `setBackdrop` switches a window's material and tint live. Empty elsewhere.
+pub const windows_chrome = if (builtin.os.tag == .windows) @import("windows/chrome.zig") else struct {};
 pub const PageOptions = @import("window_types.zig").PageOptions;
 pub const PageHeader = @import("window_types.zig").PageHeader;
 pub const PageRequest = @import("window_types.zig").PageRequest;
