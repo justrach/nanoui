@@ -14,6 +14,7 @@ pub const Target = webgpu.Target;
 extern "nanoui_web" fn cpu_backend() bool;
 extern "nanoui_web" fn present_cpu(ptr: [*]const u8, width: u32, height: u32) void;
 extern "nanoui_web" fn prefers_dark() bool;
+extern "nanoui_web" fn page_theme(dark: bool, r: f32, g: f32, b: f32, alpha: f32) void;
 extern "nanoui_web" fn glyph_measure(text: [*]const u8, len: usize, size: f32) f32;
 extern "nanoui_web" fn glyph_box(text: [*]const u8, len: usize, px: f32, out: *[4]f32) bool;
 extern "nanoui_web" fn glyph_draw(text: [*]const u8, len: usize, px: f32, ptr: [*]u8, width: u32, height: u32, ascent: f32, left: f32) bool;
@@ -62,8 +63,8 @@ pub const Options = struct {
     width: f32 = 420,
     height: f32 = 300,
     scale: f32 = 1,
-    /// null follows the browser's prefers-color-scheme, as native surfaces
-    /// follow the system appearance.
+    /// A fixed theme. When null, the view's choice or browser's
+    /// prefers-color-scheme applies.
     theme: ?ui.Theme = null,
     /// Draw characters no registered font has with the browser's fonts.
     browser_glyphs: bool = true,
@@ -82,6 +83,7 @@ pub const Surface = struct {
     scale: f32,
     theme: ui.Theme,
     theme_override: ?ui.Theme,
+    last_page_theme: ?PageTheme = null,
     dirty: bool = true,
     lost: bool = false,
     last_time: f64 = 0,
@@ -106,6 +108,8 @@ pub const Surface = struct {
         const next = systemTheme();
         if (std.meta.eql(next, s.theme)) return;
         s.theme = next;
+        // A wheel event in the same frame must not retain the old palette.
+        s.ctx.retain.scroll_scene_ok = false;
         s.requestFrame();
     }
 
@@ -123,10 +127,19 @@ pub const Surface = struct {
         s.dirty = false;
         s.ctx.frame_time = dt;
         s.ctx.renderer = if (s.renderer != null) "WebGPU" else "Canvas 2D";
-        const theme = s.ctx.theme_chosen orelse s.theme;
+        const theme = s.currentTheme();
         const wrapped_view: ui.View = .{ .ptr = s, .build = build, .after_frame = afterBuild };
         const result = frames.run(&s.ctx, wrapped_view, &s.text, &s.instances, s.size, s.scale, theme, dt, time - s.start_time);
-        if (!std.meta.eql(theme, s.ctx.theme_chosen orelse s.theme)) s.dirty = true;
+        if (!std.meta.eql(theme, s.currentTheme())) s.dirty = true;
+        const look: PageTheme = .{
+            .dark = s.ctx.theme.dark,
+            .background = pageBackground(&s.ctx),
+        };
+        if (!std.meta.eql(s.last_page_theme, @as(?PageTheme, look))) {
+            s.last_page_theme = look;
+            const color = look.background;
+            page_theme(look.dark, color.r, color.g, color.b, color.a);
+        }
         const after_start = now_ms();
         if (s.after_frame) |f| if (f(s.after_frame_ctx, s)) {
             s.dirty = true;
@@ -140,7 +153,7 @@ pub const Surface = struct {
             renderer.gradients = s.ctx.gradients.items;
             renderer.textures = s.ctx.textures.items;
             renderer.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
-            renderer.drawCanvas(s.instances.items, s.size, s.scale, s.ctx.theme.background, width, height, time - s.start_time);
+            renderer.drawCanvas(s.instances.items, s.size, s.scale, canvasBackdrop(s.ctx.theme.background), width, height, time - s.start_time);
         } else {
             s.drawCpu(width, height);
         }
@@ -172,6 +185,30 @@ pub const Surface = struct {
         return more;
     }
 
+    const PageTheme = struct { dark: bool, background: ui.Color };
+
+    fn canvasBackdrop(background: ui.Color) ui.Color {
+        // The browser presents an opaque canvas. Both backends treat a
+        // nonzero clear alpha as opaque and a transparent clear as black.
+        if (background.a == 0) return .black;
+        var opaque_color = background;
+        opaque_color.a = 1;
+        return opaque_color;
+    }
+
+    fn pageBackground(c: *const ui.Context) ui.Color {
+        const backdrop = canvasBackdrop(c.theme.background);
+        if (c.nodes.items.len == 0) return backdrop;
+        const root = c.nodes.items[0].style.background orelse return backdrop;
+        var color = backdrop.mix(root, root.a);
+        color.a = 1;
+        return color;
+    }
+
+    fn currentTheme(s: *const Surface) ui.Theme {
+        return s.theme_override orelse s.ctx.theme_chosen orelse s.theme;
+    }
+
     fn build(ptr: *anyopaque, c: *ui.Context) void {
         const s: *Surface = @ptrCast(@alignCast(ptr));
         s.files.buttons.clearRetainingCapacity();
@@ -194,7 +231,7 @@ pub const Surface = struct {
             .bytes = s.pixels.items,
             .width = width,
             .height = height,
-        }, s.instances.items, s.text.atlas.mask(), pictures, s.scale, s.ctx.theme.background);
+        }, s.instances.items, s.text.atlas.mask(), pictures, s.scale, canvasBackdrop(s.ctx.theme.background));
         // Canvas 2D takes RGBA; swapping here is far cheaper than in JS.
         const px = s.pixels.items;
         var i: usize = 0;

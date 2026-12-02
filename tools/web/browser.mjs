@@ -244,17 +244,60 @@ try {
       }, png.toString('base64'));
     };
     // Polls the drawn pixel rather than waiting a fixed time for the frame.
-    const cornerBecomes = async (want, message) => {
+    const cornerBecomes = async (want, message, tolerance = 0) => {
       let got;
       for (const end = Date.now() + 5000; Date.now() < end; await themed.waitForTimeout(25)) {
         got = await corner();
-        if (got.every((v, i) => v === want[i])) return;
+        if (got.every((v, i) => Math.abs(v - want[i]) <= tolerance)) return;
       }
       assert.deepEqual(got, want, message);
     };
     await cornerBecomes([0x1c, 0x1c, 0x1e], 'dark scheme background');
+    await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'dark');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(28, 28, 30)');
     await themed.emulateMedia({ colorScheme: 'light' });
     await cornerBecomes([0xf5, 0xf5, 0xf7], 'light scheme background after a live change');
+    await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'light');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(245, 245, 247)');
+    await themed.evaluate(() => document.documentElement.style.setProperty('color-scheme', 'light dark', 'important'));
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await cornerBecomes([0x1c, 0x1c, 0x1e], 'host still follows a second live change');
+    await themed.waitForFunction(() => document.documentElement.style.colorScheme === 'dark');
+    await themed.evaluate(() => window.nanoui.destroy());
+    assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), 'light dark');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.getPropertyPriority('color-scheme')), 'important');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.getPropertyValue('--nanoui-background')), '');
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await themed.goto(host.url + '/appearance-probe.html');
+    await themed.waitForFunction(() => window.nanoui?.exports.nanoui_web_frames() > 1 ||
+      window.nanoui?.host.stats.callbacks > 1 || document.documentElement.style.colorScheme === 'light');
+    await cornerBecomes([0x22, 0x44, 0x66], 'fixed light wins over dark view and browser');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(34, 68, 102)');
+    assert.equal(await themed.evaluate(() => document.documentElement.style.colorScheme), 'light');
+    await themed.evaluate(() => {
+      window.nanoui.exports.appearance_translucent();
+      window.nanoui.requestFrame();
+    });
+    await themed.waitForFunction(() => getComputedStyle(document.body).backgroundColor !== 'rgb(34, 68, 102)');
+    assert.equal(await themed.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(123, 123, 124)');
+    await cornerBecomes([123, 123, 124], 'translucent root blends to the shell color', 1);
+    if (cpu) await themed.evaluate(async () => {
+      const { start } = await import('./nanoui.js');
+      const canvas = document.createElement('canvas');
+      document.body.append(canvas);
+      try {
+        await start({ canvas, url: './counter.wasm', cpu: true, themeRoot: document.documentElement });
+        throw new Error('Second host unexpectedly acquired an active theme root');
+      } catch (error) {
+        if (!error.message.includes('themeRoot already belongs')) throw error;
+      }
+      document.documentElement.style.setProperty('color-scheme', 'dark', 'important');
+      window.nanoui.destroy();
+      if (document.documentElement.style.getPropertyValue('color-scheme') !== 'dark')
+        throw new Error('Teardown overwrote the embedder’s updated color scheme');
+      const next = await start({ canvas, url: './counter.wasm', cpu: true, themeRoot: document.documentElement });
+      next.destroy();
+    });
     await scheme.close();
   }
   // Characters no bundled font has are drawn with the browser's fonts.
