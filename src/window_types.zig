@@ -197,6 +197,62 @@ pub const TitleBar = enum {
     popover,
 };
 
+/// A material the system draws behind the window's client area, as Windows
+/// 11's Settings does. Only Windows draws these; the field is accepted
+/// everywhere and does nothing elsewhere, so a shared window description
+/// compiles on every platform.
+///
+/// What each is, as Windows names them:
+///
+/// - `mica`: the desktop wallpaper, blurred and tinted by the theme. The
+///   default look of a Windows 11 window, and the cheapest — the system
+///   redraws it only when the wallpaper or the theme changes.
+/// - `acrylic`: what is *behind* the window, blurred and tinted, updated as
+///   that content moves. Translucent and the most expensive: it samples the
+///   desktop under the window on every frame.
+/// - `mica_alt`: Mica with the wallpaper's hue over the whole surface
+///   instead of only the title bar — Windows 11's "Tabbed" backdrop, for a
+///   window whose top band is its own tab strip.
+/// - `tabbed`: Windows 11's name for the same thing as `mica_alt`; both are
+///   `DWMWA_SYSTEMBACKDROP_TYPE = 4`, and either name may be used.
+pub const Backdrop = enum {
+    none,
+    mica,
+    acrylic,
+    mica_alt,
+    tabbed,
+
+    /// This backdrop's value for Windows' own `DWMWA_SYSTEMBACKDROP_TYPE`,
+    /// or null for `none`.
+    pub fn dwmSystemBackdropType(b: Backdrop) ?u32 {
+        return switch (b) {
+            .none => null,
+            .mica => 2, // DWMSBT_MAINWINDOW
+            .acrylic => 3, // DWMSBT_TRANSIENTWINDOW
+            .mica_alt, .tabbed => 4, // DWMSBT_TABBEDWINDOW
+        };
+    }
+
+    /// Whether the system draws a material at all.
+    pub fn isMaterial(b: Backdrop) bool {
+        return b != .none;
+    }
+};
+
+/// What a backdrop lets through of the window's own background. Windows 11's
+/// `DWMWA_SYSTEMBACKDROP_TYPE` has no tint of its own — the material takes its
+/// colour from the theme and the wallpaper, and there is no API to change that
+/// from a Win32 app (the WinUI `MicaController`'s `TintColor` needs the Windows
+/// App SDK). So the adjustable part is the view's own layer: how much of its
+/// background covers the material.
+pub const BackdropTint = struct {
+    /// How much of the window's own background shows over the material: 0
+    /// lets the material through everywhere, 1 draws the view's background
+    /// as it would without one. Between the two the view's background is
+    /// drawn at this alpha, so a card can sit on Mica without hiding it.
+    opacity: f32 = 0,
+};
+
 pub fn Callback(comptime Window: type) type {
     return struct {
         ctx: *anyopaque,
@@ -322,6 +378,21 @@ pub fn Options(comptime Window: type) type {
         /// At 0 the window is invisible, which is a way to fade one out
         /// (`setOpacity`) but not a way to hide it — use `show`/`hide`.
         opacity: f64 = 1,
+        /// A material the system draws behind the client area (Windows 11's
+        /// Mica, Acrylic and Tabbed backdrops). `.none` is an ordinary opaque
+        /// window. Only Windows draws one; elsewhere this changes nothing,
+        /// and the window stays opaque.
+        ///
+        /// A material needs the client area to be transparent, so the system
+        /// can draw through it: the window then presents with premultiplied
+        /// alpha rather than as an opaque frame. That is the same thing
+        /// `transparent` asks for, but reached differently — a backdrop window
+        /// keeps its decorations, where `transparent` needs them off.
+        /// `backdrop_tint` then says how much of the view's own background
+        /// shows over it.
+        backdrop: Backdrop = .none,
+        /// How the backdrop is tinted; ignored without one.
+        backdrop_tint: BackdropTint = .{},
         /// No background: only what the view draws shows, antialiased
         /// against what is behind the window (a launcher's rounded panel,
         /// with nothing square behind its corners). For a borderless window

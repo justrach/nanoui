@@ -310,3 +310,27 @@ fn c_count(_: *Gallery) []const u8 {
 test {
     _ = catalog;
 }
+
+test "a closed demo window clears the pointer only if it is the one held" {
+    // What the review asked for: closing the demo through *its own* window
+    // must clear `demo_window`, not just the page's Toggle. The identity check
+    // is what makes a deferred close safe — by the time it runs, the toggle may
+    // already have opened a replacement, and clearing then would lose it.
+    const windows = @import("windows.zig");
+    var d: windows.Demo = .{};
+
+    // Two addresses that are never dereferenced: the callback only compares
+    // them, so this needs no live window and no app.
+    const first: *nanoui.Window = @ptrFromInt(@alignOf(nanoui.Window) * 8);
+    const second: *nanoui.Window = @ptrFromInt(@alignOf(nanoui.Window) * 16);
+
+    d.demo_window = first;
+    windows.Demo.closed(@ptrCast(&d), first);
+    try testing.expectEqual(@as(?*nanoui.Window, null), d.demo_window);
+
+    // A deferred close for a window that is no longer the one held must leave
+    // the replacement alone.
+    d.demo_window = second;
+    windows.Demo.closed(@ptrCast(&d), first);
+    try testing.expectEqual(second, d.demo_window.?);
+}

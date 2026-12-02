@@ -242,6 +242,12 @@ pub const Window = struct {
         if (g.gtk_window_is_maximized(win) != 0) g.gtk_window_unmaximize(win) else g.gtk_window_maximize(win);
     }
 
+    /// Whether the window is maximised: GTK keeps the state.
+    pub fn isMaximized(self: *Window) bool {
+        const win = self.gtkwindow orelse return false;
+        return gtk.api.gtk_window_is_maximized(win) != 0;
+    }
+
     pub fn frame(self: *Window) Frame {
         var x: c_int = 0;
         var y: c_int = 0;
@@ -293,6 +299,11 @@ pub const Window = struct {
         const win = self.gtkwindow orelse return;
         if (!gtk.v4) gtk.v3.gtk_window_set_keep_above(win, @intFromBool(on));
     }
+
+    /// Windows 11's materials are the DWM's; GTK has no counterpart, so this
+    /// is accepted and does nothing — the shape `Options.backdrop` has on
+    /// every platform but Windows.
+    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
 
     /// The window's opacity, 0 to 1; it shows where a compositor runs.
     pub fn setOpacity(self: *Window, opacity: f64) void {

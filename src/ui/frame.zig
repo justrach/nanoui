@@ -72,8 +72,18 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     }
     // Resolve the default after building so a view's final theme colors the
     // entire surface. An explicit root background takes precedence.
-    if (!c.transparent_root and c.node(0).style.background == null)
-        c.node(0).style.background = c.theme.background;
+    //
+    // `root_alpha` is the one thing a window's backdrop adds: the root still
+    // gets a background, at the tint's alpha, so raising it washes the frame
+    // over the material instead of leaving the root empty. At 0 it is left
+    // unset, which is what lets the DWM's material through everywhere.
+    if (c.node(0).style.background == null) {
+        if (!c.transparent_root) {
+            c.node(0).style.background = c.theme.background;
+        } else if (c.root_alpha > 0) {
+            c.node(0).style.background = c.theme.background.alpha(c.root_alpha);
+        }
+    }
 
     // Copy with no field's selection to take: the page's selection.
     if (c.copy_requested and !c.copy_done and c.selection.text.items.len > 0) c.clipboard.write(c.clipboard.ctx, c.selection.text.items);

@@ -15,8 +15,8 @@
 const std = @import("std");
 const w = @import("win32.zig");
 
-const HRESULT = i32;
-const Guid = extern struct { a: u32, b: u16, c: u16, d: [8]u8 };
+pub const HRESULT = i32;
+pub const Guid = extern struct { a: u32, b: u16, c: u16, d: [8]u8 };
 
 const iid_dxgi_device: Guid = .{ .a = 0x54ec77fa, .b = 0x1377, .c = 0x44e6, .d = .{ 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
 const iid_dxgi_factory2: Guid = .{ .a = 0x50c83a1c, .b = 0xe072, .c = 0x4c48, .d = .{ 0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0 } };
@@ -39,7 +39,7 @@ const shared_device = @import("../ui/d3d11_device.zig");
 pub const Com = extern struct {
     vtable: [*]const *const anyopaque,
 
-    fn slot(c: *Com, comptime T: type, i: usize) T {
+    pub fn slot(c: *Com, comptime T: type, i: usize) T {
         return @ptrCast(@alignCast(c.vtable[i]));
     }
 
@@ -47,14 +47,14 @@ pub const Com = extern struct {
         _ = c.slot(*const fn (*Com) callconv(.winapi) u32, 2)(c);
     }
 
-    fn query(c: *Com, iid: *const Guid) !*Com {
+    pub fn query(c: *Com, iid: *const Guid) !*Com {
         var out: ?*Com = null;
         try check(c.slot(*const fn (*Com, *const Guid, *?*Com) callconv(.winapi) HRESULT, 0)(c, iid, &out));
         return out orelse error.NoInterface;
     }
 };
 
-fn check(hr: HRESULT) !void {
+pub fn check(hr: HRESULT) !void {
     if (hr < 0) {
         std.log.err("nanoui: Direct3D failed: 0x{x:0>8}", .{@as(u32, @bitCast(hr))});
         return error.Direct3D;
@@ -102,6 +102,18 @@ pub const Mapped = extern struct { data: [*]u8, row_pitch: u32, depth_pitch: u32
 const Rgba = extern struct { r: f32, g: f32, b: f32, a: f32 };
 
 /// A window's swap chain and the device it presents with.
+/// Whether a size arriving now should be deferred to the end of the drag
+/// rather than given to `ResizeBuffers` at once.
+///
+/// The modal loop is the only thing that ends a resize, so a size from outside
+/// one must never be deferred: a maximise, a `SetWindowPos` or a restore never
+/// enters a loop, and a deferred size that nothing ends leaves the chain at its
+/// old size for good — every later frame stretched into it, which is the trail
+/// that follows the window.
+pub fn deferResize(dragging: bool) bool {
+    return dragging;
+}
+
 pub const Presenter = struct {
     device: *Com,
     context: *Com,
@@ -129,12 +141,23 @@ pub const Presenter = struct {
     upload_tex: ?*Com = null,
     /// The HRESULT of the last `present` (for `NANOUI_TRACE`).
     last_hr: u32 = 0,
+    /// The visual tree the chain draws into, when it was made with
+    /// `CreateSwapChainForComposition` (a window with a backdrop). Null for a
+    /// chain presented straight into an HWND.
+    comp: ?@import("dcomp.zig").Composition = null,
     /// The back buffers are half floats in scRGB (`setExtended`).
     extended: bool = false,
 
     /// A flip-sequential swap chain for `hwnd`, `width` × `height` pixels,
     /// on the app's shared device (a reference of its own to it).
+    /// `premultiplied` makes the swap chain keep the frame's alpha, so what
+    /// is behind the window shows through it (a backdrop the DWM draws). A
+    /// flip-model chain otherwise composites as if every pixel were opaque.
     pub fn init(hwnd: w.HWND, width: u32, height: u32) !Presenter {
+        return initAlpha(hwnd, width, height, false);
+    }
+
+    pub fn initAlpha(hwnd: w.HWND, width: u32, height: u32, premultiplied: bool) !Presenter {
         const pair = shared_device.shared() orelse return error.Direct3D;
         const dev: *Com = @ptrCast(shared_device.addRef(pair.device));
         const ctx: *Com = @ptrCast(shared_device.addRef(pair.context));
@@ -151,17 +174,73 @@ pub const Presenter = struct {
         var factory: ?*Com = null;
         try check(adapter.?.slot(*const fn (*Com, *const Guid, *?*Com) callconv(.winapi) HRESULT, 6)(adapter.?, &iid_dxgi_factory2, &factory)); // GetParent
         defer factory.?.release();
-        const desc: SwapChainDesc1 = .{ .width = @max(width, 1), .height = @max(height, 1) };
+        // Two chains, as DXGI allows them. `CreateSwapChainForHwnd` takes
+        // DXGI_ALPHA_MODE_IGNORE only (premultiplied is refused there with
+        // DXGI_ERROR_INVALID_CALL, which is measured behaviour rather than a
+        // documented rule), so a window that must keep its alpha — a backdrop,
+        // which the DWM draws behind the client area — takes
+        // `CreateSwapChainForComposition` instead. That call documents two of
+        // the three: it "supports only flip presentation model", so
+        // `FLIP_SEQUENTIAL`, and "You must also specify DXGI_SCALING_STRETCH".
+        // `DXGI_ALPHA_MODE_PREMULTIPLIED` is not named on that page at all; it
+        // is used here because a flip-model chain is what carries alpha, and
+        // because the visual's output is composited as premultiplied.
+        var desc: SwapChainDesc1 = .{ .width = @max(width, 1), .height = @max(height, 1) };
         var swap: ?*Com = null;
-        try check(factory.?.slot(*const fn (*Com, *Com, w.HWND, *const SwapChainDesc1, ?*anyopaque, ?*anyopaque, *?*Com) callconv(.winapi) HRESULT, 15)(factory.?, dev, hwnd, &desc, null, null, &swap)); // CreateSwapChainForHwnd
-        // Alt+Enter is nanoui's to give meaning to, not DXGI's.
-        _ = factory.?.slot(*const fn (*Com, w.HWND, u32) callconv(.winapi) HRESULT, 8)(factory.?, hwnd, 2); // MakeWindowAssociation, NO_ALT_ENTER
+        if (premultiplied) {
+            desc.scaling = 0; // DXGI_SCALING_STRETCH
+            desc.alpha = 1; // DXGI_ALPHA_MODE_PREMULTIPLIED
+            try check(factory.?.slot(*const fn (*Com, *Com, *const SwapChainDesc1, ?*anyopaque, *?*Com) callconv(.winapi) HRESULT, 24)(factory.?, dev, &desc, null, &swap)); // CreateSwapChainForComposition
+        } else {
+            try check(factory.?.slot(*const fn (*Com, *Com, w.HWND, *const SwapChainDesc1, ?*anyopaque, ?*anyopaque, *?*Com) callconv(.winapi) HRESULT, 15)(factory.?, dev, hwnd, &desc, null, null, &swap)); // CreateSwapChainForHwnd
+            // Alt+Enter is nanoui's to give meaning to, not DXGI's.
+            _ = factory.?.slot(*const fn (*Com, w.HWND, u32) callconv(.winapi) HRESULT, 8)(factory.?, hwnd, 2); // MakeWindowAssociation, NO_ALT_ENTER
+        }
         const swap_out = swap orelse return error.Direct3D;
+        errdefer swap_out.release();
         _ = setColourSpace(swap_out, colour_space_srgb);
-        return .{ .device = dev, .context = ctx, .swap = swap_out, .width = desc.width, .height = desc.height };
+        var comp: ?@import("dcomp.zig").Composition = null;
+        if (premultiplied) {
+            // The visual is what puts the chain on the window: without one a
+            // composition chain draws nowhere.
+            const dxgi_dev = dev.query(&iid_dxgi_device) catch |e| blk: {
+                std.log.err("nanoui: IDXGIDevice query failed: {t}", .{e});
+                break :blk null;
+            };
+            if (dxgi_dev) |xd| {
+                defer xd.release();
+                comp = @import("dcomp.zig").Composition.init(hwnd, xd) catch |e| blk: {
+                    std.log.err("nanoui: DirectComposition failed: {t}; the window falls back to an opaque one", .{e});
+                    break :blk null;
+                };
+                // The chain must be the visual's content, or the visual draws
+                // nothing: a root with no content composes to an empty window.
+                if (comp) |*c| c.setContent(swap_out) catch |e| {
+                    std.log.err("nanoui: DirectComposition SetContent failed: {t}", .{e});
+                    c.deinit();
+                    comp = null;
+                };
+            }
+        }
+
+        // A composition chain with no visual carries nothing to the screen.
+        //
+        // The style is deliberately *not* rewritten here. Clearing
+        // `WS_EX_NOREDIRECTIONBITMAP` after creation does not make the DWM
+        // allocate a redirection surface — it decided at `CreateWindowExW` —
+        // so the window would go on having none while every reader of the
+        // style believed otherwise, and the mismatch is not recoverable by
+        // putting the style back. The honest report is the log line above and
+        // a presenter that fails to present: a window whose material could not
+        // be honoured, rather than one pretending it was.
+        if (premultiplied and comp == null)
+            std.log.err("nanoui: this window has no composition visual, so its frames cannot reach the screen", .{});
+        return .{ .device = dev, .context = ctx, .swap = swap_out, .width = desc.width, .height = desc.height, .comp = comp };
     }
 
     pub fn deinit(p: *Presenter) void {
+        if (p.comp) |*c| c.deinit();
+        p.comp = null;
         if (p.upload_tex) |t| t.release();
         p.upload_tex = null;
         p.swap.release();
@@ -185,9 +264,9 @@ pub const Presenter = struct {
         // A drag asks for a new size every few pixels. `ResizeBuffers` waits for
         // the GPU to finish with the buffers it is replacing, and doing that per
         // size is what makes a drag hitch: the swap chain keeps its size until
-        // the drag ends, and `DXGI_SCALING_NONE` anchors the frame at the top
-        // left, so the strip the window gained shows the background colour (the
-        // frame is never stretched, and never bent).
+        // the drag ends. Meanwhile the chain is smaller than the window, and a
+        // composition chain scales (`DXGI_SCALING_STRETCH`, the only mode it
+        // allows), so the last frame is stretched to fill until the drag ends.
         if (p.resizing) {
             p.want_w = width;
             p.want_h = height;
@@ -212,6 +291,10 @@ pub const Presenter = struct {
     /// is in the way.
     fn resizeNow(p: *Presenter, width: u32, height: u32) !void {
         try check(p.swap.slot(*const fn (*Com, u32, u32, u32, u32, u32) callconv(.winapi) HRESULT, 13)(p.swap, 0, width, height, 0, 0));
+        // A composition chain's buffers were just replaced: the visual still
+        // points at the old ones, and committing is what makes it show the new
+        // size instead of the last frame stretched over it.
+        if (p.comp) |*c| c.commit();
         p.width = width;
         p.height = height;
         // A drag's deferred size has been applied by hand, or never was one:
@@ -322,6 +405,10 @@ pub const Presenter = struct {
         // they come, not one vblank each.
         const sync: u32 = if (p.vsync and !p.resizing) 1 else 0;
         const hr = p.swap.slot(*const fn (*Com, u32, u32) callconv(.winapi) HRESULT, 8)(p.swap, sync, 0); // Present
+        // `Commit` is not synchronised with `Present`, so this is not required
+        // per frame — but it costs one call and keeps the visual's content and
+        // the chain from ever being a frame apart. A resize relies on it too.
+        if (p.comp) |*c| c.commit();
         const code: u32 = @bitCast(hr);
         p.last_hr = code;
         // `DXGI_STATUS_OCCLUDED` is positive and not a failure: the frame is

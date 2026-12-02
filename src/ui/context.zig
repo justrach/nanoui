@@ -132,8 +132,13 @@ pub const Context = struct {
     stack: std.ArrayList(u32) = .empty,
 
     /// Skip the default root fill. An unset root background otherwise uses
-    /// the view's final theme. Set this for a transparent view.
+    /// the view's final theme. Set this for a transparent view, or for one
+    /// showing a material with the tint's alpha at 0.
     transparent_root: bool = false,
+    /// How opaque the root background is over a backdrop: 0 lets the
+    /// system's material through everywhere, 1 draws the theme's own
+    /// background as without one (`BackdropTint.opacity`).
+    root_alpha: f32 = 0,
     stage_rects: [4]types.Rect = @splat(.{}),
     stage_nodes: [4]u32 = @splat(none),
     stage_count: usize = 0,
@@ -543,39 +548,19 @@ pub const Context = struct {
     pub const shortcut = hooks.shortcut;
     pub const state = hooks.state;
     pub const animate = hooks.animate;
-
-    /// Asks for another frame as soon as the display can show it: for
-    /// views that animate from `time` every frame.
-    pub fn animationFrame(c: *Context) void {
-        c.animating = true;
-    }
-
-    /// This frame only slid a clip (a sidebar seam). The next display-link
-    /// tick may translate the last scene by `dx` instead of rebuilding.
-    pub fn clipShift(c: *Context, slot: f32, dx: f32) void {
-        c.retain.clip_shift = true;
-        c.retain.clip_slot = slot;
-        c.retain.clip_dx = dx;
-        c.animating = true;
-    }
-
-    /// From any thread (a decoder's, a worker's): a frame is wanted, drawn
-    /// at the display's next refresh. Lock-free; many asks before it runs
-    /// are one frame. Not after the window has closed.
-    pub fn requestFrameFromAnyThread(c: *const Context) void {
-        if (c.waker) |w| w.wake(w.ctx);
-    }
+    /// Asks for another frame as soon as the display can show it: for views
+    /// that animate from `time` every frame.
+    pub const animationFrame = hooks.animationFrame;
+    /// This frame only slid a clip (a sidebar seam).
+    pub const clipShift = hooks.clipShift;
+    /// From any thread: a frame is wanted at the display's next refresh.
+    pub const requestFrameFromAnyThread = hooks.requestFrameFromAnyThread;
+    /// Asks for another frame within `seconds`.
+    pub const frameIn = hooks.frameIn;
 
     pub const pointerOverText = hit_mod.pointerOverText;
     pub const capScroll = scroll_mod.capScroll;
     pub const scrollMoved = scroll_mod.scrollMoved;
-    /// Asks for another frame within `seconds`: for what changes now and
-    /// then (a spinner's step, a clock's second), without drawing every
-    /// refresh in between.
-    pub fn frameIn(c: *Context, seconds: f32) void {
-        c.frame_in = if (c.frame_in) |f| @min(f, seconds) else seconds;
-    }
-
     pub const addHit = hooks.addHit;
     const hit_mod = @import("context_hits.zig");
     pub const commitHits = hit_mod.commitHits;

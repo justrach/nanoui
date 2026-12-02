@@ -29,6 +29,10 @@ pub const KbdOptions = kbd_mod.Options;
 pub const KbdSize = kbd_mod.Size;
 
 const display = @import("display.zig");
+pub const caption = @import("caption.zig");
+pub const captionButtons = caption.captionButtons;
+pub const CaptionOptions = caption.Options;
+
 pub const tag = display.tag;
 pub const badge = display.badge;
 pub const avatar = display.avatar;
@@ -189,4 +193,5 @@ test {
     _ = @import("picker.zig");
     _ = @import("safe_triangle.zig");
     _ = @import("menu.zig");
+    _ = @import("caption.zig");
 }
