@@ -300,6 +300,31 @@ test "the foundations list the theme's colors and filter the icons" {
     try testing.expect(!t.hasText("trash"));
 }
 
+test "Windows Gallery keeps the icon search hit target below the caption buttons" {
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var g: Gallery = .{ .page = catalog.icons };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 700 });
+    defer t.deinit();
+    for ([_]f32{ 1040, 600 }) |width| {
+        g.foundations.icon_search.clear();
+        t.resize(width, 700);
+        t.settle(2);
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        var tree: std.ArrayList(ui.access.Element) = .empty;
+        try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+        const field = for (tree.items) |el| {
+            if (el.role == .text_field and std.mem.eql(u8, el.label, "Search icons")) break el.rect;
+        } else return error.MissingIconSearch;
+        try testing.expect(field.y >= kit.caption.height);
+        t.click(field.x + field.w - 2, field.y + 1);
+        t.typeText("chevron");
+        try testing.expectEqualStrings("chevron", g.foundations.icon_search.text());
+    }
+}
+
 fn c_count(_: *Gallery) []const u8 {
     const S = struct {
         var buf: [32]u8 = undefined;

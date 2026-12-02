@@ -28,11 +28,13 @@ pub const kbdWith = kbd_mod.kbdWith;
 pub const KbdOptions = kbd_mod.Options;
 pub const KbdSize = kbd_mod.Size;
 
-const display = @import("display.zig");
+/// The window's caption buttons for a title bar the app draws
+/// (`TitleBar.hidden`): `kit.captionButtons(c, win, .{})`.
 pub const caption = @import("caption.zig");
 pub const captionButtons = caption.captionButtons;
 pub const CaptionOptions = caption.Options;
 
+const display = @import("display.zig");
 pub const tag = display.tag;
 pub const badge = display.badge;
 pub const avatar = display.avatar;
