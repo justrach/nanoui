@@ -86,6 +86,85 @@ test "the view's theme choice draws that theme" {
     try testing.expect(p.seen != null);
 }
 
+test "GTK chrome follows a common fixed choice and restores the previous setting" {
+    const app = try makeApp(testing.allocator);
+    const settings = gtk.api.gtk_settings_get_default().?;
+    defer gtk.api.gtk_settings_reset_property(settings, "gtk-application-prefer-dark-theme");
+    defer app.destroy();
+    const preference = "gtk-application-prefer-dark-theme";
+    var original: c_int = 0;
+    gtk.api.g_object_get(settings, preference, &original, @as(?*anyopaque, null));
+    // A native embedder may already have set its own preference. The
+    // toolkit's temporary chrome must leave that value in place.
+    const gtk_default = original;
+    original = if (gtk_default == 0) 1 else 0;
+    gtk.api.g_object_set(settings, preference, original, @as(?*anyopaque, null));
+    const forced = gtk_default;
+    const theme = if (forced == 0) ui.Theme.light else ui.Theme.dark_theme;
+    const opposite = if (forced == 0) ui.Theme.dark_theme else ui.Theme.light;
+
+    var page: Themed = .{ .chosen = theme };
+    const first = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&page, Themed.view) } });
+    const surface = first.surface.?;
+    surface.size = .{ .w = 200, .h = 120 };
+    surface.frame();
+    var prefer: c_int = -1;
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(forced, prefer);
+
+    var other: Themed = .{ .chosen = theme };
+    const second = try app.newWindow(.{ .visible = false, .theme = opposite, .content = .{ .view = .init(&other, Themed.view) } });
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+    second.close();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(forced, prefer);
+
+    const other_app = try makeApp(testing.allocator);
+    defer other_app.destroy();
+    const other_window = try other_app.newWindow(.{ .visible = false, .theme = opposite, .content = .{ .view = .init(&other, Themed.view) } });
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+    other_window.close();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(forced, prefer);
+
+    page.chosen = null;
+    surface.frame();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+
+    page.chosen = theme;
+    surface.frame();
+    first.close();
+    gtk.api.g_object_get(settings, preference, &prefer, @as(?*anyopaque, null));
+    try testing.expectEqual(original, prefer);
+}
+
+test "GTK chrome keeps an already matching fixed choice across an embedder update" {
+    const app = try makeApp(testing.allocator);
+    const settings = gtk.api.gtk_settings_get_default().?;
+    const property = "gtk-application-prefer-dark-theme";
+    defer gtk.api.gtk_settings_reset_property(settings, property);
+    defer app.destroy();
+    var before: c_int = 0;
+    gtk.api.g_object_get(settings, property, &before, @as(?*anyopaque, null));
+    var page: Themed = .{};
+    const window = try app.newWindow(.{
+        .visible = false,
+        .theme = if (before == 0) ui.Theme.light else ui.Theme.dark_theme,
+        .content = .{ .view = .init(&page, Themed.view) },
+    });
+    const next: c_int = @intFromBool(before == 0);
+    gtk.api.g_object_set(settings, property, next, @as(?*anyopaque, null));
+    var actual: c_int = 0;
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(before, actual);
+    window.close();
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(next, actual);
+}
+
 fn emit(obj: *anyopaque, signal: [*:0]const u8, args: anytype) void {
     const emit_signal: *const fn (*anyopaque, [*:0]const u8, ...) callconv(.c) void =
         @ptrCast(@alignCast(std.c.dlsym(null, "g_signal_emit_by_name").?));

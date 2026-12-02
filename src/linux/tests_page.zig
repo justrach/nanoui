@@ -66,6 +66,28 @@ const assets = [_]@import("../window_types.zig").Asset{
     .{ .path = "/text.txt", .data = "héllo", .mime = "text/plain; charset=utf-8" },
 };
 
+test "a page window's fixed theme reaches GTK chrome" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    if (!wk.load()) return error.SkipZigTest;
+    const settings = gtk.api.gtk_settings_get_default() orelse return error.SkipZigTest;
+    const property = "gtk-application-prefer-dark-theme";
+    var before: c_int = 0;
+    gtk.api.g_object_get(settings, property, &before, @as(?*anyopaque, null));
+    const window = try app.newWindow(.{
+        .title = "Fixed theme page",
+        .theme = if (before == 0) ui.Theme.dark_theme else ui.Theme.light,
+        .content = .{ .page = .{ .url = "/", .defer_initial_load = true } },
+    });
+    try testing.expect(window.page != null);
+    var actual: c_int = 0;
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(@as(c_int, @intFromBool(before == 0)), actual);
+    window.close();
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(before, actual);
+}
+
 /// An app with GTK up, or a skip where there is no GTK or no display.
 fn makeApp(gpa: std.mem.Allocator) !*App {
     if (!gtk.ready()) return error.SkipZigTest;
