@@ -150,6 +150,11 @@ pub const Demo = struct {
         ui.text(c, "Both windows on this page present through DirectComposition, because both can show a " ++
             "material: the second one is made ready for it and this one starts with it. A composition window " ++
             "has no redirection surface, so GDI cannot draw into it and the GPU never stands down.", .{ .size = 12, .color = th.muted, .wrap = true });
+        // On a session where DirectComposition cannot be made — some RDP
+        // sessions, some VMs — a composition window has nowhere to present, and
+        // the page above would be describing something that is not happening.
+        if (!nanoui.windows_backdrop.supported(.mica))
+            ui.text(c, "This session cannot draw system materials, so neither window will show one here.", .{ .size = 11, .color = th.muted, .wrap = true });
         ui.text(c, "That is why `opacity` cannot reach either of them while a material is on: the system draws " ++
             "the material, and this window has no alpha of its own to give. Cover is the control that washes " ++
             "the material back, and it is the only continuous control over such a window.", .{ .size = 12, .color = th.muted, .wrap = true });

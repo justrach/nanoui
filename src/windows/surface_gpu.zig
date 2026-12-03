@@ -88,6 +88,29 @@ pub fn alphaClient(self: *const Surface) bool {
 /// once instead of once per frame.
 const chain_tries_before_giving_up: u8 = 8;
 
+/// How long to wait between attempts at a swap chain. Long enough that a
+/// window which can never have one holds the frame loop instead of spinning it,
+/// short enough that a transient failure — a device being reset, a chain that
+/// did not fit the window's previous state — is retried by the time a person
+/// would notice.
+const retry_backoff_seconds: f32 = 0.16;
+
+/// What to do after a swap chain could not be made.
+pub const ChainFailure = enum {
+    /// Try again, after a pause: the condition may settle.
+    retry,
+    /// Said once, and then nothing until the window itself changes.
+    give_up,
+    /// Already given up on — nothing to say, and no frame asked for.
+    silent,
+};
+
+pub fn chainFailureAction(tries: u8) ChainFailure {
+    if (tries <= chain_tries_before_giving_up) return .retry;
+    if (tries == chain_tries_before_giving_up + 1) return .give_up;
+    return .silent;
+}
+
 pub fn paintGpu(self: *Surface, h: w.HWND) bool {
     if (self.no_d3d or self.no_gpu) return false;
     const pw: u32 = @intFromFloat(@max(1, @round(self.size.w * self.scale)));
@@ -111,11 +134,19 @@ pub fn paintGpu(self: *Surface, h: w.HWND) bool {
             // permanent failure settle instead of filling the log; `release`
             // resets it, so a real change to the window gets a fresh attempt.
             self.chain_tries +|= 1;
-            if (self.chain_tries <= chain_tries_before_giving_up) {
-                std.log.warn("nanoui: no swap chain for {d}x{d} yet ({d} of {d}): {t}", .{ pw, ph, self.chain_tries, chain_tries_before_giving_up, e });
-                self.requestFrame();
-            } else if (self.chain_tries == chain_tries_before_giving_up + 1) {
-                std.log.err("nanoui: this window cannot have a swap chain; its frames have nowhere to go: {t}", .{e});
+            switch (chainFailureAction(self.chain_tries)) {
+                .retry => {
+                    std.log.warn("nanoui: no swap chain for {d}x{d} yet ({d} of {d}): {t}", .{ pw, ph, self.chain_tries, chain_tries_before_giving_up, e });
+                    // Backed off, not asked for at once: the retries are for a
+                    // condition that settles, and eight frames at refresh rate
+                    // is 130 ms. Spacing them means a window that cannot have a
+                    // chain either way holds the frame loop rather than spinning
+                    // it, and `release` — a material switched off, a device lost
+                    // and remade — starts the count again.
+                    self.ctx.frameIn(retry_backoff_seconds);
+                },
+                .give_up => std.log.err("nanoui: this window cannot have a swap chain; its frames have nowhere to go, and it is not retried until the window changes: {t}", .{e}),
+                .silent => {},
             }
             nameCpu(self);
             return false;
@@ -263,9 +294,14 @@ pub fn release(self: *Surface) void {
 
 /// The frame the screen is given is drawn on the CPU: the view names that
 /// from the next frame on.
+/// What to call the renderer when the GPU is not drawing. A window with no
+/// redirection surface has no CPU path either — the canvas would draw into a
+/// surface the window does not have — so calling that one "CPU" names a
+/// fallback that is not happening. It says what it is instead.
 fn nameCpu(self: *Surface) void {
-    if (std.mem.eql(u8, self.ctx.renderer, "CPU")) return;
-    self.ctx.renderer = "CPU";
+    const name = if (self.window.composition) "DirectComposition (no chain)" else "CPU";
+    if (std.mem.eql(u8, self.ctx.renderer, name)) return;
+    self.ctx.renderer = name;
     self.ctx.changed = true;
     self.requestFrame();
 }
