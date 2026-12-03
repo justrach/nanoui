@@ -14,16 +14,14 @@ const surface = @import("surface.zig");
 const Surface = surface.Surface;
 const clock = @import("../ui/clock.zig");
 
-/// Whether this frame may go through D3D at all: the window is opaque and no
-/// device failure is known. A layered window's alpha (`opacity` below 1) is
-/// lost on a flip-model swap chain, so below 1 everything D3D — draw *and*
-/// present — stands down for GDI.
+/// Whether this frame may go through D3D at all.
+///
+/// Two windows always take it: one that presents through DirectComposition,
+/// which has no redirection surface for the canvas to draw into, and one that
+/// is not translucent. A layered window's alpha (`opacity` below 1) is lost on
+/// a flip-model swap chain, so below 1 an ordinary window stands down for GDI —
+/// draw *and* present.
 pub fn wantsGpu(self: *Surface) bool {
-    // A window with a material takes the GPU chain even below `opacity` 1: it
-    // presents through DirectComposition, the only path a window with no
-    // redirection surface has. `transparent` still wins — `paint` hands that
-    // one to `UpdateLayeredWindow` before it gets here, and a window cannot be
-    // presented twice.
     // A composition window presents through the GPU for its whole life: it has
     // no redirection surface, so the canvas has nowhere to put a frame. That is
     // a property of the window, not of the material, which can be switched off
@@ -52,9 +50,20 @@ pub fn wantsGpu(self: *Surface) bool {
 ///   * anything else: the theme's background, opaque.
 pub fn clearColour(self: *const Surface) types.Color {
     if (!alphaClient(self)) return self.ctx.theme.background;
+    // With a material the frame is cleared to NOTHING: the DWM draws behind
+    // the client area and an opaque clear would cover it. This is not where a
+    // window's opacity goes — clearing to `alpha(opacity)` here painted a
+    // black sheet over the material, which is exactly what "the material
+    // stopped working" looked like.
     if (self.window.backdrop.isMaterial()) return types.Color.transparent;
+    // Premultiplied, like the chain: `DXGI_ALPHA_MODE_PREMULTIPLIED` scales
+    // each colour by the alpha, and a channel that is greater than the alpha
+    // makes source-over add instead of blend. `Color.alpha` scales only the
+    // alpha, so a half-opaque theme background handed to this chain would write
+    // bright-and-washed-out rather than faded. Every channel is scaled here.
     const o: f32 = @floatCast(self.window.opacity);
-    return self.ctx.theme.background.alpha(o);
+    const b = self.ctx.theme.background;
+    return .{ .r = b.r * o, .g = b.g * o, .b = b.b * o, .a = o };
 }
 
 /// Whether the window's frames keep their alpha, so the DWM's layer shows
@@ -73,6 +82,28 @@ pub fn alphaClient(self: *const Surface) bool {
 /// The frame drawn by Direct3D 11 straight into the swap chain's back buffer,
 /// from the instances `frame.zig` made. False when there is no renderer: the
 /// canvas then draws the frame instead.
+/// How many swap chains a window may fail to make before the retrying stops.
+/// Enough to ride out a transient failure — a chain that did not fit the
+/// window's state, a device busy — and few enough that a permanent one is said
+/// once instead of once per frame.
+const chain_tries_before_giving_up: u8 = 8;
+
+/// What to do after a swap chain could not be made.
+pub const ChainFailure = enum {
+    /// Try again, after a pause: the condition may settle.
+    retry,
+    /// Said once, and then nothing until the window itself changes.
+    give_up,
+    /// Already given up on — nothing to say, and no frame asked for.
+    silent,
+};
+
+pub fn chainFailureAction(tries: u8) ChainFailure {
+    if (tries <= chain_tries_before_giving_up) return .retry;
+    if (tries == chain_tries_before_giving_up + 1) return .give_up;
+    return .silent;
+}
+
 pub fn paintGpu(self: *Surface, h: w.HWND) bool {
     if (self.no_d3d or self.no_gpu) return false;
     const pw: u32 = @intFromFloat(@max(1, @round(self.size.w * self.scale)));
@@ -88,13 +119,29 @@ pub fn paintGpu(self: *Surface, h: w.HWND) bool {
             // failure here is what made a material that was switched off and
             // back on stay gone: the frame that would have rebuilt the chain
             // never ran.
-            std.log.warn("nanoui: no swap chain for {d}x{d} yet: {t}", .{ pw, ph, e });
+            // A failure is worth retrying — a chain made for the wrong window
+            // state is the usual cause, and the next frame may fit the right
+            // one. But a window that can never have a chain (no DirectComposition
+            // device: some RDP sessions, some VMs) would retry at frame rate
+            // forever, one warning per frame. The count is what makes a
+            // permanent failure settle instead of filling the log; `release`
+            // resets it, so a real change to the window gets a fresh attempt.
+            self.chain_tries +|= 1;
+            switch (chainFailureAction(self.chain_tries)) {
+                .retry => {
+                    std.log.warn("nanoui: no swap chain for {d}x{d} yet ({d} of {d}): {t}", .{ pw, ph, self.chain_tries, chain_tries_before_giving_up, e });
+                    // `requestFrame`, not `frameIn`: this runs from `paintGpu`,
+                    // which is *after* `buildFrame` has already read `frame_in`
+                    // and armed its timer, and `buildFrame` clears the field on
+                    // its next pass. A `frameIn` set here is therefore never
+                    // seen — the retry would never happen at all, which is worse
+                    // than asking at frame rate. The count is what bounds it.
+                    self.requestFrame();
+                },
+                .give_up => std.log.err("nanoui: this window cannot have a swap chain; its frames have nowhere to go, and it is not retried until the window changes: {t}", .{e}),
+                .silent => {},
+            }
             nameCpu(self);
-            // `nameCpu` only asks for a frame when the renderer's name changes,
-            // and after the first failure it is already "CPU": a second failure
-            // would go unnoticed and the window would sit with no chain and no
-            // pending frame. The frame is what retries, so it is asked for here.
-            self.requestFrame();
             return false;
         };
         // The beat is this swap chain's monitor's from now on.
@@ -124,6 +171,10 @@ pub fn paintGpu(self: *Surface, h: w.HWND) bool {
         self.gpu = d3d11.Renderer.initOn(@ptrCast(d3d.Presenter.deviceOf(p)), @ptrCast(d3d.Presenter.contextOf(p)), cache_root) catch {
             self.no_gpu = true;
             nameCpu(self);
+            // Asked again for the next frame: `no_gpu` is cleared by `release`,
+            // and a composition window has no other path to the screen — a
+            // renderer that could not be made once settles into a blank window
+            // if nothing is ever asked again.
             self.requestFrame();
             return false;
         };
@@ -229,10 +280,20 @@ pub fn release(self: *Surface) void {
     // for the rest of the window's life, and a composition window has no
     // other path at all.
     self.no_gpu = false;
+    // A fresh attempt after a change to the window, even if the last chain
+    // could not be made: the reason may be gone with the window's old state.
+    self.chain_tries = 0;
 }
 
 /// The frame the screen is given is drawn on the CPU: the view names that
 /// from the next frame on.
+/// What to call the renderer when the GPU is not drawing.
+///
+/// `ctx.renderer` is a short label a window shows ("Metal", "OpenGL", "CPU"),
+/// so it stays one: a composition window that could not get its chain is still
+/// "CPU" there, because nothing else is drawing for it either. That a canvas
+/// frame cannot reach such a window is said where it happens — the error at the
+/// failed creation — rather than in a status string sized for four letters.
 fn nameCpu(self: *Surface) void {
     if (std.mem.eql(u8, self.ctx.renderer, "CPU")) return;
     self.ctx.renderer = "CPU";

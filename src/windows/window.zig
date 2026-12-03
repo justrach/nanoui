@@ -166,7 +166,7 @@ pub const Window = struct {
         // `chrome.backdropExStyle` is the rule, and a material present at
         // creation is what asks for the composition chain. The material may be
         // switched off later; the window keeps presenting the same way.
-        self.composition = self.backdrop.isMaterial() and !self.transparent;
+        self.composition = (self.backdrop.isMaterial() or options.composition_ready) and !self.transparent;
         ex = chrome.backdropExStyle(ex, self.composition, options.opacity < 1 or self.transparent);
         // Topmost at birth: asking for it later (`SetWindowPos`) is demoted
         // for a background process, a style it was created with never is.
