@@ -1,12 +1,12 @@
 //! How a window with a material presents (`surface_gpu.zig`, `window.zig`):
 //! the extended style that decides it, the clear colour that carries its
-//! opacity, and what happens when no swap chain can be made. Split from
-//! `tests_chrome.zig`, which is about the frame and the caption.
+//! opacity, and what happens when no swap chain can be made. Two of these came
+//! out of `tests_chrome.zig` when it reached the 600-line limit; the clear
+//! colour and the retry rule are new, because neither had a test.
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("../ui/ui.zig");
 const App = @import("app.zig").App;
-const Window = @import("window.zig").Window;
 const loop = @import("loop.zig");
 const w = @import("win32.zig");
 
