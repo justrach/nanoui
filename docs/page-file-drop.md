@@ -76,4 +76,4 @@ zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt"
 3. Relaunch with `--keep-alive` after the two file paths and use **Drag and
    close source**. Expect the window to close after session start, with no
    terminal callback to the closed page. Complete or cancel the native drag,
-   quit the fixture, and check both originals again.
+   then stop the fixture from its terminal with Ctrl+C and check both originals again.
