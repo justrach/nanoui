@@ -8,6 +8,7 @@ const nanoui = @import("nanoui.zig");
 const App = @import("app.zig").App;
 const Window = @import("window.zig").Window;
 const runFor = @import("platform.zig").runFor;
+const AttachmentServer = @import("tests_page_download_server.zig").AttachmentServer;
 
 fn makeHiddenApp(gpa: std.mem.Allocator) !*App {
     const app = try gpa.create(App);
@@ -133,6 +134,7 @@ const DownloadCapture = struct {
         if (self.close_in_decide) |w| {
             self.close_in_decide = null;
             self.pending = dest.*;
+            if (self.target_path.len > 0) dest.choose(self.target_path);
             w.close();
             return;
         }
@@ -281,7 +283,13 @@ test "download activates on Return, respects policy filter, overwrites existing 
 
     // Allowed: Return triggers in-memory blob export and overwrites existing file with exact bytes.
     cap.allow_next = true;
+    cap.defer_decision = true;
     sendReturnToWebView(win);
+    try testing.expect(waitPending(&cap, 5.0));
+    cap.pending.?.choose(dest_path);
+    const completions_before_read = cap.completions;
+    const before_finish = std.Io.Dir.cwd().readFileAlloc(testing.io, dest_path, gpa, .limited(4096));
+    defer if (before_finish) |bytes| gpa.free(bytes) else |_| {};
     try testing.expect(waitDownloads(&cap, 1, 5.0));
     try testing.expectEqual(@as(usize, 2), cap.should_calls);
     try testing.expectEqual(@as(usize, 1), cap.decide_calls);
@@ -293,6 +301,8 @@ test "download activates on Return, respects policy filter, overwrites existing 
     const written = try std.Io.Dir.cwd().readFileAlloc(testing.io, dest_path, gpa, .limited(4096));
     defer gpa.free(written);
     try testing.expectEqualSlices(u8, &expected_bytes, written);
+    try testing.expectEqual(@as(usize, 0), completions_before_read);
+    try testing.expectEqualStrings("STALE-LONGER-PAYLOAD-THAT-MUST-BE-REPLACED-COMPLETELY", try before_finish);
 }
 
 test "download async Escape cancellation creates no file and retry with Return writes exact bytes" {
@@ -399,8 +409,9 @@ test "closing owning window settles pending and reentrant download cancellation 
     try testing.expectEqual(@as(usize, 1), cap1.completions);
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, stale_path, .{}));
 
-    // 2) Window closed reentrantly inside decide_destination.
-    var cap2: DownloadCapture = .{ .gpa = gpa };
+    // 2) Window closed reentrantly after choosing an existing destination.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "never-written.bin", .data = "previous export" });
+    var cap2: DownloadCapture = .{ .gpa = gpa, .target_path = stale_path };
     defer cap2.deinit();
     const win2 = try app.newWindow(.{
         .width = 400,
@@ -423,117 +434,20 @@ test "closing owning window settles pending and reentrant download cancellation 
     try testing.expect(waitDownloads(&cap2, 1, 5.0));
     try testing.expectEqual(nanoui.PageDownloadStatus.cancelled, cap2.last_status.?);
     if (cap2.pending) |p| p.cancel();
+    runFor(0.05);
+    try testing.expectEqual(@as(usize, 1), cap2.completions);
+    try testing.expectEqualStrings(stale_path, cap2.last_path);
+    const saved = try tmp.dir.readFileAlloc(testing.io, "never-written.bin", gpa, .limited(4096));
+    defer gpa.free(saved);
+    try testing.expectEqualStrings("previous export", saved);
+    try expectOnlyFile(tmp, "never-written.bin");
 }
-
-const AttachmentServer = struct {
-    gpa: std.mem.Allocator,
-    srv: std.Io.net.Server,
-    port: u16,
-    stop: std.atomic.Value(bool) = .init(false),
-    saw_auth_header: std.atomic.Value(bool) = .init(false),
-    mu: std.Io.Mutex = .init,
-    conns: std.ArrayList(std.Io.net.Stream) = .empty,
-    workers: std.ArrayList(std.Thread) = .empty,
-    thread: ?std.Thread = null,
-
-    fn init(gpa: std.mem.Allocator) !*AttachmentServer {
-        const s = try gpa.create(AttachmentServer);
-        errdefer gpa.destroy(s);
-        var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
-        var srv = try addr.listen(testing.io, .{ .reuse_address = true });
-        errdefer srv.deinit(testing.io);
-        s.* = .{ .gpa = gpa, .srv = srv, .port = srv.socket.address.getPort() };
-        s.thread = try std.Thread.spawn(.{}, run, .{s});
-        return s;
-    }
-
-    fn deinit(self: *AttachmentServer) void {
-        self.stop.store(true, .release);
-        var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
-        if (addr.connect(testing.io, .{ .mode = .stream })) |st| st.close(testing.io) else |_| {}
-        if (self.thread) |t| t.join();
-        self.mu.lockUncancelable(testing.io);
-        for (self.conns.items) |st| st.shutdown(testing.io, .both) catch {};
-        self.mu.unlock(testing.io);
-        for (self.workers.items) |t| t.join();
-        self.conns.deinit(self.gpa);
-        self.workers.deinit(self.gpa);
-        self.srv.deinit(testing.io);
-        self.gpa.destroy(self);
-    }
-
-    fn removeConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
-        self.mu.lockUncancelable(testing.io);
-        defer self.mu.unlock(testing.io);
-        for (self.conns.items, 0..) |c, i| {
-            if (c.socket.handle == st.socket.handle) {
-                _ = self.conns.swapRemove(i);
-                break;
-            }
-        }
-    }
-
-    fn run(self: *AttachmentServer) void {
-        while (!self.stop.load(.acquire)) {
-            const st = self.srv.accept(testing.io) catch break;
-            if (self.stop.load(.acquire)) {
-                st.close(testing.io);
-                break;
-            }
-            self.mu.lockUncancelable(testing.io);
-            self.conns.append(self.gpa, st) catch {
-                self.mu.unlock(testing.io);
-                st.close(testing.io);
-                continue;
-            };
-            self.mu.unlock(testing.io);
-            const t = std.Thread.spawn(.{}, handleConn, .{ self, st }) catch {
-                self.removeConn(st);
-                st.close(testing.io);
-                continue;
-            };
-            self.workers.append(self.gpa, t) catch t.detach();
-        }
-    }
-
-    fn handleConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
-        defer {
-            self.removeConn(st);
-            st.close(testing.io);
-        }
-        var rbuf: [2048]u8 = undefined;
-        var used: usize = 0;
-        while (used < rbuf.len and !self.stop.load(.acquire)) {
-            var vecs = [1][]u8{rbuf[used..]};
-            const res = st.readWithControl(testing.io, &vecs, &.{}) catch break;
-            if (res.data_len == 0) break;
-            used += res.data_len;
-            if (std.mem.indexOf(u8, rbuf[0..used], "\r\n\r\n") != null) break;
-        }
-        const req = rbuf[0..used];
-        if (req.len == 0 or self.stop.load(.acquire)) return;
-        if (std.mem.indexOf(u8, req, "GET /dl ") != null) {
-            var wbuf: [1024]u8 = undefined;
-            var wr = st.writer(testing.io, &wbuf);
-            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Disposition: attachment; filename=\"server-export.bin\"\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{expected_bytes.len}) catch return;
-            wr.interface.writeAll(&expected_bytes) catch return;
-            wr.interface.flush() catch {};
-        } else {
-            if (std.mem.indexOf(u8, req, "X-Nano-Test: ok") != null) self.saw_auth_header.store(true, .release);
-            const body = "<!doctype html><p>ok</p>";
-            var wbuf: [1024]u8 = undefined;
-            var wr = st.writer(testing.io, &wbuf);
-            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
-            wr.interface.flush() catch {};
-        }
-    }
-};
 
 test "HTTP Content-Disposition attachment triggers download and composes with loadPageRequest headers" {
     const pool = objc.Pool.push();
     defer pool.pop();
     const gpa = testing.allocator;
-    const srv = try AttachmentServer.init(gpa);
+    const srv = try AttachmentServer.init(gpa, &expected_bytes);
     defer srv.deinit();
 
     const app = try makeHiddenApp(gpa);
@@ -551,6 +465,7 @@ test "HTTP Content-Disposition attachment triggers download and composes with lo
 
     var page_buf: [128]u8 = undefined;
     var dl_buf: [128]u8 = undefined;
+    var truncated_buf: [128]u8 = undefined;
     const page_url = try std.fmt.bufPrint(&page_buf, "http://127.0.0.1:{d}/page", .{srv.port});
     const dl_url = try std.fmt.bufPrint(&dl_buf, "http://127.0.0.1:{d}/dl", .{srv.port});
 
@@ -586,4 +501,44 @@ test "HTTP Content-Disposition attachment triggers download and composes with lo
     const written = try std.Io.Dir.cwd().readFileAlloc(testing.io, dest_path, gpa, .limited(4096));
     defer gpa.free(written);
     try testing.expectEqualSlices(u8, &expected_bytes, written);
+
+    // A server that closes early leaves the previous export intact.
+    const truncated = try std.fmt.bufPrint(&truncated_buf, "http://127.0.0.1:{d}{s}", .{ srv.port, AttachmentServer.truncated_route });
+    cap.defer_decision = true;
+    win.setPageUrl(truncated);
+    try testing.expect(waitPending(&cap, 5.0));
+    dispatchPromptKey(&cap, keyEvent(36, "\r"), dest_path);
+    srv.releaseTruncated();
+    try testing.expect(waitDownloads(&cap, 2, 5.0));
+    try testing.expectEqual(nanoui.PageDownloadStatus.failed, cap.last_status.?);
+    try testing.expectEqualStrings(dest_path, cap.last_path);
+    const saved = try tmp.dir.readFileAlloc(testing.io, "server-export.bin", gpa, .limited(4096));
+    defer gpa.free(saved);
+    try testing.expectEqualSlices(u8, &expected_bytes, saved);
+    try expectOnlyFile(tmp, "server-export.bin");
+
+    // A completed transfer still reports failure if its final rename fails.
+    try tmp.dir.createDir(testing.io, "occupied", .default_dir);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "occupied/marker", .data = "keep" });
+    const occupied = try std.fs.path.join(gpa, &.{ base, "occupied" });
+    defer gpa.free(occupied);
+    win.setPageUrl(dl_url);
+    try testing.expect(waitPending(&cap, 5.0));
+    dispatchPromptKey(&cap, keyEvent(36, "\r"), occupied);
+    try testing.expect(waitDownloads(&cap, 3, 5.0));
+    try testing.expectEqual(nanoui.PageDownloadStatus.failed, cap.last_status.?);
+    try testing.expectEqualStrings(occupied, cap.last_path);
+    const marker = try tmp.dir.readFileAlloc(testing.io, "occupied/marker", gpa, .limited(128));
+    defer gpa.free(marker);
+    try testing.expectEqualStrings("keep", marker);
+    try tmp.dir.deleteTree(testing.io, "occupied");
+    try expectOnlyFile(tmp, "server-export.bin");
+}
+
+fn expectOnlyFile(tmp: testing.TmpDir, name: []const u8) !void {
+    var dir = try tmp.dir.openDir(testing.io, ".", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var entries = dir.iterate();
+    try testing.expectEqualStrings(name, (try entries.next(testing.io)).?.name);
+    try testing.expectEqual(null, try entries.next(testing.io));
 }
