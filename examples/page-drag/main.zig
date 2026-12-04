@@ -27,6 +27,7 @@ const DragFixture = struct {
         const gesture = self.pending orelse return;
         self.pending = null;
         const window = self.window orelse return;
+        const close_after_start = self.close_after_start;
         self.token += 1;
         window.startPageFileDrag(.{
             .paths = self.paths,
@@ -38,7 +39,9 @@ const DragFixture = struct {
             return;
         };
         std.log.info("drag {d} started with {d} files", .{ self.token, self.paths.len });
-        if (self.close_after_start) window.close();
+        if (close_after_start) {
+            if (self.window) |live| live.close();
+        }
     }
 
     fn ended(_: ?*anyopaque, token: u64, result: nanoui.PageFileDrag.Result) void {

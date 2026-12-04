@@ -69,8 +69,8 @@ zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt"
 
 1. Drag **Drag both files to Finder** onto the receiving folder. Expect one
    `copied` result. Close the source, then compare both received files with the
-   originals using `cmp`. Use the separate AppKit lifetime fixture to prove
-   a receiver can defer its first read until after source exit.
+   originals using `cmp`. Proving a receiver can defer its first read until
+   source exit requires a receiver that explicitly waits for that exit.
 2. Empty the receiving folder and repeat the drag. Press Escape before letting
    go. Expect one `cancelled` result, no copies, and both originals intact.
 3. Relaunch with `--keep-alive` after the two file paths and use **Drag and
