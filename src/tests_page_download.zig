@@ -508,7 +508,7 @@ test "HTTP Content-Disposition attachment triggers download and composes with lo
     win.setPageUrl(truncated);
     try testing.expect(waitPending(&cap, 5.0));
     dispatchPromptKey(&cap, keyEvent(36, "\r"), dest_path);
-    srv.release_truncated.store(true, .release);
+    srv.releaseTruncated();
     try testing.expect(waitDownloads(&cap, 2, 5.0));
     try testing.expectEqual(nanoui.PageDownloadStatus.failed, cap.last_status.?);
     try testing.expectEqualStrings(dest_path, cap.last_path);
