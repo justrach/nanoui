@@ -2,6 +2,9 @@
 
 `PageOptions.file_drop` lets a Zig host intercept OS file drops aimed at a `nanoui` webview page (both whole-window `.page` windows and macOS docked `Window.dockPage` views) without relying on internal Objective-C class names or private WebView patches.
 
+For other ways to select, read, and export files, see the
+[file transfer support matrix](file-transfer.md).
+
 ## Routing & Opt-In Semantics
 
 - **Default (`file_drop == null`):** Existing webview drag/drop behavior is preserved verbatim (HTML `dragover`/`drop` events, `DataTransfer.files`, file inputs, and default navigation).
