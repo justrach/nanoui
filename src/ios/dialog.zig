@@ -211,18 +211,50 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     if (shown != .answered) return null;
     const urls = w.urls orelse return null;
     defer objc.release(urls);
+    const out = try copyPaths(gpa, urls);
+    if (!copy) {
+        // Preserve the existing lifetime of returned folder paths. Do not
+        // acquire any scope until the entire answer can be returned.
+        for (0..out.len) |i| {
+            const url = objc.msg(objc.Object, urls, "objectAtIndex:", .{i});
+            _ = objc.msg(objc.BOOL, url, "startAccessingSecurityScopedResource", .{});
+        }
+    }
+    return out;
+}
+
+fn copyPaths(gpa: std.mem.Allocator, urls: objc.Object) ![][]u8 {
     const n = objc.msg(objc.NSUInteger, urls, "count", .{});
     const out = try gpa.alloc([]u8, n);
+    errdefer gpa.free(out);
     var filled: usize = 0;
-    errdefer freePaths(gpa, out[0..filled]);
-    for (0..n) |i| {
+    errdefer for (out[0..filled]) |path| gpa.free(path);
+    for (out, 0..) |*path, i| {
         const url = objc.msg(objc.Object, urls, "objectAtIndex:", .{i});
-        // Opened in place: readable while the app runs.
-        if (!copy) _ = objc.msg(objc.BOOL, url, "startAccessingSecurityScopedResource", .{});
-        out[i] = try gpa.dupe(u8, objc.fromNSString(objc.msg(?objc.Object, url, "path", .{})));
+        path.* = try gpa.dupe(u8, objc.fromNSString(objc.msg(?objc.Object, url, "path", .{})));
         filled += 1;
     }
     return out;
+}
+
+test "iOS picker frees partially copied path lists on allocation failure" {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const urls = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
+    for ([_][]const u8{ "/tmp/first", "/tmp/second" }) |path| {
+        const url = objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{objc.nsString(path)});
+        objc.msg(void, urls, "addObject:", .{url});
+    }
+    const Check = struct {
+        fn run(gpa: std.mem.Allocator, list: objc.Object) !void {
+            const paths = try copyPaths(gpa, list);
+            defer freePaths(gpa, paths);
+            try std.testing.expectEqual(@as(usize, 2), paths.len);
+            try std.testing.expectEqualStrings("/tmp/first", paths[0]);
+            try std.testing.expectEqualStrings("/tmp/second", paths[1]);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{urls});
 }
 
 fn picked(obj: objc.Object, _: objc.SEL, _: objc.Object, urls: objc.Object) callconv(.c) void {
