@@ -53,6 +53,8 @@ const Item = struct {
     url: []u8,
     suggested_filename: []u8,
     chosen_path: ?[]u8 = null,
+    absolute_path: ?[]u8 = null,
+    staging_path: ?[]u8 = null,
     pending_id: u64 = 0,
     pending_handler: ?*const anyopaque = null,
     next_pending: ?*Item = null,
@@ -255,6 +257,11 @@ fn dlDidFinish(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) 
     if (item.settled or p.queue.dead) return;
     p.enterDownload();
     defer p.leaveDownload();
+    const staged = item.staging_path orelse return settle(item, .failed, "No download destination");
+    const cwd = std.Io.Dir.cwd();
+    cwd.rename(staged, cwd, item.absolute_path orelse item.chosen_path.?, p.queue.window.app.io) catch {
+        return settle(item, .failed, "Could not replace the download destination");
+    };
     settle(item, .finished, "");
 }
 
@@ -276,6 +283,36 @@ fn dlDidFail(self_obj: objc.Object, _: objc.SEL, _: objc.Object, err_obj: objc.O
     settle(item, .failed, if (desc.len > 0) desc else "Download failed");
 }
 
+fn stagePath(gpa: std.mem.Allocator, io: std.Io, final: []const u8) ![]u8 {
+    if (!std.unicode.utf8ValidateSlice(final) or std.mem.indexOfScalar(u8, final, 0) != null)
+        return error.InvalidPath;
+    const cwd = std.Io.Dir.cwd();
+    const parent = std.fs.path.dirname(final) orelse ".";
+    var random: [16]u8 = undefined;
+    try io.randomSecure(&random);
+    const hex = std.fmt.bytesToHex(random, .lower);
+    var name_buffer: [".nanoui-download-".len + hex.len]u8 = undefined;
+    const name = std.fmt.bufPrint(&name_buffer, ".nanoui-download-{s}", .{hex}) catch unreachable;
+    const stage = try std.fs.path.join(gpa, &.{ parent, name, "payload" });
+    errdefer gpa.free(stage);
+    // WKDownload requires a new file. Reserve a private sibling directory so
+    // the final rename stays on the same filesystem.
+    try cwd.createDir(io, std.fs.path.dirname(stage).?, .fromMode(0o700));
+    return stage;
+}
+
+fn absolutePath(gpa: std.mem.Allocator, io: std.Io, relative: []const u8) ![]u8 {
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(cwd);
+    return std.fs.path.join(gpa, &.{ cwd, relative });
+}
+
+fn rejectDestination(item: *Item, handler: *const anyopaque, status: window_types.PageDownloadStatus, message: []const u8) void {
+    item.detachDelegate();
+    callDestBlock(handler, null);
+    settle(item, status, message);
+}
+
 fn resolveById(id: u64, path_opt: ?[]const u8) void {
     const item = takePendingById(id) orelse return;
     const p = item.page;
@@ -294,42 +331,22 @@ fn resolveById(id: u64, path_opt: ?[]const u8) void {
     const raw_path = path_opt orelse "";
     if (raw_path.len == 0) {
         item.cancelled_by_app = true;
-        item.detachDelegate();
-        callDestBlock(h, null);
-        settle(item, .cancelled, "");
-        return;
+        return rejectDestination(item, h, .cancelled, "");
     }
 
     const pool = objc.Pool.push();
     defer pool.pop();
+    item.chosen_path = p.queue.gpa.dupe(u8, raw_path) catch
+        return rejectDestination(item, h, .failed, "Out of memory");
+    const io = p.queue.window.app.io;
+    // Keep a relative destination tied to the directory at the time of choice.
+    if (!std.fs.path.isAbsolute(raw_path)) item.absolute_path = absolutePath(p.queue.gpa, io, raw_path) catch
+        return rejectDestination(item, h, .failed, "Could not resolve the download destination");
+    item.staging_path = stagePath(p.queue.gpa, io, item.absolute_path orelse raw_path) catch
+        return rejectDestination(item, h, .failed, "Could not prepare the download destination");
     const nsurl = objc.msg(?objc.Object, objc.class("NSURL"), "fileURLWithPath:isDirectory:", .{
-        objc.nsString(raw_path), objc.NO,
-    }) orelse {
-        item.detachDelegate();
-        callDestBlock(h, null);
-        settle(item, .failed, "Invalid destination path");
-        return;
-    };
-
-    // WKDownload fails with NSFileWriteFileExistsError if the target already exists.
-    std.Io.Dir.cwd().deleteFile(p.queue.window.app.io, raw_path) catch |err| switch (err) {
-        error.FileNotFound => {},
-        else => {
-            item.detachDelegate();
-            callDestBlock(h, null);
-            settle(item, .failed, "Could not replace existing file");
-            return;
-        },
-    };
-
-    const path_copy = p.queue.gpa.dupe(u8, raw_path) catch {
-        item.detachDelegate();
-        callDestBlock(h, null);
-        settle(item, .failed, "Out of memory");
-        return;
-    };
-    if (item.chosen_path) |old| p.queue.gpa.free(old);
-    item.chosen_path = path_copy;
+        objc.nsString(item.staging_path.?), objc.NO,
+    }) orelse return rejectDestination(item, h, .failed, "Invalid destination path");
 
     callDestBlock(h, nsurl);
 }
@@ -342,6 +359,13 @@ fn settle(item: *Item, status: window_types.PageDownloadStatus, err_msg: []const
     const gpa = p.queue.gpa;
     p.downloads.remove(item);
     item.detachDelegate();
+    if (item.staging_path) |staged| {
+        const io = p.queue.window.app.io;
+        std.Io.Dir.cwd().deleteTree(io, std.fs.path.dirname(staged).?) catch |err| {
+            std.log.warn("could not remove download staging directory: {s}", .{@errorName(err)});
+        };
+        gpa.free(staged);
+    }
 
     if (p.queue.options.download) |dl_opts| {
         if (dl_opts.on_complete) |cb| {
@@ -360,6 +384,7 @@ fn settle(item: *Item, status: window_types.PageDownloadStatus, err_msg: []const
     gpa.free(item.url);
     gpa.free(item.suggested_filename);
     if (item.chosen_path) |cp| gpa.free(cp);
+    if (item.absolute_path) |ap| gpa.free(ap);
     gpa.destroy(item);
 }
 

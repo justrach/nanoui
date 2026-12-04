@@ -1,0 +1,117 @@
+//! Loopback HTTP attachment fixture for the hidden WKWebView tests.
+const std = @import("std");
+const testing = std.testing;
+
+pub const AttachmentServer = struct {
+    payload: []const u8,
+    gpa: std.mem.Allocator,
+    srv: std.Io.net.Server,
+    port: u16,
+    stop: std.atomic.Value(bool) = .init(false),
+    saw_auth_header: std.atomic.Value(bool) = .init(false),
+    release_truncated: std.atomic.Value(bool) = .init(false),
+    mu: std.Io.Mutex = .init,
+    conns: std.ArrayList(std.Io.net.Stream) = .empty,
+    workers: std.ArrayList(std.Thread) = .empty,
+    thread: ?std.Thread = null,
+
+    pub const truncated_route = "/truncated";
+
+    pub fn init(gpa: std.mem.Allocator, payload: []const u8) !*AttachmentServer {
+        const s = try gpa.create(AttachmentServer);
+        errdefer gpa.destroy(s);
+        var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        var srv = try addr.listen(testing.io, .{ .reuse_address = true });
+        errdefer srv.deinit(testing.io);
+        s.* = .{ .payload = payload, .gpa = gpa, .srv = srv, .port = srv.socket.address.getPort() };
+        s.thread = try std.Thread.spawn(.{}, run, .{s});
+        return s;
+    }
+
+    pub fn deinit(self: *AttachmentServer) void {
+        self.stop.store(true, .release);
+        var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
+        if (addr.connect(testing.io, .{ .mode = .stream })) |st| st.close(testing.io) else |_| {}
+        if (self.thread) |t| t.join();
+        self.mu.lockUncancelable(testing.io);
+        for (self.conns.items) |st| st.shutdown(testing.io, .both) catch {};
+        self.mu.unlock(testing.io);
+        for (self.workers.items) |t| t.join();
+        self.conns.deinit(self.gpa);
+        self.workers.deinit(self.gpa);
+        self.srv.deinit(testing.io);
+        self.gpa.destroy(self);
+    }
+
+    fn removeConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
+        self.mu.lockUncancelable(testing.io);
+        defer self.mu.unlock(testing.io);
+        for (self.conns.items, 0..) |c, i| {
+            if (c.socket.handle == st.socket.handle) {
+                _ = self.conns.swapRemove(i);
+                break;
+            }
+        }
+    }
+
+    fn run(self: *AttachmentServer) void {
+        while (!self.stop.load(.acquire)) {
+            const st = self.srv.accept(testing.io) catch break;
+            if (self.stop.load(.acquire)) {
+                st.close(testing.io);
+                break;
+            }
+            self.mu.lockUncancelable(testing.io);
+            self.conns.append(self.gpa, st) catch {
+                self.mu.unlock(testing.io);
+                st.close(testing.io);
+                continue;
+            };
+            self.mu.unlock(testing.io);
+            const t = std.Thread.spawn(.{}, handleConn, .{ self, st }) catch {
+                self.removeConn(st);
+                st.close(testing.io);
+                continue;
+            };
+            self.workers.append(self.gpa, t) catch t.detach();
+        }
+    }
+
+    fn handleConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
+        defer {
+            self.removeConn(st);
+            st.close(testing.io);
+        }
+        var rbuf: [2048]u8 = undefined;
+        var used: usize = 0;
+        while (used < rbuf.len and !self.stop.load(.acquire)) {
+            var vecs = [1][]u8{rbuf[used..]};
+            const res = st.readWithControl(testing.io, &vecs, &.{}) catch break;
+            if (res.data_len == 0) break;
+            used += res.data_len;
+            if (std.mem.indexOf(u8, rbuf[0..used], "\r\n\r\n") != null) break;
+        }
+        const req = rbuf[0..used];
+        if (req.len == 0 or self.stop.load(.acquire)) return;
+        const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
+        if (truncated or std.mem.startsWith(u8, req, "GET /dl ")) {
+            var wbuf: [1024]u8 = undefined;
+            var wr = st.writer(testing.io, &wbuf);
+            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"server-export.bin\"\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{self.payload.len + @as(usize, @intFromBool(truncated))}) catch return;
+            wr.interface.writeAll(self.payload) catch return;
+            wr.interface.flush() catch return;
+            if (truncated) {
+                while (!self.release_truncated.load(.acquire) and !self.stop.load(.acquire)) {
+                    std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch return;
+                }
+            }
+        } else {
+            if (std.mem.indexOf(u8, req, "X-Nano-Test: ok") != null) self.saw_auth_header.store(true, .release);
+            const body = "<!doctype html><p>ok</p>";
+            var wbuf: [1024]u8 = undefined;
+            var wr = st.writer(testing.io, &wbuf);
+            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
+            wr.interface.flush() catch {};
+        }
+    }
+};
