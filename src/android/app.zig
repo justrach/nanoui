@@ -63,8 +63,7 @@ pub const App = struct {
     /// later, due then (0: none).
     vsync_posted: bool = false,
     later_due: f64 = 0,
-    /// Whether the bars' icons are dark, for a light view.
-    bars_light: ?bool = null,
+    bar_appearance: @import("bars_model.zig").Appearance = .{},
 
     /// Creates the app. Call from `main`.
     pub fn create(init: std.process.Init, options: Options) !*App {
@@ -281,6 +280,7 @@ pub const App = struct {
     }
 
     fn attachScreen(self: *App, w: *ndk.ANativeWindow) void {
+        self.bar_appearance.reset();
         self.screen = w;
         if (!self.gl_tried and !self.cpu_only) {
             self.gl_tried = true;
@@ -335,15 +335,17 @@ pub const App = struct {
 
     /// Icons on the bars that show over the view's background.
     pub fn barsFor(self: *App, light: bool) void {
-        if (self.bars_light == light) return;
-        self.bars_light = light;
+        self.bar_appearance.update(light, queueBarAppearance);
+    }
+
+    fn queueBarAppearance(light: bool) bool {
         const Set = struct {
             fn run(ctx: ?*anyopaque, env: jni.Env) void {
                 const a = activity.activity orelse return;
                 bars.setLight(env, a.clazz, a.sdkVersion, ctx != null);
             }
         };
-        _ = activity.onUiThread(if (light) @ptrFromInt(1) else null, Set.run);
+        return activity.onUiThread(if (light) @ptrFromInt(1) else null, Set.run);
     }
 
     /// A frame for the top window at the display's next refresh.
