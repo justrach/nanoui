@@ -257,10 +257,12 @@ pub fn syncText(s: *Surface) void {
     // A field edit in this frame takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
     if (!st.have_mirror or !std.mem.eql(u8, f.text, st.mirror.items)) {
-        if (!ime.postWrite(f.text, f.caret, st.show_on_sync)) return;
+        st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
+        const kind: ime.SyncKind = if (st.show_on_sync) .open_keyboard else if (!st.have_mirror) .change_field else .same_field;
+        if (!ime.postWrite(f.text, f.caret, kind)) return;
         st.show_on_sync = false;
         st.mirror.clearRetainingCapacity();
-        st.mirror.appendSlice(c_alloc, f.text) catch {};
+        st.mirror.appendSliceAssumeCapacity(f.text);
         st.have_mirror = true;
         st.epoch +%= 1;
         return;
@@ -273,14 +275,15 @@ pub fn syncText(s: *Surface) void {
             st.read_in_flight = false;
             // A read asked before a write is stale: the write's text is
             // newer than what it saw.
-            if (st.read_epoch == st.epoch and st.have_mirror and !std.mem.eql(u8, text, st.mirror.items)) {
+            if (st.read_epoch == st.epoch and !std.mem.eql(u8, text, st.mirror.items)) {
+                st.mirror.ensureTotalCapacity(c_alloc, text.len) catch return;
+                st.sync_text.ensureTotalCapacity(c_alloc, text.len) catch return;
                 st.mirror.clearRetainingCapacity();
-                st.mirror.appendSlice(c_alloc, text) catch {};
-                st.have_mirror = true;
+                st.mirror.appendSliceAssumeCapacity(text);
                 // Hand it to the field on the next frame (a tick is always
                 // coming while the keyboard is up), not a nested one here.
                 st.sync_text.clearRetainingCapacity();
-                st.sync_text.appendSlice(c_alloc, text) catch {};
+                st.sync_text.appendSliceAssumeCapacity(text);
                 st.sync_ops[0] = .{ .command = .select_all };
                 st.sync_ops[1] = .{ .insert = st.sync_text.items };
                 st.sync_pending = true;
@@ -304,7 +307,7 @@ pub fn syncText(s: *Surface) void {
 /// A tap: on a focused field whose keyboard went (Back took it down), the
 /// keyboard comes back, as Android's own fields do.
 pub fn tapped(s: *Surface) void {
-    if (s.ctx.focused_text == null or activity.insets.keyboard > 0) return;
+    if (s.ctx.focused_text == null or !s.keys.have_mirror or activity.insets.keyboard > 0) return;
     _ = activity.onUiThread(null, ime.show);
 }
 
