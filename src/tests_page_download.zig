@@ -465,6 +465,7 @@ test "HTTP Content-Disposition attachment triggers download and composes with lo
 
     var page_buf: [128]u8 = undefined;
     var dl_buf: [128]u8 = undefined;
+    var truncated_buf: [128]u8 = undefined;
     const page_url = try std.fmt.bufPrint(&page_buf, "http://127.0.0.1:{d}/page", .{srv.port});
     const dl_url = try std.fmt.bufPrint(&dl_buf, "http://127.0.0.1:{d}/dl", .{srv.port});
 
@@ -502,7 +503,7 @@ test "HTTP Content-Disposition attachment triggers download and composes with lo
     try testing.expectEqualSlices(u8, &expected_bytes, written);
 
     // A server that closes early leaves the previous export intact.
-    const truncated = try std.fmt.bufPrint(&dl_buf, "http://127.0.0.1:{d}{s}", .{ srv.port, AttachmentServer.truncated_route });
+    const truncated = try std.fmt.bufPrint(&truncated_buf, "http://127.0.0.1:{d}{s}", .{ srv.port, AttachmentServer.truncated_route });
     cap.defer_decision = true;
     win.setPageUrl(truncated);
     try testing.expect(waitPending(&cap, 5.0));
@@ -514,6 +515,23 @@ test "HTTP Content-Disposition attachment triggers download and composes with lo
     const saved = try tmp.dir.readFileAlloc(testing.io, "server-export.bin", gpa, .limited(4096));
     defer gpa.free(saved);
     try testing.expectEqualSlices(u8, &expected_bytes, saved);
+    try expectOnlyFile(tmp, "server-export.bin");
+
+    // A completed transfer still reports failure if its final rename fails.
+    try tmp.dir.createDir(testing.io, "occupied", .default_dir);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "occupied/marker", .data = "keep" });
+    const occupied = try std.fs.path.join(gpa, &.{ base, "occupied" });
+    defer gpa.free(occupied);
+    win.setPageUrl(dl_url);
+    try testing.expect(waitPending(&cap, 5.0));
+    dispatchPromptKey(&cap, keyEvent(36, "\r"), occupied);
+    try testing.expect(waitDownloads(&cap, 3, 5.0));
+    try testing.expectEqual(nanoui.PageDownloadStatus.failed, cap.last_status.?);
+    try testing.expectEqualStrings(occupied, cap.last_path);
+    const marker = try tmp.dir.readFileAlloc(testing.io, "occupied/marker", gpa, .limited(128));
+    defer gpa.free(marker);
+    try testing.expectEqualStrings("keep", marker);
+    try tmp.dir.deleteTree(testing.io, "occupied");
     try expectOnlyFile(tmp, "server-export.bin");
 }
 

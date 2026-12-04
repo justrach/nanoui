@@ -53,8 +53,7 @@ const Item = struct {
     url: []u8,
     suggested_filename: []u8,
     chosen_path: ?[]u8 = null,
-    absolute_path: ?[]u8 = null,
-    staging_path: ?[]u8 = null,
+    staging: ?Staging = null,
     pending_id: u64 = 0,
     pending_handler: ?*const anyopaque = null,
     next_pending: ?*Item = null,
@@ -257,9 +256,8 @@ fn dlDidFinish(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) 
     if (item.settled or p.queue.dead) return;
     p.enterDownload();
     defer p.leaveDownload();
-    const staged = item.staging_path orelse return settle(item, .failed, "No download destination");
-    const cwd = std.Io.Dir.cwd();
-    cwd.rename(staged, cwd, item.absolute_path orelse item.chosen_path.?, p.queue.window.app.io) catch {
+    const stage = item.staging orelse return settle(item, .failed, "No download destination");
+    stage.install(p.queue.window.app.io, item.chosen_path.?) catch {
         return settle(item, .failed, "Could not replace the download destination");
     };
     settle(item, .finished, "");
@@ -283,28 +281,74 @@ fn dlDidFail(self_obj: objc.Object, _: objc.SEL, _: objc.Object, err_obj: objc.O
     settle(item, .failed, if (desc.len > 0) desc else "Download failed");
 }
 
-fn stagePath(gpa: std.mem.Allocator, io: std.Io, final: []const u8) ![]u8 {
-    if (!std.unicode.utf8ValidateSlice(final) or std.mem.indexOfScalar(u8, final, 0) != null)
-        return error.InvalidPath;
-    const cwd = std.Io.Dir.cwd();
-    const parent = std.fs.path.dirname(final) orelse ".";
-    var random: [16]u8 = undefined;
-    try io.randomSecure(&random);
-    const hex = std.fmt.bytesToHex(random, .lower);
-    var name_buffer: [".nanoui-download-".len + hex.len]u8 = undefined;
-    const name = std.fmt.bufPrint(&name_buffer, ".nanoui-download-{s}", .{hex}) catch unreachable;
-    const stage = try std.fs.path.join(gpa, &.{ parent, name, "payload" });
-    errdefer gpa.free(stage);
-    // WKDownload requires a new file. Reserve a private sibling directory so
-    // the final rename stays on the same filesystem.
-    try cwd.createDir(io, std.fs.path.dirname(stage).?, .fromMode(0o700));
-    return stage;
-}
+const Staging = struct {
+    const prefix = ".nanoui-download-";
+    const payload = "payload";
+    parent: std.Io.Dir,
+    dir: std.Io.Dir,
+    name: [prefix.len + 32]u8,
+    path: []u8,
 
-fn absolutePath(gpa: std.mem.Allocator, io: std.Io, relative: []const u8) ![]u8 {
-    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", gpa);
-    defer gpa.free(cwd);
-    return std.fs.path.join(gpa, &.{ cwd, relative });
+    fn create(gpa: std.mem.Allocator, io: std.Io, final: []const u8) !Staging {
+        if (!std.unicode.utf8ValidateSlice(final) or std.mem.indexOfScalar(u8, final, 0) != null or final[final.len - 1] == '/')
+            return error.InvalidPath;
+        const parent = try std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(final) orelse ".", .{});
+        errdefer parent.close(io);
+        var parent_path: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const absolute = parent_path[0..try parent.realPath(io, &parent_path)];
+        var random: [16]u8 = undefined;
+        try io.randomSecure(&random);
+        var name: [prefix.len + 32]u8 = undefined;
+        _ = std.fmt.bufPrint(&name, prefix ++ "{s}", .{std.fmt.bytesToHex(random, .lower)}) catch unreachable;
+        const path = try std.fs.path.join(gpa, &.{ absolute, &name, payload });
+        errdefer gpa.free(path);
+        // WebKit needs an unused pathname. Retain the directories so commit
+        // and cleanup stay anchored even if a destination symlink changes.
+        try parent.createDir(io, &name, .fromMode(0o700));
+        errdefer parent.deleteDir(io, &name) catch {};
+        const dir = try parent.openDir(io, &name, .{ .follow_symlinks = false });
+        return .{ .parent = parent, .dir = dir, .name = name, .path = path };
+    }
+
+    fn deinit(stage: Staging, gpa: std.mem.Allocator, io: std.Io) void {
+        stage.dir.deleteFile(io, payload) catch |err| if (err != error.FileNotFound) {
+            std.log.warn("could not remove staged download: {s}", .{@errorName(err)});
+        };
+        stage.dir.close(io);
+        stage.parent.deleteDir(io, &stage.name) catch |err| if (err != error.FileNotFound) {
+            std.log.warn("could not remove download staging directory: {s}", .{@errorName(err)});
+        };
+        stage.parent.close(io);
+        gpa.free(stage.path);
+    }
+
+    fn install(stage: Staging, io: std.Io, final: []const u8) !void {
+        try stage.dir.rename(payload, stage.parent, std.fs.path.basename(final), io);
+    }
+};
+
+test "download staging stays with the original destination when its parent link changes" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "first", .default_dir);
+    try tmp.dir.createDir(io, "second", .default_dir);
+    try tmp.dir.symLink(io, "first", "selected", .{ .is_directory = true });
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const final = try std.fs.path.join(gpa, &.{ base, "selected", "export" });
+    defer gpa.free(final);
+    const stage = try Staging.create(gpa, io, final);
+    defer stage.deinit(gpa, io);
+    try stage.dir.writeFile(io, .{ .sub_path = Staging.payload, .data = "downloaded bytes" });
+    try tmp.dir.deleteFile(io, "selected");
+    try tmp.dir.symLink(io, "second", "selected", .{ .is_directory = true });
+    try stage.install(io, final);
+    const installed = try tmp.dir.readFileAlloc(io, "first/export", gpa, .limited(128));
+    defer gpa.free(installed);
+    try std.testing.expectEqualStrings("downloaded bytes", installed);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "second/export", .{}));
 }
 
 fn rejectDestination(item: *Item, handler: *const anyopaque, status: window_types.PageDownloadStatus, message: []const u8) void {
@@ -339,13 +383,10 @@ fn resolveById(id: u64, path_opt: ?[]const u8) void {
     item.chosen_path = p.queue.gpa.dupe(u8, raw_path) catch
         return rejectDestination(item, h, .failed, "Out of memory");
     const io = p.queue.window.app.io;
-    // Keep a relative destination tied to the directory at the time of choice.
-    if (!std.fs.path.isAbsolute(raw_path)) item.absolute_path = absolutePath(p.queue.gpa, io, raw_path) catch
-        return rejectDestination(item, h, .failed, "Could not resolve the download destination");
-    item.staging_path = stagePath(p.queue.gpa, io, item.absolute_path orelse raw_path) catch
+    item.staging = Staging.create(p.queue.gpa, io, raw_path) catch
         return rejectDestination(item, h, .failed, "Could not prepare the download destination");
     const nsurl = objc.msg(?objc.Object, objc.class("NSURL"), "fileURLWithPath:isDirectory:", .{
-        objc.nsString(item.staging_path.?), objc.NO,
+        objc.nsString(item.staging.?.path), objc.NO,
     }) orelse return rejectDestination(item, h, .failed, "Invalid destination path");
 
     callDestBlock(h, nsurl);
@@ -359,13 +400,7 @@ fn settle(item: *Item, status: window_types.PageDownloadStatus, err_msg: []const
     const gpa = p.queue.gpa;
     p.downloads.remove(item);
     item.detachDelegate();
-    if (item.staging_path) |staged| {
-        const io = p.queue.window.app.io;
-        std.Io.Dir.cwd().deleteTree(io, std.fs.path.dirname(staged).?) catch |err| {
-            std.log.warn("could not remove download staging directory: {s}", .{@errorName(err)});
-        };
-        gpa.free(staged);
-    }
+    if (item.staging) |stage| stage.deinit(gpa, p.queue.window.app.io);
 
     if (p.queue.options.download) |dl_opts| {
         if (dl_opts.on_complete) |cb| {
@@ -384,7 +419,6 @@ fn settle(item: *Item, status: window_types.PageDownloadStatus, err_msg: []const
     gpa.free(item.url);
     gpa.free(item.suggested_filename);
     if (item.chosen_path) |cp| gpa.free(cp);
-    if (item.absolute_path) |ap| gpa.free(ap);
     gpa.destroy(item);
 }
 

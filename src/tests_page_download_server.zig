@@ -68,12 +68,17 @@ pub const AttachmentServer = struct {
                 continue;
             };
             self.mu.unlock(testing.io);
+            self.workers.ensureUnusedCapacity(self.gpa, 1) catch {
+                self.removeConn(st);
+                st.close(testing.io);
+                continue;
+            };
             const t = std.Thread.spawn(.{}, handleConn, .{ self, st }) catch {
                 self.removeConn(st);
                 st.close(testing.io);
                 continue;
             };
-            self.workers.append(self.gpa, t) catch t.detach();
+            self.workers.appendAssumeCapacity(t);
         }
     }
 
