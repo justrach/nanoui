@@ -335,15 +335,17 @@ pub const App = struct {
 
     /// Icons on the bars that show over the view's background.
     pub fn barsFor(self: *App, light: bool) void {
-        if (!self.bar_appearance.needsUpdate(light)) return;
+        self.bar_appearance.update(light, queueBarAppearance);
+    }
+
+    fn queueBarAppearance(light: bool) bool {
         const Set = struct {
             fn run(ctx: ?*anyopaque, env: jni.Env) void {
                 const a = activity.activity orelse return;
                 bars.setLight(env, a.clazz, a.sdkVersion, ctx != null);
             }
         };
-        if (activity.onUiThread(if (light) @ptrFromInt(1) else null, Set.run))
-            self.bar_appearance.queued(light);
+        return activity.onUiThread(if (light) @ptrFromInt(1) else null, Set.run);
     }
 
     /// A frame for the top window at the display's next refresh.
