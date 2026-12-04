@@ -148,6 +148,49 @@ try {
     await page.keyboard.press("Escape");
     await fileButton.waitFor();
 
+    const streamButton = page.getByRole("button", { name: "Stream fixture" });
+    await page.evaluate(() => {
+      const button = document.createElement("button");
+      button.textContent = "Stream fixture";
+      button.onclick = () => {
+        window.fileOutcome = window.nanoui.host.pickFileBlob({ accept: ".txt", maxBytes: 11 })
+          .then(async file => file && ({
+            name: file.name,
+            text: await new Response(file.stream()).text(),
+          }))
+          .catch(error => ({ error: error.name }));
+      };
+      document.body.append(button);
+    });
+    const [stream] = await Promise.all([page.waitForEvent("filechooser"), streamButton.click()]);
+    assert.equal(await stream.element().getAttribute("accept"), ".txt");
+    await stream.setFiles({ name: "stream.txt", mimeType: "text/plain", buffer: Buffer.from("chosen data") });
+    assert.deepEqual(await page.evaluate(() => window.fileOutcome), { name: "stream.txt", text: "chosen data" });
+
+    const [oversized] = await Promise.all([page.waitForEvent("filechooser"), streamButton.click()]);
+    await oversized.setFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(12, 65) });
+    assert.deepEqual(await page.evaluate(() => window.fileOutcome), { error: "RangeError" });
+
+    await Promise.all([page.waitForEvent("filechooser"), streamButton.click()]);
+    await page.locator('input[type="file"]').evaluate(el => el.dispatchEvent(new Event("cancel")));
+    assert.equal(await page.evaluate(() => window.fileOutcome), null);
+
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll("button")].find(el => el.textContent === "Stream fixture");
+      button.onclick = () => {
+        const abort = new AbortController();
+        window.abortFile = () => abort.abort(false);
+        window.fileOutcome = window.nanoui.host.pickFileBlob({ signal: abort.signal }).then(
+          value => ({ resolved: value }),
+          reason => ({ rejected: reason }),
+        );
+      };
+    });
+    await Promise.all([page.waitForEvent("filechooser"), streamButton.click()]);
+    await page.evaluate(() => window.abortFile());
+    assert.deepEqual(await page.evaluate(() => window.fileOutcome), { rejected: false });
+    await page.locator('input[type="file"]').waitFor({ state: "detached" });
+
     console.log(`PASS collection picker, composition, semantics, focus, clipboard and file on ${cpu ? "Canvas 2D" : "WebGPU"}`);
     await page.evaluate(() => window.nanoui.destroy());
     await page.close();

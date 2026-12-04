@@ -296,6 +296,7 @@ export function createHost(canvas, options = {}) {
   const host = {
     get canvas() { return canvas; },
     pickFile: options => files?.pickFile(options) ?? Promise.reject(new Error("File picking requires a document")),
+    pickFileBlob: options => files?.pickFileBlob(options) ?? Promise.reject(new Error("File picking requires a document")),
     stats, unwind, requestFrame: request, resize, pointer, wheel, pinch, key, setDevice,
     imports: {
       cancel_file(token) {
