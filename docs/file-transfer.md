@@ -24,9 +24,13 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   validate content after selection. On desktop, a native path also lets
   the app open a file through Zig's streaming reader. Copying a path or
   file URL string does not extend an access grant.
+- In a browser JavaScript integration, [#307][browser-stream] adds a
+  size-checked `File` result for incremental reads with `File.stream()`.
+  The caller owns stream cancellation after selection.
 - Stream large provider documents under a scoped read. The current mobile
   file pickers copy the selected files. [#278][scoped-reads] tracks reading
-  from the provider without staging another full copy.
+  from the provider without staging another full copy. The iOS allocation
+  cleanup in [#308][ios-cleanup] applies to the existing path-based picker.
 - Keep a keyboard-accessible import or Save action available when adding
   drag and drop. A successful outbound copy reports acceptance of the
   offer. Keep the prepared file available for a receiver that opens it
@@ -63,3 +67,6 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
 [finder]: https://github.com/justrach/nanoui/pull/304
 [download-fix]: https://github.com/justrach/nanoui/pull/303
 [desktop-downloads]: https://github.com/justrach/nanoui/issues/309
+
+[browser-stream]: https://github.com/justrach/nanoui/pull/307
+[ios-cleanup]: https://github.com/justrach/nanoui/pull/308
