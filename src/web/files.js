@@ -16,38 +16,39 @@ export function createFilePicker(document) {
       input.accept = accept;
       input.hidden = true;
       let settled = false;
-      const finish = (value, error) => {
+      const settle = (complete, value) => {
         if (settled) return;
         settled = true;
         pending = undefined;
         signal?.removeEventListener("abort", abort);
         input.remove();
-        if (error) reject(error);
-        else resolve(value);
+        complete(value);
       };
-      const abort = () => finish(null, signal.reason ?? new DOMException("Aborted", "AbortError"));
+      const finish = value => settle(resolve, value);
+      const fail = reason => settle(reject, reason);
+      const abort = () => fail(signal.reason);
       pending = () => finish(null);
       signal?.addEventListener("abort", abort, { once: true });
       input.addEventListener("cancel", () => finish(null), { once: true });
       input.addEventListener("change", async () => {
         const file = input.files?.[0];
         if (!file) return finish(null);
-        if (file.size > maxBytes) return finish(null, new RangeError("The file exceeds the size limit"));
+        if (file.size > maxBytes) return fail(new RangeError("The file exceeds the size limit"));
         if (!readBytes) return finish(file);
         try {
           const bytes = new Uint8Array(await file.slice(0, maxBytes + 1).arrayBuffer());
-          if (bytes.length > maxBytes) return finish(null, new RangeError("The file exceeds the size limit"));
-          if (bytes.length !== file.size) return finish(null, new Error("The selected file changed"));
+          if (bytes.length > maxBytes) return fail(new RangeError("The file exceeds the size limit"));
+          if (bytes.length !== file.size) return fail(new Error("The selected file changed"));
           finish({ name: file.name, type: file.type, bytes });
         } catch (error) {
-          finish(null, error);
+          fail(error);
         }
       }, { once: true });
       document.body.append(input);
       // Programmatic click forwards the current trusted gesture to the
       // file input on engines where showPicker does not open it.
       try { input.click(); }
-      catch (error) { finish(null, error); }
+      catch (error) { fail(error); }
     });
   }
   return {

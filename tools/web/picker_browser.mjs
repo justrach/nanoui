@@ -175,6 +175,22 @@ try {
     await page.locator('input[type="file"]').evaluate(el => el.dispatchEvent(new Event("cancel")));
     assert.equal(await page.evaluate(() => window.fileOutcome), null);
 
+    await page.evaluate(() => {
+      const button = [...document.querySelectorAll("button")].find(el => el.textContent === "Stream fixture");
+      button.onclick = () => {
+        const abort = new AbortController();
+        window.abortFile = () => abort.abort(false);
+        window.fileOutcome = window.nanoui.host.pickFileBlob({ signal: abort.signal }).then(
+          value => ({ resolved: value }),
+          reason => ({ rejected: reason }),
+        );
+      };
+    });
+    await Promise.all([page.waitForEvent("filechooser"), streamButton.click()]);
+    await page.evaluate(() => window.abortFile());
+    assert.deepEqual(await page.evaluate(() => window.fileOutcome), { rejected: false });
+    await page.locator('input[type="file"]').waitFor({ state: "detached" });
+
     console.log(`PASS collection picker, composition, semantics, focus, clipboard and file on ${cpu ? "Canvas 2D" : "WebGPU"}`);
     await page.evaluate(() => window.nanoui.destroy());
     await page.close();
