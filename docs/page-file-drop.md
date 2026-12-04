@@ -51,3 +51,29 @@ or a session cannot start. A live page receives one terminal result for a
 started drag. Closing the page detaches the callback while AppKit may
 continue its native session. A copy result means the receiver accepted the
 offer. Keep a keyboard-accessible Save action for the same prepared files.
+
+### Finder acceptance on macOS
+
+In a disposable desktop session, build the test source and give it two files
+outside the receiving folder. The source leaves both files in place after exit.
+
+```sh
+zig build page-drag
+fixture=$(mktemp -d)
+mkdir "$fixture/received"
+printf 'first export\n' > "$fixture/first export.txt"
+printf 'second export\n' > "$fixture/第二 export.txt"
+open "$fixture/received"
+zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt"
+```
+
+1. Drag **Drag both files to Finder** onto the receiving folder. Expect one
+   `copied` result. Close the source, then compare both received files with the
+   originals using `cmp`. Use the separate AppKit lifetime fixture to prove
+   a receiver can defer its first read until after source exit.
+2. Empty the receiving folder and repeat the drag. Press Escape before letting
+   go. Expect one `cancelled` result, no copies, and both originals intact.
+3. Relaunch with `--keep-alive` after the two file paths and use **Drag and
+   close source**. Expect the window to close after session start, with no
+   terminal callback to the closed page. Complete or cancel the native drag,
+   quit the fixture, and check both originals again.

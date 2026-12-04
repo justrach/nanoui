@@ -40,20 +40,9 @@ pub const Slot = struct {
 
         const pool = objc.Pool.push();
         defer pool.pop();
-        const items = objc.msg(objc.Object, objc.class("NSMutableArray"), "arrayWithCapacity:", .{offer.paths.len});
         const location = objc.msg(objc.CGPoint, event, "locationInWindow", .{});
         const point = objc.msg(objc.CGPoint, view, "convertPoint:fromView:", .{ location, @as(?objc.Object, null) });
-        for (offer.paths) |path| {
-            const name = objc.nsString(path);
-            const url = objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{name});
-            const item = objc.msg(objc.Object, objc.alloc("NSDraggingItem"), "initWithPasteboardWriter:", .{url});
-            defer objc.release(item);
-            const workspace = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
-            const icon = objc.msg(objc.Object, workspace, "iconForFile:", .{name});
-            const frame: objc.CGRect = .{ .origin = point, .size = .{ .width = 48, .height = 48 } };
-            objc.msg(void, item, "setDraggingFrame:contents:", .{ frame, icon });
-            objc.msg(void, items, "addObject:", .{item});
-        }
+        const items = draggingItems(offer.paths, point);
 
         // File metadata and icon lookups can take time. Check the same
         // press again immediately before giving the offer to AppKit.
@@ -84,6 +73,22 @@ pub const Slot = struct {
         }
     }
 };
+
+fn draggingItems(paths: []const []const u8, point: objc.CGPoint) objc.Object {
+    const items = objc.msg(objc.Object, objc.class("NSMutableArray"), "arrayWithCapacity:", .{paths.len});
+    const workspace = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
+    for (paths) |path| {
+        const name = objc.nsString(path);
+        const url = objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{name});
+        const item = objc.msg(objc.Object, objc.alloc("NSDraggingItem"), "initWithPasteboardWriter:", .{url});
+        defer objc.release(item);
+        const icon = objc.msg(objc.Object, workspace, "iconForFile:", .{name});
+        const frame: objc.CGRect = .{ .origin = point, .size = .{ .width = 48, .height = 48 } };
+        objc.msg(void, item, "setDraggingFrame:contents:", .{ frame, icon });
+        objc.msg(void, items, "addObject:", .{item});
+    }
+    return items;
+}
 
 fn pressIsLive(window: objc.Object, event: objc.Object, releases: u32) bool {
     const app = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
@@ -269,6 +274,35 @@ test "outbound page file drag requires every path to be an existing regular file
     try validatePaths(io, &.{file});
     try std.testing.expectError(error.FileNotFound, validatePaths(io, &.{ file, missing }));
     try std.testing.expectError(error.InvalidFileDragPath, validatePaths(io, &.{base}));
+}
+
+test "outbound page file drag prepares both file URLs in one AppKit offer" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const names = [_][]const u8{ "first export.txt", "第二 export.txt" };
+    var paths: [names.len][]const u8 = undefined;
+    var count: usize = 0;
+    defer for (paths[0..count]) |path| gpa.free(path);
+    for (names) |name| {
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = name });
+        paths[count] = try std.fs.path.join(gpa, &.{ root, name });
+        count += 1;
+    }
+    try validatePaths(io, &paths);
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const items = draggingItems(&paths, .{});
+    try std.testing.expectEqual(paths.len, objc.msg(objc.NSUInteger, items, "count", .{}));
+    for (paths, 0..) |path, index| {
+        const item = objc.msg(objc.Object, items, "objectAtIndex:", .{index});
+        const url = objc.msg(objc.Object, item, "item", .{});
+        try std.testing.expect(objc.msg(objc.BOOL, url, "isFileURL", .{}) != objc.NO);
+        try std.testing.expectEqualStrings(path, objc.fromNSString(objc.msg(?objc.Object, url, "path", .{})));
+    }
 }
 
 test "outbound page file drag navigation invalidates the press alongside download delegation" {
