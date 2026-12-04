@@ -4,6 +4,7 @@
 //! corners, so the title bar is grown and the three buttons are put in place
 //! by hand; AppKit lays them out again whenever it sees fit (a resize, full
 //! screen, the window becoming key), and each time they are put back.
+const Window = @import("window.zig").Window;
 const objc = @import("objc.zig");
 const types = @import("ui/types.zig");
 
@@ -171,4 +172,28 @@ fn button(window: objc.Object, which: usize) ?objc.Object {
 
 fn frameOf(o: objc.Object) objc.CGRect {
     return objc.msg(objc.CGRect, o, "frame", .{});
+}
+
+/// The title bar's views moved, or are about to be left where AppKit put them.
+pub fn moved(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+    const w = objc.getZig(Window, self_obj) orelse return;
+    const l = if (w.lights) |*l| l else return;
+    if (l.placing or l.pending) return;
+    l.pending = true;
+    l.place(w.nswindow);
+    // Frame notifications can arrive halfway through AppKit's layout; its
+    // remaining writes can undo the synchronous placement of the last button.
+    // Retain the delegate, not Window: teardown clears its Zig pointer.
+    _ = objc.retain(self_obj);
+    objc.dispatchMain(self_obj, finishLightsLayout);
+}
+
+fn finishLightsLayout(ctx: ?*anyopaque) callconv(.c) void {
+    const delegate: objc.Object = @ptrCast(ctx orelse return);
+    defer objc.release(delegate);
+    const w = objc.getZig(Window, delegate) orelse return;
+    if (w.lights) |*l| {
+        l.pending = false;
+        l.place(w.nswindow);
+    }
 }

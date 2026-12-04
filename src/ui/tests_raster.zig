@@ -6,6 +6,38 @@ const testing = std.testing;
 const ui = @import("ui.zig");
 const raster = @import("raster.zig");
 
+test "full rounding draws circles and capsules" {
+    const Shapes = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).sizeFull().bg(.black);
+            defer root.end();
+            ui.div(c).absolute().offset(0, 0).size(32, 32).roundedFull().bg(.white).end();
+            ui.div(c).absolute().offset(36, 0).size(64, 32).roundedFull().bg(.white).end();
+            ui.div(c).absolute().offset(0, 36).size(32, 32).rounded(16).circular().bg(.white).end();
+            ui.div(c).absolute().offset(36, 36).size(64, 32).rounded(16).circular().bg(.white).end();
+            ui.div(c).absolute().offset(0, 72).size(32, 32).rounded(16).bg(.white).end();
+        }
+    };
+    var shapes: Shapes = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&shapes, Shapes.view), .{ .width = 100, .height = 104, .scale = 1 });
+    defer t.deinit();
+    t.frame();
+    const pixels = try t.render(testing.allocator);
+    defer pixels.deinit(testing.allocator);
+
+    const stride = pixels.width * 4;
+    var continuous_differs = false;
+    for (0..32) |y| {
+        const full = pixels.bytes[y * stride ..][0..stride];
+        const circular = pixels.bytes[(y + 36) * stride ..][0..stride];
+        const continuous = pixels.bytes[(y + 72) * stride ..][0 .. 32 * 4];
+        try testing.expectEqualSlices(u8, circular, full);
+        continuous_differs = continuous_differs or !std.mem.eql(u8, full[0 .. 32 * 4], continuous);
+    }
+    try testing.expect(continuous_differs);
+}
+
 pub const Scene = struct {
     on: bool = true,
     value: f32 = 0.4,
