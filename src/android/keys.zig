@@ -20,6 +20,7 @@ const Surface = @import("surface.zig").Surface;
 pub const State = struct {
     /// The text field the keyboard was brought up for (0: none).
     keyboard_for: u64 = 0,
+    show_on_sync: bool = false,
 
     /// The text last known to be in the EditText (mirrored there from the
     /// field, or read back from it): the base the IME composed on. C heap,
@@ -225,14 +226,13 @@ pub fn syncFocus(s: *Surface) void {
     if (want == s.keys.keyboard_for) return;
     const had = s.keys.keyboard_for != 0;
     s.keys.keyboard_for = want;
+    s.keys.show_on_sync = want != 0 and !had;
     // A different field (or none): the mirror no longer describes it.
     s.keys.have_mirror = false;
     s.keys.read_in_flight = false;
     s.keys.sync_pending = false;
     ime.dropRead();
-    if (want != 0 and !had) {
-        _ = activity.onUiThread(null, ime.show);
-    } else if (want == 0) {
+    if (want == 0) {
         _ = activity.onUiThread(null, ime.hide);
     }
 }
@@ -253,6 +253,18 @@ pub fn syncText(s: *Surface) void {
     // touches the IME's own window, not this view, so without a tick the
     // app would sit idle and show the commit only on the next stray frame.
     s.app.wantFrameIn(0.033);
+
+    // A field edit in this frame takes precedence over an older queued
+    // read. Bump the epoch before considering anything the IME sent back.
+    if (!st.have_mirror or !std.mem.eql(u8, f.text, st.mirror.items)) {
+        if (!ime.postWrite(f.text, f.caret, st.show_on_sync)) return;
+        st.show_on_sync = false;
+        st.mirror.clearRetainingCapacity();
+        st.mirror.appendSlice(c_alloc, f.text) catch {};
+        st.have_mirror = true;
+        st.epoch +%= 1;
+        return;
+    }
 
     // A read landed: the IME's text, if it changed the mirror.
     if (st.read_in_flight) {
@@ -278,16 +290,6 @@ pub fn syncText(s: *Surface) void {
         } else {
             return; // not landed yet
         }
-    }
-
-    // The field changed (typing, a paste): give the IME its new base.
-    if (!st.have_mirror or !std.mem.eql(u8, f.text, st.mirror.items)) {
-        st.mirror.clearRetainingCapacity();
-        st.mirror.appendSlice(c_alloc, f.text) catch {};
-        st.have_mirror = true;
-        st.epoch +%= 1;
-        ime.postWrite(f.text, f.caret);
-        return;
     }
 
     // Ask the EditText for its text, one read at a time. Every frame: a

@@ -26,7 +26,7 @@ var read_text: ?[]u8 = null;
 var read_ready: std.atomic.Value(bool) = .init(false);
 
 /// A write of the app's field into the EditText, posted to Java's thread.
-const Write = struct { text: []u8, caret: usize };
+const Write = struct { text: []u8, caret: usize, show_keyboard: bool };
 
 fn inputMethods(env: jni.Env, act: jni.Object) jni.Object {
     const name = jni.string(env, "input_method");
@@ -34,21 +34,26 @@ fn inputMethods(env: jni.Env, act: jni.Object) jni.Object {
 }
 
 /// The keyboard up, for typing into the app's field.
-pub fn show(_: ?*anyopaque, env: jni.Env) void {
-    const a = activity.activity orelse return;
-    const frame = jni.Frame.push(env, 16);
-    defer frame.pop();
+fn ensureEdit(env: jni.Env, owner: jni.Object) bool {
     if (edit == null) {
-        const e = jni.new(env, "android/widget/EditText", "(Landroid/content/Context;)V", &.{jni.ref(a.clazz)});
-        if (e == null) return;
+        const e = jni.new(env, "android/widget/EditText", "(Landroid/content/Context;)V", &.{jni.ref(owner)});
+        if (e == null) return false;
         // A real text input type: the keyboard composes into the EditText,
         // and `syncText` mirrors that text into the nanoui field.
         _ = jni.call(env, e, "setInputType", "(I)V", &.{jni.int(TYPE_CLASS_TEXT)});
         _ = jni.call(env, e, "setFocusableInTouchMode", "(Z)V", &.{jni.boolean(true)});
         const params = jni.new(env, "android/view/ViewGroup$LayoutParams", "(II)V", &.{ jni.int(1), jni.int(1) });
-        if (jni.call(env, a.clazz, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return;
+        if (jni.call(env, owner, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return false;
         edit = jni.newGlobal(env, e);
     }
+    return edit != null;
+}
+
+pub fn show(_: ?*anyopaque, env: jni.Env) void {
+    const a = activity.activity orelse return;
+    const frame = jni.Frame.push(env, 16);
+    defer frame.pop();
+    if (!ensureEdit(env, a.clazz)) return;
     _ = jni.call(env, edit, "requestFocus", "()Z", &.{});
     _ = jni.call(env, inputMethods(env, a.clazz), "showSoftInput", "(Landroid/view/View;I)Z", &.{ jni.ref(edit), jni.int(0) });
 }
@@ -139,16 +144,18 @@ pub fn readPending() bool {
 
 /// Has Java's thread put `text` into the EditText, with the caret at
 /// `caret`. Runs on Java's thread, so a View is only touched there.
-pub fn postWrite(text: []const u8, caret: usize) void {
-    const w = c_alloc.create(Write) catch return;
+pub fn postWrite(text: []const u8, caret: usize, show_keyboard: bool) bool {
+    const w = c_alloc.create(Write) catch return false;
     w.* = .{ .text = c_alloc.dupe(u8, text) catch {
         c_alloc.destroy(w);
-        return;
-    }, .caret = caret };
+        return false;
+    }, .caret = caret, .show_keyboard = show_keyboard };
     if (!activity.onUiThread(w, writeJob)) {
         c_alloc.free(w.text);
         c_alloc.destroy(w);
+        return false;
     }
+    return true;
 }
 
 fn writeJob(ctx: ?*anyopaque, env: jni.Env) void {
@@ -157,14 +164,28 @@ fn writeJob(ctx: ?*anyopaque, env: jni.Env) void {
         c_alloc.free(w.text);
         c_alloc.destroy(w);
     }
-    if (edit == null) return;
-    const frame = jni.Frame.push(env, 8);
+    const frame = jni.Frame.push(env, 16);
     defer frame.pop();
+    if (w.show_keyboard) {
+        const owner = activity.activity orelse return;
+        if (!ensureEdit(env, owner.clazz)) return;
+    } else if (edit == null) return;
     const at = selectionOffset(w.text, w.caret) orelse return;
     const s = jni.string(env, w.text) orelse return;
     defer jni.deleteLocal(env, s);
-    if (jni.call(env, edit, "setText", "(Ljava/lang/CharSequence;)V", &.{jni.ref(s)}) == null) return;
+    const current = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return;
+    defer jni.deleteLocal(env, current);
+    const same = jni.callStatic(env, "android/text/TextUtils", "equals", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z", &.{ jni.ref(current), jni.ref(s) }) orelse return;
+    if (!same) {
+        // Keep the Editable and its input connection alive. Replacing the
+        // TextView buffer can drop keys Gboard is still committing to it.
+        const len = jni.call(env, current, "length", "()I", &.{}) orelse return;
+        _ = jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", "removeComposingSpans", "(Landroid/text/Spannable;)V", &.{jni.ref(current)}) orelse return;
+        _ = jni.call(env, current, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", &.{ jni.int(0), jni.int(len), jni.ref(s) }) orelse return;
+    }
     _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(at), jni.int(at) });
+    // Install the base and caret before starting the keyboard's connection.
+    if (w.show_keyboard) show(null, env);
 }
 
 /// Convert the app's UTF-8 byte position to the UTF-16 units expected
