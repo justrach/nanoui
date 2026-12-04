@@ -317,6 +317,7 @@ pub fn finish() void {
 const Job = struct {
     ctx: ?*anyopaque,
     func: *const fn (ctx: ?*anyopaque, env: jni.Env) void,
+    discard: ?*const fn (?*anyopaque) void,
 };
 
 var jobs: std.ArrayList(Job) = .empty;
@@ -327,10 +328,20 @@ var ui_looper: ?*ndk.ALooper = null;
 /// thread: for Java's classes that must be used there (dialogs, views).
 /// Not called if the activity goes first: `func` must then not be needed.
 pub fn onUiThread(ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, env: jni.Env) void) bool {
+    return queueUiJob(.{ .ctx = ctx, .func = func, .discard = null });
+}
+
+/// The queued job owns ctx on success. Its discard callback releases ctx
+/// if the activity retires before the job runs.
+pub fn onUiThreadOwned(ctx: ?*anyopaque, func: *const fn (?*anyopaque, jni.Env) void, discard: *const fn (?*anyopaque) void) bool {
+    return queueUiJob(.{ .ctx = ctx, .func = func, .discard = discard });
+}
+
+fn queueUiJob(job: Job) bool {
     lock();
     defer unlock();
     if (activity == null or destroying) return false;
-    jobs.append(std.heap.c_allocator, .{ .ctx = ctx, .func = func }) catch return false;
+    jobs.append(std.heap.c_allocator, job) catch return false;
     const one: u64 = 1;
     _ = std.c.write(jobs_fd, std.mem.asBytes(&one), 8);
     return true;
@@ -450,9 +461,12 @@ fn retire(a: *ndk.ANativeActivity) void {
     }
     ui_looper = null;
     lock();
-    jobs.clearAndFree(std.heap.c_allocator);
+    var retired_jobs = jobs;
+    jobs = .empty;
     activity = null;
     unlock();
+    for (retired_jobs.items) |job| if (job.discard) |discard| discard(job.ctx);
+    retired_jobs.deinit(std.heap.c_allocator);
     _ = close(jobs_fd);
     _ = close(commands_fd);
     jobs_fd = -1;

@@ -208,9 +208,10 @@ pub const Surface = struct {
         if (more or self.pending) app.wantFrame() else if (c.frame_in) |s| app.wantFrameIn(s);
         if (!c.animating) self.last_frame_time = 0;
         // After the pace: the keyboard coming or going changes the insets.
-        keys.syncFocus(self);
-        // And the keyboard's text and the focused field's, kept in step.
-        keys.syncText(self);
+        if (self.window.shown) {
+            keys.syncFocus(self);
+            keys.syncText(self);
+        }
     }
 
     /// The app's view inside the safe area; the view sees none left.

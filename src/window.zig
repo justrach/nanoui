@@ -6,7 +6,8 @@ const App = @import("app.zig").App;
 const Page = @import("page_webkit.zig").Page;
 const ui = @import("ui/ui.zig");
 const Surface = @import("ui/surface.zig").Surface;
-const Lights = @import("window_lights.zig").Lights;
+const window_lights = @import("window_lights.zig");
+const Lights = window_lights.Lights;
 
 const window_types = @import("window_types.zig");
 pub const Asset = window_types.Asset;
@@ -131,7 +132,7 @@ pub const Window = struct {
                 .{ .name = "windowDidBecomeKey:", .imp = &keyChanged, .types = "v@:@" },
                 .{ .name = "windowDidResignKey:", .imp = &keyChanged, .types = "v@:@" },
                 .{ .name = "windowShouldClose:", .imp = &shouldClose, .types = "c@:@" },
-                .{ .name = "lightsMoved:", .imp = &lightsMoved, .types = "v@:@" },
+                .{ .name = "lightsMoved:", .imp = &window_lights.moved, .types = "v@:@" },
             },
         });
         const delegate = objc.msg(objc.Object, delegate_class, "new", .{});
@@ -511,30 +512,6 @@ fn occlusionChanged(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv
 fn screenChanged(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
     const w = objc.getZig(Window, self_obj) orelse return;
     if (w.surface) |s| s.screenChanged();
-}
-
-/// The title bar's views moved, or are about to be left where AppKit put them.
-fn lightsMoved(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
-    const w = objc.getZig(Window, self_obj) orelse return;
-    const l = if (w.lights) |*l| l else return;
-    if (l.placing or l.pending) return;
-    l.pending = true;
-    l.place(w.nswindow);
-    // Frame notifications can arrive halfway through AppKit's layout; its
-    // remaining writes can undo the synchronous placement of the last button.
-    // Retain the delegate, not Window: teardown clears its Zig pointer.
-    _ = objc.retain(self_obj);
-    objc.dispatchMain(self_obj, finishLightsLayout);
-}
-
-fn finishLightsLayout(ctx: ?*anyopaque) callconv(.c) void {
-    const delegate: objc.Object = @ptrCast(ctx orelse return);
-    defer objc.release(delegate);
-    const w = objc.getZig(Window, delegate) orelse return;
-    if (w.lights) |*l| {
-        l.pending = false;
-        l.place(w.nswindow);
-    }
 }
 
 fn didResize(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
