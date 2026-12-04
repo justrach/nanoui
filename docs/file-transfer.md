@@ -51,7 +51,7 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   extending the prepared-file contract beyond AppKit. Verify the receiving
   application can open files after acceptance, and test Escape and close.
 - **Downloads and export.** Qualify replacement on WKWebView with
-  [#303][download-fix]. Evaluate WebView2 and WebKitGTK download adapters
+  [#303][download-fix]. Evaluate [WebView2 and WebKitGTK download adapters][desktop-downloads]
   separately so each can use its engine's destination and cancellation
   lifecycle. Mobile provider export and browser-managed download need
   their own destination contracts.
@@ -62,3 +62,4 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
 [replacement]: https://github.com/justrach/nanoui/issues/293
 [finder]: https://github.com/justrach/nanoui/pull/304
 [download-fix]: https://github.com/justrach/nanoui/pull/303
+[desktop-downloads]: https://github.com/justrach/nanoui/issues/309
