@@ -85,3 +85,42 @@ test "the keyboard coming up scrolls the field's caret above it" {
     // Already above it: nothing to do.
     try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }
+
+test "editable double-click selects the glyph under the pointer" {
+    const Editor = struct {
+        buf: ui.TextBuffer = .{},
+        field: bool = false,
+        fn view(s: *@This(), c: *ui.Context) void {
+            if (s.field) {
+                _ = ui.textField(c, &s.buf, .{ .size = 13 });
+            } else {
+                _ = ui.textArea(c, &s.buf, .{ .size = 13 });
+            }
+        }
+    };
+    const text = "hello world.";
+    for ([_]bool{ false, true }) |field| {
+        var s: Editor = .{ .field = field };
+        defer s.buf.deinit();
+        s.buf.set(text);
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Editor.view), .{});
+        defer t.deinit();
+        t.settle(0.1);
+        const row = t.findText(text) orelse return error.TestUnexpectedResult;
+        const style: ui.TextStyle = .{ .size = 13 };
+        const points = [_]struct { at: usize, portion: f32, from: usize, to: usize }{
+            .{ .at = 6, .portion = 0.25, .from = 6, .to = 11 },
+            .{ .at = 10, .portion = 0.75, .from = 6, .to = 11 },
+            .{ .at = 11, .portion = 0.50, .from = 11, .to = 12 },
+        };
+        for (points) |point| {
+            const x0 = t.ctx.text.caretX(text, style, point.at);
+            const x1 = t.ctx.text.caretX(text, style, point.at + 1);
+            t.doubleClick(row.x + x0 + (x1 - x0) * point.portion, row.y + row.h / 2);
+            const focus = t.ctx.focused_text.?;
+            try testing.expectEqual(point.from, @min(focus.anchor, focus.caret));
+            try testing.expectEqual(point.to, @max(focus.anchor, focus.caret));
+        }
+    }
+}

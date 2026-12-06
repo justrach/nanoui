@@ -42,6 +42,13 @@ pub fn lineEnd(s: []const u8, i: usize) usize {
     return j;
 }
 
+/// Use the clicked glyph for a word gesture, the nearest caret otherwise.
+pub fn pointerIndex(c: *Context, s: []const u8, style: @import("types.zig").TextStyle, x: f32, word: bool) usize {
+    if (!word) return c.text.indexAt(s, style, x);
+    const layout = c.text.layout(s, style);
+    return @import("text_selection.zig").glyphClusterAt(layout.glyphs, layout.width, x);
+}
+
 pub fn pointerSelect(c: *Context, e: *EditState, s: []const u8, at: usize, multiline: bool) void {
     e.undo.group = false;
     c.caret_moved_at = c.time;
@@ -54,8 +61,7 @@ pub fn pointerSelect(c: *Context, e: *EditState, s: []const u8, at: usize, multi
         c.select_origin = .{ lo, hi };
     } else if (c.input.click_count == 2) {
         c.select_granularity = .word;
-        const lo = prevWord(s, at);
-        const hi = nextWord(s, at);
+        const lo, const hi = @import("text_selection.zig").wordRange(s, at);
         e.anchor = lo;
         e.caret = hi;
         c.select_origin = .{ lo, hi };
@@ -77,10 +83,10 @@ pub fn pointerDrag(c: *Context, e: *EditState, s: []const u8, at: usize, multili
         .char => e.caret = at,
         .word => if (at >= orig0) {
             e.anchor = orig0;
-            e.caret = @max(orig1, nextWord(s, at));
+            e.caret = @max(orig1, @import("text_selection.zig").wordRange(s, at)[1]);
         } else {
             e.anchor = orig1;
-            e.caret = prevWord(s, at);
+            e.caret = @import("text_selection.zig").wordRange(s, at)[0];
         },
         .line => if (!multiline) {
             e.anchor = 0;
