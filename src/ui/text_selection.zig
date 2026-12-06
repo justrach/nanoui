@@ -173,9 +173,57 @@ test "grapheme editing handles past-end and stray UTF-8 bytes" {
 
 const Class = enum { word, space, atom };
 
+fn wordCharacter(cp: u21) bool {
+    return cp == '_' or data.isWord(cp);
+}
+
+fn wordAt(s: []const u8, at: usize, here: Scalar) bool {
+    if (wordCharacter(here.cp)) return true;
+    if (at == 0 or here.end == s.len) return false;
+    switch (here.cp) {
+        '\'', 0x2019, '.', ',' => {},
+        else => return false,
+    }
+    const before = scalar(s, scalarStart(s, at - 1)).cp;
+    const after = scalar(s, here.end).cp;
+    return switch (here.cp) {
+        '\'', 0x2019 => wordCharacter(before) and wordCharacter(after),
+        '.', ',' => before >= '0' and before <= '9' and after >= '0' and after <= '9',
+        else => unreachable,
+    };
+}
+
+/// System word navigation skips punctuation and treats internal apostrophes
+/// and decimal separators as part of the word.
+pub fn previousWord(s: []const u8, at: usize) usize {
+    var pos = scalarStart(s, @min(at, s.len));
+    var found = false;
+    while (pos > 0) {
+        const before = scalarStart(s, pos - 1);
+        const word = wordAt(s, before, scalar(s, before));
+        if (found and !word) break;
+        found = found or word;
+        pos = before;
+    }
+    return pos;
+}
+
+pub fn nextWord(s: []const u8, at: usize) usize {
+    var pos = scalarStart(s, @min(at, s.len));
+    var found = false;
+    while (pos < s.len) {
+        const here = scalar(s, pos);
+        const word = wordAt(s, pos, here);
+        if (found and !word) break;
+        found = found or word;
+        pos = here.end;
+    }
+    return pos;
+}
+
 fn class(s: []const u8, at: usize) Class {
     const cp = scalar(s, at).cp;
-    if (cp == '_' or data.isWord(cp)) return .word;
+    if (wordCharacter(cp)) return .word;
     // Unicode White_Space, independent of the process's locale.
     return switch (cp) {
         0x09...0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => .space,

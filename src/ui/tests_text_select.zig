@@ -4,6 +4,26 @@ const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");
 
+test "system word commands handle contractions and Unicode punctuation" {
+    var s: Field = .{};
+    defer s.buf.deinit();
+    s.buf.set("caf\u{e9}\u{2014}don\u{2019}t");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Field.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .delete_word_backward }});
+    try testing.expectEqualStrings("caf\u{e9}\u{2014}", s.buf.text());
+    s.buf.set("caf\u{e9}\u{2014}3.14");
+    s.buf.want_caret = 0;
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .move_word_right }});
+    try testing.expectEqual(@as(usize, "caf\u{e9}".len), t.ctx.focused_text.?.caret);
+    t.textOps(&.{.{ .command = .move_word_right }});
+    try testing.expectEqual(s.buf.text().len, t.ctx.focused_text.?.caret);
+}
+
 const Field = struct {
     buf: ui.TextBuffer = .{},
     fn view(s: *Field, c: *ui.Context) void {
