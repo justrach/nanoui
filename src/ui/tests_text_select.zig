@@ -60,6 +60,33 @@ test "text area vertical movement remembers its column across short rows" {
     try testing.expectEqual(@as(usize, 7), t.ctx.focused_text.?.caret);
 }
 
+test "text area vertical movement stays on the intended soft-wrapped row" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 52 } });
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("000000\nx 000000 000000");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    s.buf.want_caret = 6;
+    t.settle(0.1);
+    const first = t.ctx.focused_text.?.caret_rect;
+    t.key(.down);
+    const second = t.ctx.focused_text.?.caret_rect;
+    try testing.expectApproxEqAbs(first.y + first.h, second.y, 0.01);
+    t.textOps(&.{.{ .command = .copy }});
+    try testing.expectApproxEqAbs(second.y, t.ctx.focused_text.?.caret_rect.y, 0.01);
+    t.key(.down);
+    try testing.expectApproxEqAbs(first.y + 2 * first.h, t.ctx.focused_text.?.caret_rect.y, 0.01);
+}
+
 test "pinyin composes in marked text, then commits its characters" {
     var s: Field = .{};
     defer s.buf.deinit();
