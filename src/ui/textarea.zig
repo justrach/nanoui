@@ -135,16 +135,15 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     if (it.focused) {
         const prev_caret = e.caret;
         const was_focused = e.had_focus;
+        if (c.input.pressed or (e.selecting and c.input.down)) e.vertical_goal = null;
         if (it.rect) |r| {
             const lines = linesOf(c, buffer.text(), style, w);
             const x = c.input.mouse.x - r.x - pad.left;
             const row: usize = @intFromFloat(@max(0, (c.input.mouse.y - r.y - pad.top + e.scroll_y) / lh));
             if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
-                e.vertical_goal = null;
                 const at = indexOn(c, buffer.text(), style, lines, row, x);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
             } else if (e.selecting and c.input.down) {
-                e.vertical_goal = null;
                 const at = indexOn(c, buffer.text(), style, lines, row, x);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
             }
