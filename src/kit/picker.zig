@@ -117,7 +117,7 @@ pub const Composition = struct {
     pub const Frame = struct {
         /// Composing as the previous frame ended.
         was_active: bool,
-        /// Typing, composing or committing text arrives in this frame.
+        /// Text or an editing operation belongs to the field in this frame.
         text_op: bool,
         /// Composition starts, changes or ends in this frame.
         marking: bool,
@@ -135,9 +135,13 @@ pub const Composition = struct {
 
     /// Before drawing the field.
     pub fn begin(s: *const Composition, c: *const ui.Context) Frame {
-        var f: Frame = .{ .was_active = s.active, .text_op = c.input.chars.len > 0, .marking = false };
+        const edits_key = c.input.key == .backspace or c.input.key == .delete;
+        var f: Frame = .{ .was_active = s.active, .text_op = c.input.chars.len > 0 or edits_key, .marking = false };
         for (c.input.ops) |op| switch (op) {
-            .insert => f.text_op = true,
+            .insert, .select => f.text_op = true,
+            .command => |cmd| if (cmd != .copy and ofCommand(cmd, .{}) == null) {
+                f.text_op = true;
+            },
             .set_marked, .unmark => {
                 f.text_op = true;
                 f.marking = true;
@@ -552,4 +556,21 @@ test "picker applies plain characters before a same-frame activation" {
     try testing.expect(!t.shortcut(.{ .key = ui.Shortcut.enter }));
     try testing.expect(f.open and f.chosen == null);
     try testing.expectEqualStrings("oe", f.query.text());
+}
+
+test "picker applies deletion before a same-frame activation" {
+    var f: Fixture = .{};
+    defer f.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Fixture.view), .{ .width = 360, .height = 420 });
+    defer t.deinit();
+    try t.clickText("Choose collection");
+    t.typeText("o");
+    try testing.expect(f.current() and f.active != null);
+    t.ctx.input.ops = &.{.{ .command = .delete_backward }};
+    const consumed = t.shortcut(.{ .key = ui.Shortcut.enter });
+    t.ctx.input.ops = &.{};
+    try testing.expect(!consumed);
+    try testing.expect(f.open and f.chosen == null);
+    try testing.expectEqualStrings("", f.query.text());
 }

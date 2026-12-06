@@ -183,7 +183,7 @@ pub const Palette = struct {
         defer card.end();
 
         var matches: [total_entries]picker.Id = undefined;
-        const count = p.collectMatches(&matches);
+        var count = p.collectMatches(&matches);
 
         {
             const top = ui.div(c).row().wFull().px(14).py(10).gap(10).itemsCenter();
@@ -197,9 +197,12 @@ pub const Palette = struct {
                 .size = 15,
             });
             _ = p.composition.end(c, &p.query);
-            if (tf.changed) p.active = null;
+            if (tf.changed) {
+                p.active = null;
+                count = p.collectMatches(&matches);
+            }
             _ = picker.reconcile(&p.active, matches[0..count], .first);
-            if (quiet and tf.submitted) if (p.active) |id| p.runEntry(g, c, @intCast(id));
+            if (quiet and tf.submitted and !tf.changed) if (p.active) |id| p.runEntry(g, c, @intCast(id));
             if (kit.button(c, "Esc", .{ .variant = .ghost, .size = .xs }).clicked) p.close(c);
         }
         kit.separator(c, .{});
