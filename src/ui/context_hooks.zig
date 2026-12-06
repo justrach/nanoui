@@ -28,6 +28,7 @@ pub fn focusCycle(c: *Context, reverse: bool) void {
     } else {
         c.focus = if (reverse) ids[ids.len - 1] else ids[0];
     }
+    c.focus_indicated = true;
     c.input.key = null;
     c.input.ops = &.{};
     c.focus_select_all = true;
@@ -249,8 +250,8 @@ pub fn forgetStale(c: *Context) void {
 }
 
 /// `focusable`: Tab reaches the box, and while it has the focus Return or
-/// Space clicks it and `Context.focus_ring` is drawn round it; `text`: a
-/// text field, which takes those keys itself.
+/// Space clicks it. `Context.focus_ring` indicates visible focus.
+/// `text` fields handle activation and focus decoration themselves.
 pub const InteractOptions = struct { focusable: bool = false, text: bool = false };
 
 pub fn interact(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Interaction {
@@ -271,10 +272,6 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
     const id = n.id;
     if (opts.focusable) c.focusable_ids.append(c.gpa, id) catch {};
     const key_press = opts.focusable and !opts.text and c.focus == id and keyActivate(c);
-    if (opts.focusable and !opts.text and c.focus == id) if (c.focus_ring) |ring| {
-        n.style.border = ring.color;
-        n.style.border_width = ring.width;
-    };
     const rect = c.rects.get(id);
     const top = c.hot == id;
     const hovered = top or std.mem.indexOfScalar(u64, c.hot_path.items, id) != null;
@@ -292,6 +289,11 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
     // VoiceOver's activation: a click on this box, not on what is under the pointer.
     const a11y_press = id != 0 and c.input.a11y_press == id;
     if (a11y_press and opts.focusable) c.focus = id;
+    const focus_visible = opts.focusable and c.focus == id and c.focus_indicated;
+    if (focus_visible and !opts.text) if (c.focus_ring) |ring| {
+        n.style.border = ring.color;
+        n.style.border_width = ring.width;
+    };
     const pointer_click = released and c.input.button == .left and !(ctrl_secondary and c.input.ctrl);
     const clicked = pointer_click or a11y_press or key_press;
     if (top and c.hand_cursor) c.cursor_hand = true;
@@ -307,6 +309,7 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
         .middle_clicked = released and c.input.button == .middle,
         .secondary_clicked = hovered and c.input.secondary,
         .focused = c.focus == id,
+        .focus_visible = focus_visible,
         .a11y_step = if (c.input.a11y_step) |s| (if (s.id == id) s.dir else 0) else 0,
     };
 }
