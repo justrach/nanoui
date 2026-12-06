@@ -48,6 +48,11 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
     return out.items;
 }
 
+fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
+    const l = lines[@min(i, lines.len - 1)];
+    return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
+}
+
 /// The line the caret at `pos` is on.
 fn lineAt(lines: []const Line, pos: usize) usize {
     var i: usize = 0;
@@ -63,11 +68,6 @@ fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, pos: usiz
 fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32) usize {
     const l = lines[@min(i, lines.len - 1)];
     return l.start + c.text.indexAt(s[l.start..l.end], style, x);
-}
-
-fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
-    const l = lines[@min(i, lines.len - 1)];
-    return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
 }
 
 /// ↑ or ↓: the caret to the line above or below, at about the same x.
