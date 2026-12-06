@@ -22,6 +22,15 @@ test "system word commands handle contractions and Unicode punctuation" {
     try testing.expectEqual(@as(usize, "caf\u{e9}".len), t.ctx.focused_text.?.caret);
     t.textOps(&.{.{ .command = .move_word_right }});
     try testing.expectEqual(s.buf.text().len, t.ctx.focused_text.?.caret);
+    s.buf.set("cafe\u{301}");
+    s.buf.want_caret = 0;
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .delete_word_forward }});
+    try testing.expectEqualStrings("", s.buf.text());
+    s.buf.set("\u{915}\u{94d}\u{200d}\u{937}");
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .delete_word_backward }});
+    try testing.expectEqualStrings("", s.buf.text());
 }
 
 const Field = struct {

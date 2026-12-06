@@ -184,7 +184,7 @@ fn wordAt(s: []const u8, at: usize, here: Scalar) bool {
         '\'', 0x2019, '.', ',' => {},
         else => return false,
     }
-    const before = scalar(s, scalarStart(s, at - 1)).cp;
+    const before = scalar(s, graphemeRange(s, at - 1)[0]).cp;
     const after = scalar(s, here.end).cp;
     return switch (here.cp) {
         '\'', 0x2019 => wordCharacter(before) and wordCharacter(after),
@@ -196,36 +196,41 @@ fn wordAt(s: []const u8, at: usize, here: Scalar) bool {
 /// System word navigation skips punctuation and treats internal apostrophes
 /// and decimal separators as part of the word.
 pub fn previousWord(s: []const u8, at: usize) usize {
-    var pos = scalarStart(s, @min(at, s.len));
-    var found = false;
+    var pos = @min(at, s.len);
+    var start: ?usize = null;
     while (pos > 0) {
-        const before = scalarStart(s, pos - 1);
-        const word = wordAt(s, before, scalar(s, before));
-        if (found and !word) break;
-        found = found or word;
-        pos = before;
+        pos = scalarStart(s, pos - 1);
+        const here = scalar(s, pos);
+        // Skip attached marks in one backward pass. Finding each cluster's
+        // start separately can rescan a long run of non-word clusters.
+        switch (property(here.cp)) {
+            .extend, .spacingmark, .zwj => continue,
+            else => {},
+        }
+        if (wordAt(s, pos, here)) {
+            start = pos;
+        } else if (start != null) break;
     }
-    return pos;
+    return if (start) |word| graphemeRange(s, word)[0] else 0;
 }
 
 pub fn nextWord(s: []const u8, at: usize) usize {
-    var pos = scalarStart(s, @min(at, s.len));
+    var pos = graphemeRange(s, at)[0];
     var found = false;
     while (pos < s.len) {
-        const here = scalar(s, pos);
-        const word = wordAt(s, pos, here);
+        const word = wordAt(s, pos, scalar(s, pos));
         if (found and !word) break;
         found = found or word;
-        pos = here.end;
+        pos = graphemeEnd(s, pos);
     }
     return pos;
 }
 
 fn class(s: []const u8, at: usize) Class {
-    const cp = scalar(s, at).cp;
-    if (wordCharacter(cp)) return .word;
+    const here = scalar(s, at);
+    if (wordAt(s, at, here)) return .word;
     // Unicode White_Space, independent of the process's locale.
-    return switch (cp) {
+    return switch (here.cp) {
         0x09...0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => .space,
         else => .atom,
     };
@@ -233,7 +238,7 @@ fn class(s: []const u8, at: usize) Class {
 
 /// The source-byte word/whitespace run or single symbol grapheme at `at`.
 /// Even offsets inside a scalar/cluster are resolved to whole graphemes.
-/// Unlike prevWord/nextWord this never crosses a separator to another word.
+/// Whitespace and symbols are selectable even though navigation skips them.
 pub fn wordRange(s: []const u8, at: usize) [2]usize {
     if (s.len == 0) return .{ 0, 0 };
     const hit = @min(at, s.len - 1);
@@ -344,6 +349,17 @@ test "selection word hit preserves identifiers punctuation and every cluster byt
         const r = wordRange(s, vector.at);
         try t.expectEqualStrings(vector.expected, s[r[0]..r[1]]);
     }
+}
+
+test "word clicks and navigation agree on internal joiners" {
+    const s = "cafe\u{301}’s 3.14 — end";
+    const contraction = "cafe\u{301}’s";
+    const range = wordRange(s, "cafe\u{301}".len);
+    try std.testing.expectEqualStrings(contraction, s[range[0]..range[1]]);
+    try std.testing.expectEqual(contraction.len, nextWord(s, 0));
+    try std.testing.expectEqual(@as(usize, 0), previousWord(s, contraction.len));
+    const decimal = wordRange(s, contraction.len + 2);
+    try std.testing.expectEqualStrings("3.14", s[decimal[0]..decimal[1]]);
 }
 
 test "selection pointer cell chooses its cluster on both sides of caret midpoint" {
