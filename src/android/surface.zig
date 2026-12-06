@@ -200,7 +200,10 @@ pub const Surface = struct {
         // this one since: the frame waits for it to show again.
         const app = self.app;
         if (self.canDraw()) {
-            if (self.present()) app.barsFor(!c.theme.dark);
+            if (self.present()) {
+                app.barsFor(!c.theme.dark);
+                @import("access.zig").publish(self);
+            }
         } else self.pending = true;
         self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.

@@ -14,6 +14,7 @@ const touch = @import("touch.zig");
 const keys = @import("keys.zig");
 const dev = @import("../dev.zig");
 const clock = @import("../ui/clock.zig");
+const access = @import("access.zig");
 const window_mod = @import("window.zig");
 const menu_mod = @import("../menu_accel.zig");
 const ui = @import("../ui/ui.zig");
@@ -58,6 +59,7 @@ pub const App = struct {
     next_order: u64 = 0,
     /// The window on top: the one that draws, and takes input.
     top: ?*Window = null,
+    accessibility: access.State = .{},
     choreographer: ?*ndk.AChoreographer = null,
     /// A frame callback is posted for the display's next refresh; one
     /// later, due then (0: none).
@@ -104,6 +106,7 @@ pub const App = struct {
         if (self.gl) |*g| g.deinit();
         if (current == self) {
             current = null;
+            access.reset();
             activity.listener = null;
             activity.on_frame = null;
         }
@@ -255,6 +258,7 @@ pub const App = struct {
             if (want == null or w.order > want.?.order) want = w;
         }
         if (want == self.top) return;
+        self.accessibility.clear();
         if (self.top) |old| {
             old.shown = false;
             if (old.surface) |s| s.covered();
@@ -308,6 +312,7 @@ pub const App = struct {
     }
 
     fn detachScreen(self: *App) void {
+        self.accessibility.clear();
         if (self.gl) |*g| g.detach();
         self.screen = null;
         self.screen_w = 0;
@@ -398,7 +403,13 @@ pub const App = struct {
                 self.geometryChanged();
             },
             .destroy => self.quit(),
-            .pause, .focus, .input_created, .input_destroyed => {},
+            .focus => |focused_now| {
+                if (focused_now) {
+                    if (self.accessibility.host != null) self.wantFrame();
+                } else self.accessibility.clear();
+            },
+            .pause => self.accessibility.clear(),
+            .input_created, .input_destroyed => {},
         }
     }
 

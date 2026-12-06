@@ -10,6 +10,7 @@ const root = @import("root");
 const ndk = @import("ndk.zig");
 const activity = @import("activity.zig");
 const jni = @import("jni.zig");
+pub const access = @import("access.zig");
 
 /// Calls a boolean method of the NativeActivity subclass on the app thread.
 pub fn activityBoolean(name: [*:0]const u8) ?bool {
