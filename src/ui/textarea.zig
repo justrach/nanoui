@@ -216,6 +216,8 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     const view_h = shown * lh;
     c.node(i).style.height = .{ .px = view_h + pad.vertical() };
     const cl = lineAt(lines, e.caret);
+    result.line = cl;
+    result.lines = lines.len;
     const caret_x = caretX(c, s, style, lines[cl], e.caret);
     const caret_y = @as(f32, @floatFromInt(cl)) * lh;
     // Keep the caret in view.
