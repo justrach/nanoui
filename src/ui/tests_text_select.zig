@@ -54,20 +54,21 @@ test "pinyin composes in marked text, then commits its characters" {
 test "editable double-click selects the glyph under the pointer" {
     const Editor = struct {
         buf: ui.TextBuffer = .{},
-        field: bool = false,
+        kind: enum { area, field, multiline } = .area,
         fn view(s: *@This(), c: *ui.Context) void {
-            if (s.field) {
-                _ = ui.textField(c, &s.buf, .{ .size = 13 });
+            if (s.kind != .area) {
+                _ = ui.textField(c, &s.buf, .{ .size = 13, .multiline = s.kind == .multiline });
             } else {
                 _ = ui.textArea(c, &s.buf, .{ .size = 13 });
             }
         }
     };
     const text = "hello world.";
-    for ([_]bool{ false, true }) |field| {
-        var s: Editor = .{ .field = field };
+    for ([_]@FieldType(Editor, "kind"){ .area, .field, .multiline }) |kind| {
+        var s: Editor = .{ .kind = kind };
         defer s.buf.deinit();
-        s.buf.set(text);
+        const prefix = if (kind == .multiline) "earlier\n" else "";
+        s.buf.set(if (kind == .multiline) "earlier\n" ++ text else text);
         var t: ui.Tester = undefined;
         try t.init(testing.allocator, .init(&s, Editor.view), .{});
         defer t.deinit();
@@ -84,8 +85,32 @@ test "editable double-click selects the glyph under the pointer" {
             const x1 = t.ctx.text.caretX(text, style, point.at + 1);
             t.doubleClick(row.x + x0 + (x1 - x0) * point.portion, row.y + row.h / 2);
             const focus = t.ctx.focused_text.?;
-            try testing.expectEqual(point.from, @min(focus.anchor, focus.caret));
-            try testing.expectEqual(point.to, @max(focus.anchor, focus.caret));
+            try testing.expectEqual(prefix.len + point.from, @min(focus.anchor, focus.caret));
+            try testing.expectEqual(prefix.len + point.to, @max(focus.anchor, focus.caret));
+        }
+
+        // A double-click drag extends by words, including when initiated on
+        // the second row in a multiline field.
+        const y = row.y + row.h / 2;
+        t.moveTo(row.x + t.ctx.text.caretX(text, style, 7), y);
+        t.ctx.input.click_count = 2;
+        t.ctx.pointerDown();
+        t.frame();
+        t.move(row.x + 1, y);
+        const dragged = t.ctx.focused_text.?;
+        try testing.expectEqual(prefix.len, dragged.caret);
+        try testing.expectEqual(prefix.len + 11, dragged.anchor);
+        t.up();
+
+        if (kind == .multiline) {
+            t.moveTo(row.x + 1, y);
+            t.ctx.input.click_count = 3;
+            t.ctx.pointerDown();
+            t.frame();
+            const paragraph = t.ctx.focused_text.?;
+            try testing.expectEqual(prefix.len, paragraph.anchor);
+            try testing.expectEqual(prefix.len + text.len, paragraph.caret);
+            t.up();
         }
     }
 }
