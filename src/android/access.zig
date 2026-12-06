@@ -14,7 +14,8 @@ pub const Snapshot = struct {
 };
 
 /// Callbacks run on the NanoUI app thread. Copy any snapshot data needed
-/// after the callback returns. Callbacks must not re-enter NanoUI.
+/// after the callback returns. Callbacks may queue work with request or
+/// App.onMain. Defer host and UI changes until after the callback returns.
 pub const Host = struct {
     context: *anyopaque,
     enabled: *const fn (*anyopaque) bool,
@@ -90,8 +91,10 @@ pub fn publish(surface: *Surface) void {
     });
 }
 
-/// Queue a request from any thread. Acceptance means queued. The visible
-/// window and its current tree are checked before dispatch.
+/// Queue a request from any thread. A successful call reserves the single
+/// pending slot. The live window and tree are checked before dispatch. False
+/// means the IDs are zero, the slot is occupied, or the app queue is closed
+/// or could not allocate.
 pub fn request(window: u64, element: u64, action: Action) bool {
     if (window == 0 or element == 0) return false;
     _ = std.c.pthread_mutex_lock(&mutex);
