@@ -176,6 +176,8 @@ pub const EditState = struct {
     blink: @import("caret.zig").Blink = .{},
     /// Pressed in the field: dragging extends the selection.
     selecting: bool = false,
+    /// The horizontal goal for consecutive vertical moves in a text area.
+    vertical_goal: ?f32 = null,
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},

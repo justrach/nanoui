@@ -85,3 +85,31 @@ test "the keyboard coming up scrolls the field's caret above it" {
     // Already above it: nothing to do.
     try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }
+
+test "text area vertical movement remembers its column across short rows" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    const text = "abcdefghijk\n\nx\nabcdefghijk";
+    s.buf.set(text);
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    t.textOps(&.{.{ .select = .{ .anchor = 8, .caret = 8 } }});
+    t.key(.down);
+    t.textOps(&.{.{ .command = .move_down }});
+    t.key(.down);
+    try testing.expectEqual(@as(usize, 23), t.ctx.focused_text.?.caret);
+    t.key(.left);
+    t.key(.up);
+    t.key(.up);
+    t.key(.up);
+    try testing.expectEqual(@as(usize, 7), t.ctx.focused_text.?.caret);
+}

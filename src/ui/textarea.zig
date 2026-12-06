@@ -69,7 +69,8 @@ fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Li
 fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *EditState, down: bool, extend: bool) void {
     const lines = linesOf(c, s, style, w);
     const i = lineAt(lines, e.caret);
-    const x = caretX(c, s, style, lines[i], e.caret);
+    const x = e.vertical_goal orelse caretX(c, s, style, lines[i], e.caret);
+    e.vertical_goal = x;
     const to = if (down) (if (i + 1 < lines.len) indexOn(c, s, style, lines, i + 1, x) else s.len) else if (i > 0) indexOn(c, s, style, lines, i - 1, x) else 0;
     e.caret = to;
     if (!extend) e.anchor = to;
@@ -122,7 +123,9 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         result.focused = true;
         c.changed = true;
     }
+    const repositioned = buffer.want_caret != null or buffer.want_selection != null;
     const e = tf.editState(c, it.id, buffer) orelse return result;
+    if (repositioned) e.vertical_goal = null;
     // Wrapped in the width it had: none yet in its first frame, so another follows.
     const w: f32 = if (it.rect) |r| @max(1, r.w - pad.horizontal()) else 1e6;
     if (it.rect == null) c.animationFrame();
@@ -137,9 +140,11 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             const x = c.input.mouse.x - r.x - pad.left;
             const row: usize = @intFromFloat(@max(0, (c.input.mouse.y - r.y - pad.top + e.scroll_y) / lh));
             if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
+                e.vertical_goal = null;
                 const at = indexOn(c, buffer.text(), style, lines, row, x);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
             } else if (e.selecting and c.input.down) {
+                e.vertical_goal = null;
                 const at = indexOn(c, buffer.text(), style, lines, row, x);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
             }
@@ -148,6 +153,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         tf.focusSelect(c, e, false, buffer.text().len);
         e.undo.begin(buffer.text(), e.caret);
         const took_undo = textedit.handleUndoShortcuts(c, buffer, e, &result);
+        if (took_undo) e.vertical_goal = null;
         const newline = !opts.submit_on_return or c.input.shift or c.input.alt;
         for (c.input.ops) |op| {
             if (op == .command) switch (op.command) {
@@ -156,6 +162,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                     c.copy_done = true;
                 },
                 .insert_newline, .insert_line_break => {
+                    e.vertical_goal = null;
                     if (op.command == .insert_line_break or newline) tf.apply(buffer, e, .{ .insert = "\n" }, field, c.clipboard, &result) else result.submitted = true;
                     continue;
                 },
@@ -172,11 +179,16 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                 },
                 else => {},
             };
+            e.vertical_goal = null;
             tf.apply(buffer, e, op, field, c.clipboard, &result);
         }
         // Without an input method (tests, synthetic input): keys and chars.
-        if (c.input.chars.len > 0) tf.apply(buffer, e, .{ .insert = c.input.chars }, field, c.clipboard, &result);
+        if (c.input.chars.len > 0) {
+            e.vertical_goal = null;
+            tf.apply(buffer, e, .{ .insert = c.input.chars }, field, c.clipboard, &result);
+        }
         if (!took_undo) if (c.input.key) |k| {
+            if (k != .up and k != .down) e.vertical_goal = null;
             // Control (Option, as on the Mac) with ←, →, Delete and
             // Backspace works a word at a time (`tf.commandOf`).
             if (tf.commandOf(k, c.input.shift, c.input.ctrl or c.input.alt)) |cmd| {
@@ -204,6 +216,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         e.marked = null;
         e.selecting = false;
         e.had_focus = false;
+        e.vertical_goal = null;
     }
 
     const focused = it.focused and c.focus == it.id;
