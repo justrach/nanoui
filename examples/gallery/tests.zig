@@ -71,7 +71,12 @@ test "command palette opens on shortcut, filters, navigates, and closes on escap
     try testing.expect(g.palette.open);
     try testing.expect(t.hasText("Jump to a page or run an action…"));
 
+    const page_before_typing = g.page;
+    t.ctx.input.key = .enter;
     t.typeText("studio");
+    try testing.expect(g.palette.open);
+    try testing.expectEqual(page_before_typing, g.page);
+    try testing.expectEqualStrings("studio", g.palette.query.text());
     t.frame();
     _ = t.shortcut(.{ .key = ui.Shortcut.enter });
     t.settle(1);

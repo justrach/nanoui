@@ -189,6 +189,7 @@ pub const Palette = struct {
             const top = ui.div(c).row().wFull().px(14).py(10).gap(10).itemsCenter();
             defer top.end();
             ui.icon(c, "magnifyingglass", .{ .size = 14, .color = th.muted });
+            const quiet = p.composition.begin(c).quiet();
             const tf = ui.textField(c, &p.query, .{
                 .placeholder = "Jump to a page or run an action…",
                 .bare = true,
@@ -198,7 +199,7 @@ pub const Palette = struct {
             _ = p.composition.end(c, &p.query);
             if (tf.changed) p.active = null;
             _ = picker.reconcile(&p.active, matches[0..count], .first);
-            if (tf.submitted) if (p.active) |id| p.runEntry(g, c, @intCast(id));
+            if (quiet and tf.submitted) if (p.active) |id| p.runEntry(g, c, @intCast(id));
             if (kit.button(c, "Esc", .{ .variant = .ghost, .size = .xs }).clicked) p.close(c);
         }
         kit.separator(c, .{});
