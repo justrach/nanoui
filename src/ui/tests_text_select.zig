@@ -152,6 +152,20 @@ test "text area line commands stay on a visual row" {
     t.textOps(&.{.{ .command = .select_doc_end }});
     try testing.expectEqual(@as(usize, 25), t.ctx.focused_text.?.caret);
     try testing.expectEqual(@as(usize, 20), t.ctx.focused_text.?.anchor);
+    t.ctx.input.ctrl = true;
+    t.key(.home);
+    try testing.expectEqual(@as(usize, 0), t.ctx.focused_text.?.caret);
+    t.ctx.input.shift = true;
+    t.key(.end);
+    try testing.expectEqual(@as(usize, 25), t.ctx.focused_text.?.caret);
+    try testing.expectEqual(@as(usize, 0), t.ctx.focused_text.?.anchor);
+    t.ctx.input.ctrl = false;
+    t.ctx.input.shift = false;
+    s.buf.want_caret = 1;
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .move_line_end }});
+    t.textOps(&.{.{ .command = .delete_to_line_end }});
+    try testing.expectEqualStrings("01234567890123456789\nlast", s.buf.text());
 }
 
 test "the keyboard coming up scrolls the field's caret above it" {
