@@ -51,41 +51,6 @@ test "pinyin composes in marked text, then commits its characters" {
     try testing.expect(t.ctx.focused_text.?.marked == null);
 }
 
-const Tall = struct {
-    buf: ui.TextBuffer = .{},
-    /// What the keyboard covers: the page above it shrinks, as iOS's does.
-    kb: f32 = 0,
-    fn view(s: *Tall, c: *ui.Context) void {
-        _ = c.open(.{ .direction = .column, .width = .fill, .height = .fill, .padding = .{ .bottom = s.kb } }, null);
-        defer ui.end(c);
-        _ = c.open(.{ .scroll = true, .direction = .column, .width = .fill, .height = .fill }, "page");
-        defer ui.end(c);
-        _ = c.open(.{ .height = .{ .px = 500 } }, null);
-        ui.end(c);
-        _ = ui.textField(c, &s.buf, .{ .placeholder = "Type", .width = .{ .px = 200 } });
-    }
-};
-
-test "the keyboard coming up scrolls the field's caret above it" {
-    var s: Tall = .{};
-    defer s.buf.deinit();
-    var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&s, Tall.view), .{ .width = 300, .height = 600 });
-    defer t.deinit();
-    try t.clickText("Type");
-    // A keyboard over the bottom 300 points: the caret moves above y 300.
-    s.kb = 300;
-    t.frame();
-    try testing.expect(@import("scroll.zig").revealCaret(&t.ctx, 300));
-    // The caret's place comes from the frame before's layout.
-    t.frame();
-    t.frame();
-    const r = t.ctx.focused_text.?.caret_rect;
-    try testing.expect(r.y + r.h <= 300 and r.y > 0);
-    // Already above it: nothing to do.
-    try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
-}
-
 test "editable double-click selects the glyph under the pointer" {
     const Editor = struct {
         buf: ui.TextBuffer = .{},
@@ -123,4 +88,39 @@ test "editable double-click selects the glyph under the pointer" {
             try testing.expectEqual(point.to, @max(focus.anchor, focus.caret));
         }
     }
+}
+
+const Tall = struct {
+    buf: ui.TextBuffer = .{},
+    /// What the keyboard covers: the page above it shrinks, as iOS's does.
+    kb: f32 = 0,
+    fn view(s: *Tall, c: *ui.Context) void {
+        _ = c.open(.{ .direction = .column, .width = .fill, .height = .fill, .padding = .{ .bottom = s.kb } }, null);
+        defer ui.end(c);
+        _ = c.open(.{ .scroll = true, .direction = .column, .width = .fill, .height = .fill }, "page");
+        defer ui.end(c);
+        _ = c.open(.{ .height = .{ .px = 500 } }, null);
+        ui.end(c);
+        _ = ui.textField(c, &s.buf, .{ .placeholder = "Type", .width = .{ .px = 200 } });
+    }
+};
+
+test "the keyboard coming up scrolls the field's caret above it" {
+    var s: Tall = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Tall.view), .{ .width = 300, .height = 600 });
+    defer t.deinit();
+    try t.clickText("Type");
+    // A keyboard over the bottom 300 points: the caret moves above y 300.
+    s.kb = 300;
+    t.frame();
+    try testing.expect(@import("scroll.zig").revealCaret(&t.ctx, 300));
+    // The caret's place comes from the frame before's layout.
+    t.frame();
+    t.frame();
+    const r = t.ctx.focused_text.?.caret_rect;
+    try testing.expect(r.y + r.h <= 300 and r.y > 0);
+    // Already above it: nothing to do.
+    try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }

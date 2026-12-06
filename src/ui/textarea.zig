@@ -60,7 +60,12 @@ fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, pos: usiz
 }
 
 /// The byte under `x` on line `i`.
-fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
+fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32) usize {
+    const l = lines[@min(i, lines.len - 1)];
+    return l.start + c.text.indexAt(s[l.start..l.end], style, x);
+}
+
+fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
     const l = lines[@min(i, lines.len - 1)];
     return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
 }
@@ -70,7 +75,7 @@ fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *Edit
     const lines = linesOf(c, s, style, w);
     const i = lineAt(lines, e.caret);
     const x = caretX(c, s, style, lines[i], e.caret);
-    const to = if (down) (if (i + 1 < lines.len) indexOn(c, s, style, lines, i + 1, x, false) else s.len) else if (i > 0) indexOn(c, s, style, lines, i - 1, x, false) else 0;
+    const to = if (down) (if (i + 1 < lines.len) indexOn(c, s, style, lines, i + 1, x) else s.len) else if (i > 0) indexOn(c, s, style, lines, i - 1, x) else 0;
     e.caret = to;
     if (!extend) e.anchor = to;
 }
@@ -137,10 +142,10 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             const x = c.input.mouse.x - r.x - pad.left;
             const row: usize = @intFromFloat(@max(0, (c.input.mouse.y - r.y - pad.top + e.scroll_y) / lh));
             if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
-                const at = indexOn(c, buffer.text(), style, lines, row, x, c.input.click_count == 2);
+                const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.input.click_count == 2);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
             } else if (e.selecting and c.input.down) {
-                const at = indexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
+                const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
             }
             if (!c.input.down) e.selecting = false;
