@@ -243,12 +243,13 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                     } else return;
                     result.changed = true;
                 },
-                .delete_word_forward, .delete_to_line_end => {
+                .delete_word_forward, .delete_to_line_end, .delete_to_paragraph_end => {
                     if (hi > lo) {
                         buffer.remove(lo, hi);
                         collapse(e, lo);
                     } else if (e.caret < s.len) {
-                        const to = if (cmd == .delete_word_forward) nextWord(s, e.caret) else if (line_end == e.caret) e.caret + 1 else line_end;
+                        const end = if (cmd == .delete_to_paragraph_end) keymap.lineEnd(s, e.caret) else line_end;
+                        const to = if (cmd == .delete_word_forward) nextWord(s, e.caret) else if (end == e.caret) e.caret + 1 else end;
                         buffer.remove(e.caret, to);
                     } else return;
                     result.changed = true;
@@ -281,6 +282,14 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                 .select_word_right => e.caret = nextWord(s, e.caret),
                 .select_line_start => e.caret = line_start,
                 .select_line_end => e.caret = line_end,
+                .move_paragraph_start => collapse(e, keymap.lineStart(s, e.caret)),
+                .move_paragraph_end => collapse(e, keymap.lineEnd(s, e.caret)),
+                .select_paragraph_start => e.caret = keymap.lineStart(s, e.caret),
+                .select_paragraph_end => e.caret = keymap.lineEnd(s, e.caret),
+                .move_doc_start => collapse(e, 0),
+                .move_doc_end => collapse(e, s.len),
+                .select_doc_start => e.caret = 0,
+                .select_doc_end => e.caret = s.len,
                 .select_all => {
                     e.anchor = 0;
                     e.caret = s.len;

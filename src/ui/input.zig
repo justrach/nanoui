@@ -134,6 +134,15 @@ pub const Command = enum {
     cancel,
     copy,
     cut,
+    move_paragraph_start,
+    move_paragraph_end,
+    select_paragraph_start,
+    select_paragraph_end,
+    delete_to_paragraph_end,
+    move_doc_start,
+    move_doc_end,
+    select_doc_start,
+    select_doc_end,
 };
 
 /// The focused text field as the last frame left it, for the input
@@ -176,6 +185,8 @@ pub const EditState = struct {
     blink: @import("caret.zig").Blink = .{},
     /// Pressed in the field: dragging extends the selection.
     selecting: bool = false,
+    /// At a soft wrap, an explicit visual End draws on the preceding row.
+    upstream_caret: bool = false,
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
