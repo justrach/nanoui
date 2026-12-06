@@ -218,6 +218,27 @@ pub fn build(b: *std.Build) void {
     };
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    if (os == .macos) {
+        const fixture = b.addExecutable(.{
+            .name = "runtime-signal-policy",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/fixtures/runtime_signal_policy.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+            }),
+            .use_llvm = use_llvm,
+        });
+        fixture.use_new_linker = new_linker;
+        const signal_tests = b.step("test-runtime-signals", "Check macOS runtime signal handler ownership");
+        for ([_][]const u8{ "minimal", "full", "default" }) |entry| {
+            const run_signal = b.addRunArtifact(fixture);
+            run_signal.addArgs(&.{ "--nanoui-hidden", entry });
+            signal_tests.dependOn(&run_signal.step);
+        }
+        test_step.dependOn(signal_tests);
+    }
+
     // The accessibility demo, as VoiceOver reads it.
     if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("examples/access/main.zig"),

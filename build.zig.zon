@@ -14,6 +14,7 @@
     },
     .paths = .{
         "tools/web/build.zig",
+        "tools/fixtures/runtime_signal_policy.zig",
         "build.zig",
         "build.zig.zon",
         "src",
