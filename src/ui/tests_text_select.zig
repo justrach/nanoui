@@ -37,6 +37,13 @@ test "text area publishes selection endpoints in visual order" {
     try testing.expectEqual(f.caret_rect.y, ends[0].y);
     try testing.expectEqual(f.caret_rect.h, ends[0].h);
     try testing.expectApproxEqAbs(f.caret_rect.h * 2, ends[1].y - ends[0].y, 0.01);
+    // Put the caret at the later endpoint so its row is scrolled into view.
+    s.buf.want_selection = .{ 1, 10 };
+    t.settle(0.1);
+    const scrolled = t.ctx.focused_text.?;
+    const visible_end = scrolled.ends.?[1];
+    try testing.expectEqual(scrolled.caret_rect.y, visible_end.y);
+    try testing.expect(visible_end.y < ends[1].y);
     s.buf.want_caret = 10;
     t.settle(0.1);
     try testing.expect(t.ctx.focused_text.?.ends == null);

@@ -65,19 +65,6 @@ fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Li
     return l.start + c.text.indexAt(s[l.start..l.end], style, x);
 }
 
-fn selectionEnds(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, origin: types.Point, lh: f32) [2]types.Rect {
-    var out: [2]types.Rect = undefined;
-    for ([2]usize{ lo, hi }, &out) |at, *rect| {
-        const row = lineAt(lines, at);
-        rect.* = .{
-            .x = origin.x + caretX(c, s, style, lines[row], at),
-            .y = origin.y + @as(f32, @floatFromInt(row)) * lh,
-            .h = lh,
-        };
-    }
-    return out;
-}
-
 /// ↑ or ↓: the caret to the line above or below, at about the same x.
 fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *EditState, down: bool, extend: bool) void {
     const lines = linesOf(c, s, style, w);
@@ -267,4 +254,17 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         };
     }
     return result;
+}
+
+fn selectionEnds(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, origin: types.Point, lh: f32) [2]types.Rect {
+    var out: [2]types.Rect = undefined;
+    for ([2]usize{ lo, hi }, &out) |at, *rect| {
+        const row = lineAt(lines, at);
+        rect.* = .{
+            .x = origin.x + caretX(c, s, style, lines[row], at),
+            .y = origin.y + @as(f32, @floatFromInt(row)) * lh,
+            .h = lh,
+        };
+    }
+    return out;
 }
