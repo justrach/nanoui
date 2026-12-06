@@ -65,6 +65,19 @@ fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Li
     return l.start + c.text.indexAt(s[l.start..l.end], style, x);
 }
 
+fn selectionEnds(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, origin: types.Point, lh: f32) [2]types.Rect {
+    var out: [2]types.Rect = undefined;
+    for ([2]usize{ lo, hi }, &out) |at, *rect| {
+        const row = lineAt(lines, at);
+        rect.* = .{
+            .x = origin.x + caretX(c, s, style, lines[row], at),
+            .y = origin.y + @as(f32, @floatFromInt(row)) * lh,
+            .h = lh,
+        };
+    }
+    return out;
+}
+
 /// ↑ or ↓: the caret to the line above or below, at about the same x.
 fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *EditState, down: bool, extend: bool) void {
     const lines = linesOf(c, s, style, w);
@@ -242,13 +255,15 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         c.focused_multiline = true;
         c.focused_password = false;
         const r = it.rect orelse types.Rect{};
+        const origin: types.Point = .{ .x = r.x + pad.left, .y = r.y + pad.top - e.scroll_y };
         c.focused_text = .{
             .id = it.id,
             .text = s,
             .caret = e.caret,
             .anchor = e.anchor,
             .marked = e.marked,
-            .caret_rect = .{ .x = r.x + pad.left + caret_x, .y = r.y + pad.top + caret_y - e.scroll_y, .w = 1.5, .h = lh },
+            .caret_rect = .{ .x = origin.x + caret_x, .y = origin.y + caret_y, .w = 1.5, .h = lh },
+            .ends = if (hi > lo and it.rect != null) selectionEnds(c, s, style, lines, lo, hi, origin, lh) else null,
         };
     }
     return result;

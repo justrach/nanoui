@@ -85,3 +85,32 @@ test "the keyboard coming up scrolls the field's caret above it" {
     // Already above it: nothing to do.
     try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }
+
+test "text area publishes selection endpoints in visual order" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .bare = false, .max_lines = 2 });
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("abc\ndef\nghi");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    s.buf.want_selection = .{ 10, 1 };
+    t.settle(0.1);
+    const f = t.ctx.focused_text.?;
+    const ends = f.ends orelse return error.TestUnexpectedResult;
+    try testing.expect(f.anchor > f.caret);
+    try testing.expectEqual(f.caret_rect.x, ends[0].x);
+    try testing.expectEqual(f.caret_rect.y, ends[0].y);
+    try testing.expectEqual(f.caret_rect.h, ends[0].h);
+    try testing.expectApproxEqAbs(f.caret_rect.h * 2, ends[1].y - ends[0].y, 0.01);
+    s.buf.want_caret = 10;
+    t.settle(0.1);
+    try testing.expect(t.ctx.focused_text.?.ends == null);
+}
