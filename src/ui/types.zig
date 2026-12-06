@@ -279,6 +279,8 @@ pub const Scrollbar = union(enum) {
 };
 
 pub const Style = struct {
+    /// Vertical gap for an opt-in wrapping row.
+    wrap_rows: ?f32 = null,
     direction: Direction = .column,
     gap: f32 = 0,
     padding: Edges = .{},

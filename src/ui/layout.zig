@@ -7,6 +7,7 @@ const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 const text = @import("text.zig");
+const wrap = @import("layout_wrap.zig");
 const rich = text.rich;
 
 fn main(d: types.Direction, s: types.Size) f32 {
@@ -97,7 +98,12 @@ pub fn measure(c: *Context, index: u32, avail_w: f32) types.Size {
             if (count > 1) {
                 if (st.direction == .row) content.w += st.gap * (count - 1) else content.h += st.gap * (count - 1);
             }
-            if (st.direction == .row and flexible) content.h = fitRow(c, n.first_child, st.gap, inner_w);
+            if (wrap.gap(st)) |row_gap| {
+                content = wrap.measure(c, n.first_child, inner_w, st.gap, row_gap);
+                flexible = true;
+            } else if (st.direction == .row and flexible) {
+                content.h = fitRow(c, n.first_child, st.gap, inner_w);
+            }
         },
     }
 
@@ -164,6 +170,7 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
 
     const dir = st.direction;
     const inner = rect.inset(st.padding);
+    if (wrap.gap(st)) |row_gap| return wrap.arrange(c, n, inner, row_gap);
     const inner_main = if (dir == .row) inner.w else inner.h;
     const inner_cross = if (dir == .row) inner.h else inner.w;
 
@@ -221,16 +228,7 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
     while (child != none) : (child = c.node(child).next) {
         const ch = c.node(child);
         if (ch.style.absolute) {
-            if (ch.style.fixed) {
-                // From the window's corner, whatever scrolls.
-                const w = if (ch.style.width == .fill) c.size.w else ch.measured.w;
-                const h = if (ch.style.height == .fill) c.size.h else ch.measured.h;
-                arrange(c, child, .{ .x = 0, .y = 0, .w = w, .h = h });
-                continue;
-            }
-            const w = if (ch.style.width == .fill) inner.w else ch.measured.w;
-            const h = if (ch.style.height == .fill) inner.h else ch.measured.h;
-            arrange(c, child, .{ .x = inner.x - scroll_x, .y = inner.y - scroll_y, .w = w, .h = h });
+            arrangeAbsolute(c, child, inner, scroll_x, scroll_y);
             continue;
         }
         const len = mainLen(dir, &ch.style);
@@ -270,6 +268,20 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
         arrange(c, child, r);
         pos += m + spacing;
     }
+}
+
+pub fn arrangeAbsolute(c: *Context, child: u32, inner: types.Rect, scroll_x: f32, scroll_y: f32) void {
+    const ch = c.node(child);
+    if (ch.style.fixed) {
+        // From the window's corner, whatever scrolls.
+        const w = if (ch.style.width == .fill) c.size.w else ch.measured.w;
+        const h = if (ch.style.height == .fill) c.size.h else ch.measured.h;
+        arrange(c, child, .{ .x = 0, .y = 0, .w = w, .h = h });
+        return;
+    }
+    const w = if (ch.style.width == .fill) inner.w else ch.measured.w;
+    const h = if (ch.style.height == .fill) inner.h else ch.measured.h;
+    arrange(c, child, .{ .x = inner.x - scroll_x, .y = inner.y - scroll_y, .w = w, .h = h });
 }
 
 /// A row's height once its wrapping text has the widths `arrange` will
@@ -373,4 +385,76 @@ test "truncate and max_lines share string and width without cache collision" {
     t.frame();
     try std.testing.expectEqualStrings("First line", t.ctx.node(v.label_idx).content.text.str);
     try std.testing.expect(std.mem.endsWith(u8, t.ctx.node(v.wrap_idx).content.text.str, "…"));
+}
+
+test "wrapping row arranges each line on the first frame and after resize" {
+    const ui = @import("ui.zig");
+    const Fixture = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const row = ui.div(c).row().wFull().gap(8).wrapRows(12);
+            for ([_][]const u8{ "One", "Two", "Three" }) |label| {
+                const child = ui.div(c).w(55).h(24);
+                ui.text(c, label, .{});
+                child.end();
+            }
+            row.end();
+            ui.text(c, "After", .{});
+        }
+    };
+    var scene: Fixture = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Fixture.view), .{
+        .width = 130,
+        .height = 160,
+        .scale = 1,
+    });
+    defer tester.deinit();
+    const first = tester.findText("One").?;
+    const second = tester.findText("Two").?;
+    const third = tester.findText("Three").?;
+    const after = tester.findText("After").?;
+    try std.testing.expectEqual(first.y, second.y);
+    try std.testing.expectEqual(first.y + 36, third.y);
+    try std.testing.expectEqual(first.x, third.x);
+    try std.testing.expectEqual(first.y + 60, after.y);
+
+    tester.resize(220, 160);
+    try std.testing.expectEqual(first.y, tester.findText("Three").?.y);
+    try std.testing.expectEqual(first.y + 24, tester.findText("After").?.y);
+}
+
+test "wrapping row isolates fill and oversized children without changing tab order" {
+    const ui = @import("ui.zig");
+    const Fixture = struct {
+        focused: ?usize = null,
+        fn view(s: *@This(), c: *ui.Context) void {
+            const row = ui.div(c).row().wFull().gap(8).wrapRows(5);
+            defer row.end();
+            const sizes: []const types.Length = &.{ .{ .px = 30 }, .fill, .{ .px = 160 }, .{ .px = 30 } };
+            for (sizes, [_][]const u8{ "Top", "Fill", "Wide", "Last" }, 0..) |size, label, i| {
+                ui.key(c, label);
+                const item = c.open(.{ .width = size, .height = .{ .px = 20 } }, null);
+                if (c.interact(item, .{ .focusable = true }).focused) s.focused = i;
+                ui.text(c, label, .{});
+                c.end();
+            }
+        }
+    };
+    var scene: Fixture = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Fixture.view), .{
+        .width = 130,
+        .height = 160,
+        .scale = 1,
+    });
+    defer tester.deinit();
+    const top = tester.findText("Top").?;
+    const labels = [_][]const u8{ "Top", "Fill", "Wide", "Last" };
+    for (labels, 0..) |label, i| {
+        const rect = tester.findText(label).?;
+        try std.testing.expectEqual(top.x, rect.x);
+        try std.testing.expectEqual(top.y + 25 * @as(f32, @floatFromInt(i)), rect.y);
+        tester.key(.tab);
+        try std.testing.expectEqual(@as(?usize, i), scene.focused);
+    }
 }

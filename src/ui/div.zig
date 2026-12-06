@@ -31,6 +31,11 @@ pub const Div = struct {
     pub fn row(d: Div) Div {
         return d.set("direction", .row);
     }
+    /// Wrap a row onto more lines, with this much space between the lines.
+    pub fn wrapRows(d: Div, row_gap: f32) Div {
+        return d.set("wrap_rows", @as(?f32, row_gap));
+    }
+
     pub fn column(d: Div) Div {
         return d.set("direction", .column);
     }
