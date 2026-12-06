@@ -19,10 +19,23 @@ const reach_x: f32 = 22;
 const reach_y: f32 = 14;
 
 pub fn ends(c: *const Context) ?Ends {
-    if (c.focused_text) |f| if (f.ends) |e| return .{ .start = e[0], .end = e[1] };
+    if (c.focused_text) |f| if (f.ends) |e| {
+        const viewport = f.selection_viewport orelse return .{ .start = e[0], .end = e[1] };
+        const start = visibleEnd(e[0], viewport);
+        const end = visibleEnd(e[1], viewport);
+        if (start == null and end == null) return null;
+        return .{ .start = start, .end = end };
+    };
     const s = &c.selection;
     if (s.start_rect == null and s.end_rect == null) return null;
     return .{ .start = s.start_rect, .end = s.end_rect };
+}
+
+fn visibleEnd(r: types.Rect, viewport: types.Rect) ?types.Rect {
+    const mid_y = r.y + r.h / 2;
+    if (r.x < viewport.x or r.x > viewport.x + viewport.w or
+        mid_y < viewport.y or mid_y >= viewport.y + viewport.h) return null;
+    return r;
 }
 
 /// The handle under `p`, if any: the nearer, when both reach it.
