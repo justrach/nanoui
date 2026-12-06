@@ -333,6 +333,10 @@ zig-out/bin/gallery --nanoui-snapshot=shot.png --nanoui-script="click:Tasks;type
 zig-out/bin/hello --nanoui-eval='nanoui.call("Greeter.greet","Ada").then(v => { nanoui.log(v); nanoui.window.close() })'
 ```
 
+Use `--nanoui-eval-visible=JS` when a desktop page fixture needs the window's
+ordinary presentation. Explicit `--nanoui-hidden`, snapshot and generation
+flags still hide it.
+
 `--nanoui-wait=SECONDS` runs the event loop first, drawing the view as it
 goes, so what an app loads as it draws (pictures, a map's tiles, replies)
 is there in the snapshot.
