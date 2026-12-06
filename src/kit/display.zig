@@ -155,14 +155,15 @@ pub fn spinner(c: *ui.Context, opts: struct { size: f32 = 16, color: ?Color = nu
 pub fn progress(c: *ui.Context, value: ?f32, opts: struct { status: kit.Status = .neutral, height: f32 = 6, width: ui.Length = .fill }) void {
     const t = kit.tokens(c);
     const col = if (opts.status == .neutral) t.primary else kit.statusColor(t, opts.status);
-    const track = ui.div(c).h(opts.height).roundedFull().bg(t.surface_hover.mix(t.border, 0.5)).clip();
+    const track = ui.div(c).row().h(opts.height).roundedFull().bg(t.surface_hover.mix(t.border, 0.5)).clip();
     c.node(track.index).style.width = opts.width;
     defer track.end();
-    const w = (track.interaction().rect orelse ui.Rect{ .x = 0, .y = 0, .w = 200, .h = 0 }).w;
     if (value) |v| {
         const shown = ui.motion.number(c, "progress", std.math.clamp(v, 0, 1), .{ .tween = .{ .duration = 0.35 } });
-        _ = c.leaf(.{ .width = .{ .px = w * shown }, .height = .fill, .radius = opts.height / 2, .background = col }, .none, null);
+        _ = c.leaf(.{ .grow = shown, .height = .fill, .radius = opts.height / 2, .background = col }, .none, null);
+        _ = c.leaf(.{ .grow = 1 - shown }, .none, null);
     } else {
+        const w = (track.interaction().rect orelse ui.Rect{ .x = 0, .y = 0, .w = 200, .h = 0 }).w;
         const u: f32 = @floatCast(@mod(c.time * 0.8, 1));
         const e = ui.motion.Easing.sample(.ease_in_out, u)[0];
         _ = c.leaf(.{ .absolute = true, .offset = .{ .x = -0.4 * w + 1.4 * w * e, .y = 0 }, .width = .{ .px = w * 0.4 }, .height = .fill, .radius = opts.height / 2, .background = col }, .none, null);
