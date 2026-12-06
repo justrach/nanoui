@@ -146,7 +146,6 @@ pub const Composition = struct {
                 f.text_op = true;
                 f.marking = true;
             },
-            else => {},
         };
         return f;
     }
