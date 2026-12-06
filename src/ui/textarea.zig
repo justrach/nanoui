@@ -216,8 +216,6 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     const view_h = shown * lh;
     c.node(i).style.height = .{ .px = view_h + pad.vertical() };
     const cl = lineAt(lines, e.caret);
-    result.line = cl;
-    result.lines = lines.len;
     const caret_x = caretX(c, s, style, lines[cl], e.caret);
     const caret_y = @as(f32, @floatFromInt(cl)) * lh;
     // Keep the caret in view.
@@ -227,6 +225,8 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }
     e.scroll_y = std.math.clamp(e.scroll_y, 0, @max(0, @as(f32, @floatFromInt(lines.len)) * lh - view_h));
 
+    result.line = cl;
+    result.lines = lines.len;
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
     if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, opts.selection_color orelse th.accent.alpha(0.28), false);
