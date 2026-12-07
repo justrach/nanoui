@@ -359,7 +359,13 @@ fn paintText(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, n: *c
     if (t.style.wrap) {
         for (t.lines, 0..) |l, i| {
             const y = inner.y + lh * @as(f32, @floatFromInt(i));
-            textRun(c, out, t.*, l.start, l.end, inner.x, y, f, lh, clip4, opacity, sel, inner_right, moving);
+            const space = @max(0, inner.w - l.width);
+            const x = inner.x + switch (t.style.text_align) {
+                .start => 0,
+                .center => space / 2,
+                .end => space,
+            };
+            textRun(c, out, t.*, l.start, l.end, x, y, f, lh, clip4, opacity, sel, inner_right, moving);
         }
     } else if (t.style.truncate != .none) {
         truncated(c, out, t.*, inner, inner_right, f, lh, clip4, opacity, sel, moving);

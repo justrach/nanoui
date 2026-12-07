@@ -490,12 +490,16 @@ pub const SpanBox = struct {
     radius: f32,
 };
 
+pub const TextAlign = enum { start, center, end };
+
 pub const TextStyle = struct {
     size: f32 = 14,
     weight: Weight = .regular,
     color: ?Color = null,
     /// Break lines to fit the width the parent gives.
     wrap: bool = false,
+    /// Horizontal alignment of each wrapped line within the text box.
+    text_align: TextAlign = .start,
     mono: bool = false,
     italic: bool = false,
     /// Use the system's proportional font, not the theme's (tooltips).
