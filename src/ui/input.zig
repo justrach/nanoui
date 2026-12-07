@@ -153,6 +153,9 @@ pub const FocusedText = struct {
     ends: ?[2]types.Rect = null,
     /// A viewport that can hide selection handles without losing their geometry.
     selection_viewport: ?types.Rect = null,
+    /// Optional hit target for a document editor that exposes a separate
+    /// focused text ID to the input method.
+    selection_hit: ?u64 = null,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.

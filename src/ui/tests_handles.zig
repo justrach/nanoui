@@ -79,6 +79,20 @@ fn types_y(p: anytype) f32 {
     return p.y;
 }
 
+test "a custom editor can receive holds on a distinct selection hit target" {
+    const Context = ui.Context;
+    var text: @import("text.zig").TextSystem = undefined;
+    var c: Context = .init(testing.allocator, &text);
+    defer c.deinit();
+    c.focused_text = .{ .id = 4, .text = "a word", .caret = 0, .anchor = 0, .marked = null, .caret_rect = .{}, .selection_hit = 8 };
+    c.hot = 8;
+    try testing.expect(handles.overText(&c));
+    c.hot = 4;
+    try testing.expect(handles.overText(&c));
+    c.hot = 9;
+    try testing.expect(!handles.overText(&c));
+}
+
 test "dragging the start handle holds the far endpoint in either selection direction" {
     const e: handles.Ends = .{ .start = .{ .x = 30, .y = 30, .w = 0, .h = 20 }, .end = .{ .x = 70, .y = 30, .w = 0, .h = 20 } };
     const drag = handles.Drag.begin(e, .{ .x = 28, .y = 45 }).?;

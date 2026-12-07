@@ -20,6 +20,7 @@ const Motion = @import("event.zig").Motion;
 /// (Android's touch slop).
 const slop: f32 = 8;
 const hold_seconds: f64 = 0.45;
+const hold_slop: f32 = 10;
 /// The fling's deceleration, as iOS's scroll views: speed kept per millisecond.
 const deceleration: f64 = 0.998;
 /// Slower than this, points per second, a fling ends.
@@ -76,8 +77,12 @@ pub fn handle(s: *Surface, m: *const Motion) void {
     _ = s.enter();
     defer s.leave();
     keys.setModifiers(s, m.meta);
-    s.ctx.selection.touch = m.tool != ndk.MOTION_EVENT_TOOL_TYPE_MOUSE;
-    if (!s.ctx.selection.touch) return mouse(s, m);
+    if (m.tool == ndk.MOTION_EVENT_TOOL_TYPE_MOUSE) {
+        if (s.touch.finger != null) return;
+        if (m.action == ndk.MOTION_EVENT_ACTION_DOWN) s.ctx.selection.touch = false;
+        return mouse(s, m);
+    }
+    if (m.action == ndk.MOTION_EVENT_ACTION_DOWN) s.ctx.selection.touch = true;
     if (m.count == 0) return;
     switch (m.action) {
         ndk.MOTION_EVENT_ACTION_DOWN => began(s, m, m.index),
@@ -155,6 +160,8 @@ pub fn hold(s: *Surface, now: f64) void {
     }
     st.hold_until = null;
     const c = &s.ctx;
+    c.input.mouse = st.last;
+    c.updateHot();
     if (!c.input.down or !handles.overText(c)) return;
     st.held = true;
     st.taps = 0;
@@ -176,17 +183,19 @@ fn takeHandle(s: *Surface, p: types.Point) bool {
         s.frame();
         if (s.dead) return true;
         c.input.ops = &.{};
-        if (c.focus != f.id) {
+        if (c.focused_text == null or c.focused_text.?.id != f.id) {
             s.touch.handle_drag = null;
+            s.touch.stopper = true;
             return true;
         }
         c.input.mouse = grip;
         c.updateHot();
+        const shift = c.input.shift;
         c.input.shift = true;
         c.input.click_count = 1;
         c.pointerDown();
         s.frame();
-        if (!s.dead) c.input.shift = false;
+        if (!s.dead) c.input.shift = shift;
         return true;
     };
     const sel = &c.selection;
@@ -258,7 +267,7 @@ fn moved(s: *Surface, m: *const Motion) void {
         s.frame();
         return;
     }
-    if (@abs(p.x - st.start.x) > slop or @abs(p.y - st.start.y) > slop) st.hold_until = null;
+    if (@abs(p.x - st.start.x) > hold_slop or @abs(p.y - st.start.y) > hold_slop) st.hold_until = null;
     const now = m.time;
     const dt: f32 = @floatCast(now - st.last_time);
     if (dt > 0) st.velocity = 0.8 * ((p.y - st.last.y) / dt) + 0.2 * st.velocity;
@@ -270,6 +279,7 @@ fn moved(s: *Surface, m: *const Motion) void {
         const tx = p.x - st.start.x;
         if (@abs(ty) > slop and @abs(ty) > @abs(tx) and scrollerAt(s, st.start) != null) {
             st.scrolling = true;
+            st.hold_until = null;
             // The press becomes a scroll: let go away from what it pressed.
             if (!st.stopper) {
                 s.ctx.input.mouse = away;

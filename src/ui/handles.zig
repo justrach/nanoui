@@ -21,8 +21,9 @@ const reach_y: f32 = 14;
 pub fn ends(c: *const Context) ?Ends {
     if (c.focused_text) |f| if (f.ends) |e| {
         const field = f.selection_viewport orelse return .{ .start = e[0], .end = e[1] };
+        const target = f.selection_hit orelse f.id;
         const viewport = for (c.hits.items) |hit| {
-            if (hit.id == f.id and !hit.scroll and !hit.scroll_x) break field.intersect(hit.rect);
+            if (hit.id == target and !hit.scroll and !hit.scroll_x) break field.intersect(hit.rect);
         } else return null;
         if (viewport.w <= 0 or viewport.h <= 0) return null;
         const start = visibleEnd(e[0], viewport);
@@ -91,7 +92,10 @@ pub const Drag = struct {
 
 /// A hold becomes a double press only over a field or selectable text.
 pub fn overText(c: *const Context) bool {
-    if (c.focused_text) |f| if (c.hot == f.id) return true;
+    if (c.focused_text) |f| {
+        if (c.hot == f.id) return true;
+        if (f.selection_hit) |id| if (c.hot == id) return true;
+    }
     for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
     return false;
 }
