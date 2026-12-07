@@ -39,6 +39,7 @@ const Picker = struct {
     file_preview: ui.TextBuffer = .{},
     file_message: []const u8 = "",
     query: ui.TextBuffer = .{},
+    composition: nanoui.kit.picker.Composition = .{},
     open: bool = false,
     trigger: u64 = 0,
     selected: usize = 0,
@@ -64,6 +65,7 @@ const Picker = struct {
     fn show(s: *Picker, c: *ui.Context) void {
         s.open = true;
         s.query.clear();
+        s.composition = .{};
         s.query.focus();
         s.update();
         c.changed = true;
@@ -172,29 +174,22 @@ const Picker = struct {
             if (s.file_message.len > 0) ui.label(c, s.file_message);
             return;
         }
-        // Claiming the Escape shortcut also takes Android's Back, which
-        // otherwise sends the app to the background when no field has focus.
-        if (c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape) {
-            c.input.key = null;
-            s.close(c);
-            return;
-        }
-        if (c.input.key == .down or c.input.key == .up) {
-            if (s.count != 0) {
-                s.selected = if (c.input.key == .down)
-                    (s.selected + 1) % s.count
-                else
-                    (s.selected + s.count - 1) % s.count;
-            }
-            c.input.key = null;
-        }
+        const input = s.composition.begin(c);
+        // The Escape shortcut also takes Android's Back.
+        if (input.quiet()) if (nanoui.kit.picker.keys(c, .{ .consume = true })) |intent| switch (intent) {
+            .dismiss => return s.close(c),
+            .activate => if (s.count != 0) return s.choose(c, s.results[s.selected]),
+            .next => if (s.count != 0) {
+                s.selected = (s.selected + 1) % s.count;
+            },
+            .previous => if (s.count != 0) {
+                s.selected = (s.selected + s.count - 1) % s.count;
+            },
+        };
         const result = ui.textField(c, &s.query, .{ .placeholder = "Search collections", .width = .fill });
         const field = c.focus;
+        _ = s.composition.end(c, &s.query);
         if (result.changed) s.update();
-        if (result.submitted and s.count != 0) {
-            s.choose(c, s.results[s.selected]);
-            return;
-        }
         if (s.count == 0) ui.label(c, "No matching collections");
         // The results are a list box of options. Focus stays in the query,
         // which names the highlighted option as its active descendant.
@@ -249,7 +244,10 @@ test "picker composes a query, chooses by keyboard and returns focus" {
     defer tester.deinit();
     try tester.clickText("Choose collection");
     tester.textOps(&.{.{ .set_marked = .{ .text = "に", .sel_start = 3, .sel_len = 0 } }});
+    tester.ctx.input.key = .enter;
     tester.textOps(&.{.{ .insert = "日本" }});
+    try std.testing.expect(s.open);
+    try std.testing.expectEqual(@as(?usize, null), s.chosen);
     tester.settle(3);
     try std.testing.expectEqualStrings("日本", s.query.text());
     try std.testing.expectEqual(@as(usize, 1), s.count);
@@ -272,7 +270,9 @@ test "picker composes a query, chooses by keyboard and returns focus" {
     try std.testing.expectEqual(s.trigger, tester.ctx.focus);
 
     try tester.clickText("Choose collection");
+    tester.ctx.input.key = .enter;
     tester.typeText("CAF");
+    try std.testing.expect(s.open);
     tester.key(.down);
     tester.settle(3);
     try std.testing.expectEqual(@as(usize, 1), s.count);
