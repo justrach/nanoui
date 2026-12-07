@@ -164,7 +164,6 @@ test "secondary clicks in an area preserve a selected word and select another" {
     var s: Area = .{};
     defer s.buf.deinit();
     s.buf.set("alpha beta gamma");
-    s.buf.focus();
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, Area.view), .{});
     defer t.deinit();
@@ -173,6 +172,7 @@ test "secondary clicks in an area preserve a selected word and select another" {
     const style: @import("types.zig").TextStyle = .{ .size = 13 };
     const x = t.text.width("alpha be", style);
     t.rightClick(line.x + x, line.y + line.h / 2);
+    try testing.expectEqual(s.buf.last_id, t.ctx.focus);
     const beta = t.ctx.focused_text.?;
     try testing.expectEqual(@as(usize, 6), beta.anchor);
     try testing.expectEqual(@as(usize, 10), beta.caret);
@@ -183,4 +183,16 @@ test "secondary clicks in an area preserve a selected word and select another" {
     const same = t.ctx.focused_text.?;
     try testing.expectEqual(@as(usize, 10), same.anchor);
     try testing.expectEqual(@as(usize, 0), same.caret);
+
+    const gamma_x = t.text.width("alpha beta ga", style);
+    t.ctx.input.ctrl = true;
+    t.click(line.x + gamma_x, line.y + line.h / 2);
+    t.ctx.input.ctrl = false;
+    const ctrl = t.ctx.focused_text.?;
+    if (@import("keys.zig").mac) {
+        try testing.expectEqual(@as(usize, 11), ctrl.anchor);
+        try testing.expectEqual(@as(usize, 16), ctrl.caret);
+    } else {
+        try testing.expectEqual(ctrl.anchor, ctrl.caret);
+    }
 }
