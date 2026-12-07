@@ -14,33 +14,32 @@ const ime = @import("ime.zig");
 const Event = @import("event.zig");
 const ctx_mod = @import("../ui/context.zig");
 const ui = @import("../ui/ui.zig");
-const Key = @import("../ui/input.zig").Key;
+const input = @import("../ui/input.zig");
+const Key = input.Key;
 const Surface = @import("surface.zig").Surface;
 
 pub const State = struct {
     /// The text field the keyboard was brought up for (0: none).
     keyboard_for: u64 = 0,
+    show_on_sync: bool = false,
 
     /// The text last known to be in the EditText (mirrored there from the
     /// field, or read back from it): the base the IME composed on. C heap,
     /// as the field's text may be long.
     mirror: std.ArrayList(u8) = .empty,
     have_mirror: bool = false,
+    write_in_flight: ?ime.WriteId = null,
     /// A read asked of the EditText but not yet taken, and the epoch it was
     /// asked at (a write bumps the epoch, so a read that ran before it is
     /// stale and dropped).
-    read_in_flight: bool = false,
+    read_in_flight: ?ime.ReadId = null,
     read_epoch: u32 = 0,
     epoch: u32 = 0,
     /// Ops to give the focused field next frame (the IME's text), and the
     /// text they insert (owned, kept alive until the frame runs).
-    sync_pending: bool = false,
+    sync_field: u64 = 0,
     sync_ops: [2]ctx_mod.TextOp = undefined,
     sync_text: std.ArrayList(u8) = .empty,
-    /// Applying the IME's text runs a frame; guards against re-entry.
-    applying: bool = false,
-    /// Reads only every other frame: a getText that often is enough.
-    tick: u1 = 0,
 
     pub fn init(_: std.mem.Allocator) State {
         return .{};
@@ -225,16 +224,21 @@ pub fn syncFocus(s: *Surface) void {
     if (want == s.keys.keyboard_for) return;
     const had = s.keys.keyboard_for != 0;
     s.keys.keyboard_for = want;
-    // A different field (or none): the mirror no longer describes it.
-    s.keys.have_mirror = false;
-    s.keys.read_in_flight = false;
-    s.keys.sync_pending = false;
-    ime.dropRead();
-    if (want != 0 and !had) {
-        _ = activity.onUiThread(null, ime.show);
-    } else if (want == 0) {
+    s.keys.show_on_sync = want != 0 and (!had or s.keys.show_on_sync);
+    discardFieldSync(&s.keys);
+    if (want == 0) {
         _ = activity.onUiThread(null, ime.hide);
     }
+}
+
+/// Offer the pending read on a quiet frame, bound to the field that requested it.
+pub fn deliverPending(st: *State, in: *input.Input) void {
+    if (st.sync_field == 0 or in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0) return;
+    in.ops = &st.sync_ops;
+    in.ops_field = st.sync_field;
+    st.sync_field = 0;
+    st.mirror.clearRetainingCapacity();
+    st.mirror.appendSliceAssumeCapacity(st.sync_text.items);
 }
 
 /// Keeps the hidden EditText and the focused nanoui field in step, so an
@@ -246,32 +250,50 @@ pub fn syncText(s: *Surface) void {
     const c_alloc = std.heap.c_allocator;
     const st = &s.keys;
     if (st.keyboard_for == 0) return;
-    if (st.applying) return;
     const f = s.ctx.focused_text orelse return;
-    st.tick +%= 1;
     // While a field has the keyboard, keep a frame coming: a candidate tap
     // touches the IME's own window, not this view, so without a tick the
     // app would sit idle and show the commit only on the next stray frame.
     s.app.wantFrameIn(0.033);
 
+    if (st.write_in_flight) |id| {
+        const applied = ime.takeWriteResult(id) orelse return;
+        st.write_in_flight = null;
+        st.have_mirror = applied;
+        if (applied) st.show_on_sync = false;
+    }
+
+    // A field edit in this frame takes precedence over an older queued
+    // read. Bump the epoch before considering anything the IME sent back.
+    if (!st.have_mirror or !std.mem.eql(u8, f.text, st.mirror.items)) {
+        st.sync_field = 0;
+        st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
+        const kind: ime.SyncKind = if (st.show_on_sync) .open_keyboard else if (!st.have_mirror) .change_field else .same_field;
+        st.write_in_flight = ime.postWrite(f.text, f.caret, kind) orelse return;
+        st.mirror.clearRetainingCapacity();
+        st.mirror.appendSliceAssumeCapacity(f.text);
+        st.epoch +%= 1;
+        return;
+    }
+
     // A read landed: the IME's text, if it changed the mirror.
-    if (st.read_in_flight) {
-        if (ime.takeRead()) |text| {
+    if (st.read_in_flight) |id| {
+        if (ime.takeRead(id)) |read| {
+            st.read_in_flight = null;
+            const text = read.text orelse return;
             defer c_alloc.free(text);
-            st.read_in_flight = false;
             // A read asked before a write is stale: the write's text is
             // newer than what it saw.
-            if (st.read_epoch == st.epoch and st.have_mirror and !std.mem.eql(u8, text, st.mirror.items)) {
-                st.mirror.clearRetainingCapacity();
-                st.mirror.appendSlice(c_alloc, text) catch {};
-                st.have_mirror = true;
+            if (st.read_epoch == st.epoch and !std.mem.eql(u8, text, st.mirror.items)) {
+                st.mirror.ensureTotalCapacity(c_alloc, text.len) catch return;
+                st.sync_text.ensureTotalCapacity(c_alloc, text.len) catch return;
                 // Hand it to the field on the next frame (a tick is always
                 // coming while the keyboard is up), not a nested one here.
                 st.sync_text.clearRetainingCapacity();
-                st.sync_text.appendSlice(c_alloc, text) catch {};
+                st.sync_text.appendSliceAssumeCapacity(text);
                 st.sync_ops[0] = .{ .command = .select_all };
                 st.sync_ops[1] = .{ .insert = st.sync_text.items };
-                st.sync_pending = true;
+                st.sync_field = f.id;
                 s.app.wantFrame();
                 return;
             }
@@ -280,35 +302,56 @@ pub fn syncText(s: *Surface) void {
         }
     }
 
-    // The field changed (typing, a paste): give the IME its new base.
-    if (!st.have_mirror or !std.mem.eql(u8, f.text, st.mirror.items)) {
-        st.mirror.clearRetainingCapacity();
-        st.mirror.appendSlice(c_alloc, f.text) catch {};
-        st.have_mirror = true;
-        st.epoch +%= 1;
-        ime.postWrite(f.text, f.caret);
-        return;
-    }
-
     // Ask the EditText for its text, one read at a time. Every frame: a
     // commit becomes the field within a frame or two, no visible lag.
-    if (!st.read_in_flight and !st.sync_pending and !ime.readPending()) {
+    if (st.read_in_flight == null and st.sync_field == 0) {
         st.read_epoch = st.epoch;
-        st.read_in_flight = true;
-        ime.requestRead();
+        st.read_in_flight = ime.requestRead();
     }
 }
 
 /// A tap: on a focused field whose keyboard went (Back took it down), the
 /// keyboard comes back, as Android's own fields do.
 pub fn tapped(s: *Surface) void {
-    if (s.ctx.focused_text == null or activity.insets.keyboard > 0) return;
+    if (s.ctx.focused_text == null or !s.keys.have_mirror or activity.insets.keyboard > 0) return;
     _ = activity.onUiThread(null, ime.show);
+}
+
+fn discardFieldSync(st: *State) void {
+    // Completions from the old field can still arrive on the UI thread.
+    st.have_mirror = false;
+    st.write_in_flight = null;
+    st.read_in_flight = null;
+    st.sync_field = 0;
 }
 
 /// The surface goes: its keyboard with it.
 pub fn detach(s: *Surface) void {
     if (s.keys.keyboard_for == 0) return;
     s.keys.keyboard_for = 0;
+    s.keys.show_on_sync = false;
+    discardFieldSync(&s.keys);
     _ = activity.onUiThread(null, ime.hide);
+}
+
+test "Android IME holds a queued read through a newer edit and keeps its field ID" {
+    const testing = std.testing;
+    var state: State = .{};
+    defer state.deinit(std.heap.c_allocator);
+    try state.sync_text.appendSlice(std.heap.c_allocator, "IME text");
+    try state.mirror.ensureTotalCapacity(std.heap.c_allocator, state.sync_text.items.len);
+    state.sync_field = 7;
+    state.sync_ops = .{ .{ .command = .select_all }, .{ .insert = state.sync_text.items } };
+
+    const paste: []const input.TextOp = &.{.{ .insert = "paste" }};
+    var event: input.Input = .{ .ops = paste };
+    deliverPending(&state, &event);
+    try testing.expectEqualStrings("paste", event.opsFor(7)[0].insert);
+    try testing.expectEqual(@as(u64, 7), state.sync_field);
+
+    event.clearEdges();
+    deliverPending(&state, &event);
+    try testing.expectEqual(@as(usize, 0), event.opsFor(8).len);
+    try testing.expectEqualStrings("IME text", event.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(u64, 0), state.sync_field);
 }

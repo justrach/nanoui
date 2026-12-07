@@ -408,7 +408,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         e.undo.begin(buffer.text(), e.caret);
         var took: keymap.Took = if (opts.keys != .system) keymap.handle(c, buffer, e, opts, &result) else .{};
         if (!took.key and textedit.handleUndoShortcuts(c, buffer, e, &result)) took.key = true;
-        for (c.input.ops) |op_in| {
+        for (c.input.opsFor(it.id)) |op_in| {
             if (took.text and op_in == .insert) continue;
             var op = op_in;
             if (multi and op == .command) switch (op.command) {
