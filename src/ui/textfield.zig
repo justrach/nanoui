@@ -228,13 +228,27 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                 }
             }.to;
             switch (cmd) {
-                .delete_backward, .delete_word_backward, .delete_to_line_start => {
+                .delete_word_backward, .delete_word_forward => {
+                    const lower = graphemeRange(s, lo)[0];
+                    const upper_cluster = graphemeRange(s, hi);
+                    const upper = if (hi == upper_cluster[0]) hi else upper_cluster[1];
+                    const range = if (hi > lo)
+                        [2]usize{ lower, upper }
+                    else if (cmd == .delete_word_backward)
+                        [2]usize{ prevWord(s, upper), upper }
+                    else
+                        [2]usize{ lower, nextWord(s, lower) };
+                    if (range[0] == range[1]) return;
+                    buffer.remove(range[0], range[1]);
+                    collapse(e, range[0]);
+                    result.changed = true;
+                },
+                .delete_backward, .delete_to_line_start => {
                     if (hi > lo) {
                         buffer.remove(lo, hi);
                         collapse(e, lo);
                     } else if (e.caret > 0) {
                         const from = switch (cmd) {
-                            .delete_word_backward => prevWord(s, e.caret),
                             .delete_to_line_start => if (line_start == e.caret) e.caret - 1 else line_start,
                             else => backspaceStart(s, e.caret),
                         };
@@ -243,13 +257,13 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                     } else return;
                     result.changed = true;
                 },
-                .delete_word_forward, .delete_to_line_end, .delete_to_paragraph_end => {
+                .delete_to_line_end, .delete_to_paragraph_end => {
                     if (hi > lo) {
                         buffer.remove(lo, hi);
                         collapse(e, lo);
                     } else if (e.caret < s.len) {
                         const end = if (cmd == .delete_to_paragraph_end) keymap.lineEnd(s, e.caret) else line_end;
-                        const to = if (cmd == .delete_word_forward) nextWord(s, e.caret) else if (end == e.caret) e.caret + 1 else end;
+                        const to = if (end == e.caret) e.caret + 1 else end;
                         buffer.remove(e.caret, to);
                     } else return;
                     result.changed = true;
