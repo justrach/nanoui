@@ -101,7 +101,7 @@ pub fn request(window: u64, element: u64, action: Action) bool {
     defer _ = std.c.pthread_mutex_unlock(&mutex);
     if (pending != null) return false;
     pending = .{ .window = window, .element = element, .action = action };
-    if (App.onMain(null, apply)) return true;
+    if (App.onMain(null, redraw)) return true;
     pending = null;
     return false;
 }
@@ -118,19 +118,19 @@ pub fn reset() void {
     _ = take();
 }
 
-fn apply(_: ?*anyopaque) callconv(.c) void {
-    const queued = take() orelse return;
-    const app = App.shared() orelse return;
-    const host = app.accessibility.host orelse return;
+/// Before the view rebuilds, validate against the last completed frame.
+pub fn apply(surface: *Surface) bool {
+    const app = surface.app;
+    const window = app.top orelse return false;
+    if (window != surface.window) return false;
+    const queued = take() orelse return false;
+    const host = app.accessibility.host orelse return false;
     if (app.accessibility.window != queued.window or !app.focused() or
-        !host.enabled(host.context) or app.screen == null) return;
-    const window = app.top orelse return;
-    const surface = (window.surface orelse return).enter();
-    defer surface.leave();
+        !host.enabled(host.context)) return false;
     var arena: std.heap.ArenaAllocator = .init(surface.gpa);
     defer arena.deinit();
     var elements: std.ArrayList(Element) = .empty;
-    access.tree(&surface.ctx, arena.allocator(), &elements) catch return;
+    access.tree(&surface.ctx, arena.allocator(), &elements) catch return false;
     for (elements.items) |element| {
         if (element.id != queued.element or !supports(element, queued.action)) continue;
         switch (queued.action) {
@@ -138,13 +138,9 @@ fn apply(_: ?*anyopaque) callconv(.c) void {
             .increment => surface.ctx.a11yStep(element.id, 1),
             .decrement => surface.ctx.a11yStep(element.id, -1),
         }
-        defer {
-            surface.ctx.input.a11y_press = 0;
-            surface.ctx.input.a11y_step = null;
-        }
-        surface.frame();
-        return;
+        return true;
     }
+    return false;
 }
 
 fn supports(element: Element, action: Action) bool {
