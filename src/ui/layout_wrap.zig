@@ -60,13 +60,7 @@ const Line = struct {
             const n = c.node(child);
             if (n.style.absolute) continue;
             const w = l.itemWidth(n, available);
-            if (n.flexible and @abs(w - n.measured.w) > 0.5) {
-                // Preserve the basis for line breaking, while keeping the
-                // height and text lines fitted at the assigned width.
-                const basis = n.measured.w;
-                _ = layout.measure(c, child, w);
-                n.measured.w = basis;
-            }
+            if (layout.refitsWidth(n) and @abs(w - n.measured.w) > 0.5) _ = layout.refitWidth(c, child, w);
             h = @max(h, n.measured.h);
         }
         return h;

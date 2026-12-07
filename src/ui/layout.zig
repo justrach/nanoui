@@ -48,10 +48,27 @@ pub fn crossOffset(alignment: types.Align, free: f32) f32 {
 
 /// Sizes box `index` and its children, given `avail_w` points of width.
 pub fn measure(c: *Context, index: u32, avail_w: f32) types.Size {
+    return measureAt(c, index, avail_w, false);
+}
+
+pub fn refitsWidth(n: *const ctx_mod.Node) bool {
+    return n.flexible or (n.style.grow > 0 and wrap.gap(&n.style) != null);
+}
+
+pub fn refitWidth(c: *Context, index: u32, width: f32) types.Size {
+    const n = c.node(index);
+    const basis = n.measured.w;
+    const size = measureAt(c, index, width, true);
+    // Keep the basis for the next layout pass and line breaking.
+    n.measured.w = basis;
+    return size;
+}
+
+fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
     if (index == 0) c.building = false;
     const n = c.node(index);
     const st = &n.style;
-    var box_w = switch (st.width) {
+    var box_w = if (assigned) avail_w else switch (st.width) {
         .px => |v| v,
         else => avail_w,
     };
@@ -105,7 +122,7 @@ pub fn measure(c: *Context, index: u32, avail_w: f32) types.Size {
                 const ch = c.node(child);
                 escape = escape or ch.paint_escape;
                 if (ch.style.absolute) continue;
-                if (!st.scroll_x) flexible = flexible or ch.flexible;
+                if (!st.scroll_x) flexible = flexible or refitsWidth(ch);
                 const dir = st.direction;
                 const m = main(dir, s);
                 const x = cross(dir, s);
@@ -263,9 +280,8 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
         // at (a growing child of a row, a stretched child of a column) is
         // measured again: wrapped text needs more or fewer lines.
         const final_w = if (dir == .row) m else x;
-        // Only wrapping text depends on its width: other boxes keep theirs.
-        if (ch.flexible and @abs(final_w - ch.measured.w) > 0.5 and ch.style.width != .px) {
-            const s = measure(c, child, final_w);
+        if (refitsWidth(ch) and @abs(final_w - ch.measured.w) > 0.5) {
+            const s = if (wrap.gap(&ch.style) != null) refitWidth(c, child, final_w) else measure(c, child, final_w);
             if (dir == .row and !stretch) x = s.h;
             if (dir == .column and len != .fill and !grows) m = s.h;
         }
@@ -321,12 +337,12 @@ fn fitRow(c: *Context, first: u32, gap: f32, inner_w: f32) f32 {
         const ch = c.node(child);
         if (ch.style.absolute) continue;
         var ch_h = ch.measured.h;
-        if (ch.flexible and ch.style.width != .px) {
+        if (refitsWidth(ch)) {
             var m = if (ch.style.width == .fill) 0 else ch.measured.w;
             if (free > 0 and grow_total > 0) m += free * growOf(.row, &ch.style) / grow_total;
-            if (free < 0 and shrink_total > 0) m = @max(ch.style.min_width, m + free * m / shrink_total);
+            if (free < 0 and shrink_total > 0 and ch.flexible) m = @max(ch.style.min_width, m + free * m / shrink_total);
             m = @min(m, ch.style.max_width);
-            if (@abs(m - ch.measured.w) > 0.5) ch_h = measure(c, child, m).h;
+            if (@abs(m - ch.measured.w) > 0.5) ch_h = if (wrap.gap(&ch.style) != null) refitWidth(c, child, m).h else measure(c, child, m).h;
         }
         h = @max(h, ch_h);
     }
@@ -527,4 +543,25 @@ test "wrapping row paints a scrollbar for the tallest item on its last line" {
     try std.testing.expect(tester.ctx.scrollbars.contains(scene.id));
     tester.drag(126, 6, 126, 60);
     try std.testing.expectEqual(@as(?f32, 40), tester.ctx.scroll.get(scene.id));
+}
+
+test "wrapping row recomputes its height when a fixed basis grows" {
+    for ([_]?f32{ null, 5 }) |wrap_rows| {
+        var ts: @import("text.zig").TextSystem = undefined;
+        var c = Context.init(std.testing.allocator, &ts);
+        defer c.deinit();
+        c.size = .{ .w = 130, .h = 100 };
+        c.begin();
+        _ = c.open(.{ .direction = .row, .width = .fill, .wrap_rows = wrap_rows }, null);
+        const row = c.open(.{ .direction = .row, .width = .{ .px = 50 }, .grow = 1, .wrap_rows = 5 }, null);
+        _ = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+        _ = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+        c.end();
+        c.end();
+        const after = c.leaf(.{ .width = .{ .px = 50 }, .height = .{ .px = 10 } }, .none, null);
+        _ = measure(&c, 0, 130);
+        arrange(&c, 0, .{ .w = 130, .h = 100 });
+        try std.testing.expectEqual(@as(f32, 130), c.node(row).rect.w);
+        try std.testing.expectEqual(@as(f32, 20), c.node(after).rect.y);
+    }
 }
