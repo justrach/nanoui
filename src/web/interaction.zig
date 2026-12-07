@@ -121,7 +121,13 @@ export fn nanoui_web_access(id: u64, activate: bool) void {
             .button, .tab, .checkbox, .switch_toggle, .radio_button, .row, .option, .menu_button, .link => {},
             else => return,
         }
-        if (activate) s.ctx.a11yPress(id) else s.ctx.focus = id;
+        if (activate) {
+            s.ctx.a11yPress(id);
+        } else {
+            s.ctx.focus = id;
+            // Pointer gestures may focus the browser's hidden text editor.
+            if (item.role != .text_field) s.ctx.focus_indicated = true;
+        }
         s.requestFrame();
         return;
     }
