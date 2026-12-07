@@ -13,6 +13,7 @@ const types = @import("../ui/types.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
 const handles = @import("../ui/handles.zig");
+const edit_menu = @import("edit_menu.zig");
 const clock = @import("../ui/clock.zig");
 const Motion = @import("event.zig").Motion;
 
@@ -141,7 +142,11 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     };
     // A touch on a fling stops it, and presses nothing.
     if (st.stopper) return;
+    // On the selection a finger presses nothing, so the selection stays: its
+    // tap shows or hides the edit menu.
+    const keep = edit_menu.landed(s, p);
     if (takeHandle(s, p)) return;
+    if (keep) return;
     st.hold_until = clock.now() + hold_seconds;
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
@@ -334,12 +339,22 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     }
     if (st.stopper) return;
     const p = at(s, m, index);
+    const went = @max(@abs(st.last.x - st.start.x), @abs(st.last.y - st.start.y));
     if (st.handle_drag != null or st.held) {
+        const dragged = st.handle_drag != null;
         st.handle_drag = null;
         st.held = false;
         s.ctx.selection.moved = true;
         s.ctx.pointerUp();
         lift(s);
+        if (s.dead) return;
+        if (dragged) edit_menu.handleSettled(s, went) else edit_menu.settled(s, true, went);
+        return;
+    }
+    if (s.edit_menu.tap.on_selection) {
+        // It pressed nothing: nothing to let go but the hover.
+        lift(s);
+        if (!s.dead) edit_menu.settled(s, false, went);
         return;
     }
     st.tap_at = p;
@@ -352,7 +367,9 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     if (s.dead) return;
     if (st.taps == 1 and s.ctx.selection.anchor != null) s.ctx.selection.clear();
     lift(s);
-    if (!s.dead) keys.tapped(s);
+    if (s.dead) return;
+    keys.tapped(s);
+    edit_menu.settled(s, false, went);
 }
 
 fn cancelled(s: *Surface) void {
@@ -360,6 +377,7 @@ fn cancelled(s: *Surface) void {
     if (st.finger == null) return;
     const pressing = !st.scrolling and !st.stopper;
     st.* = .{};
+    edit_menu.cancelled(s);
     // The system took the touch (a gesture): nothing is clicked.
     s.ctx.input.mouse = away;
     s.ctx.updateHot();

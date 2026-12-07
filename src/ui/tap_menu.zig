@@ -97,6 +97,68 @@ pub fn target(e: ?handles.Ends, caret: ?types.Rect) ?types.Rect {
     return .{ .x = x0, .y = a.y, .w = x1 - x0, .h = b.y + b.h - a.y };
 }
 
+/// What the edit menu offers, as iOS's `canPerformAction:` decides it: a
+/// host that draws its own menu's items asks it (`android/edit_menu.zig`).
+pub const Items = struct {
+    cut: bool = false,
+    copy: bool = false,
+    paste: bool = false,
+    select_all: bool = false,
+
+    pub fn none(i: Items) bool {
+        return !(i.cut or i.copy or i.paste or i.select_all);
+    }
+};
+
+/// The focused field, for its menu. `selected`: it has a selection, its own
+/// or, in a document editor, its ends over paragraphs.
+pub const Field = struct { selected: bool, password: bool, has_text: bool };
+
+/// Cut and Copy over a field's selection, not a password's; Paste with text
+/// to paste; Select All with text to select. No field: Copy, over the page's.
+pub fn items(field: ?Field, page_selected: bool, clip_has_text: bool) Items {
+    const f = field orelse return .{ .copy = page_selected };
+    const out = f.selected and !f.password;
+    return .{ .cut = out, .copy = out, .paste = clip_has_text, .select_all = f.has_text };
+}
+
+/// A menu the system shows and takes down on its own thread: each one shown
+/// has a serial, so word of an older one going leaves the newer one up.
+pub const Shown = struct {
+    serial: u32 = 0,
+    /// What the menu up points at; null when none is up.
+    at: ?types.Rect = null,
+
+    pub fn up(m: Shown) bool {
+        return m.at != null;
+    }
+
+    /// A menu goes up pointing at `at`: its serial.
+    pub fn show(m: *Shown, at: types.Rect) u32 {
+        m.serial +%= 1;
+        m.at = at;
+        return m.serial;
+    }
+
+    /// The host takes it down.
+    pub fn hide(m: *Shown) void {
+        m.at = null;
+    }
+
+    /// The system says the menu with `serial` went.
+    pub fn gone(m: *Shown, serial: u32) void {
+        if (serial == m.serial) m.at = null;
+    }
+
+    /// Whether what the menu up points at moved (new text, a scroll, the
+    /// keyboard): it goes then, as iOS's host takes its menu down.
+    pub fn moved(m: Shown, now: ?types.Rect) bool {
+        const was = m.at orelse return false;
+        const r = now orelse return true;
+        return r.x != was.x or r.y != was.y;
+    }
+};
+
 const testing = @import("std").testing;
 
 const line_h: f32 = 20;
@@ -215,6 +277,47 @@ test "tap menu: under a selection over paragraphs the field's own caret is no ca
     const at: Caret = .{ .id = 7, .caret = 4, .anchor = 4 };
     _ = t.landed(lines, .{ .x = 300, .y = 150 }, false, at);
     try testing.expectEqual(Menu.none, t.lifted(0, at));
+}
+
+test "tap menu: what the menu offers a field's selection, its caret, the page's" {
+    const sel: Field = .{ .selected = true, .password = false, .has_text = true };
+    try testing.expectEqual(Items{ .cut = true, .copy = true, .paste = true, .select_all = true }, items(sel, false, true));
+    try testing.expectEqual(Items{ .cut = true, .copy = true, .select_all = true }, items(sel, false, false));
+    // A caret: Paste and Select All.
+    const at: Field = .{ .selected = false, .password = false, .has_text = true };
+    try testing.expectEqual(Items{ .paste = true, .select_all = true }, items(at, false, true));
+    // A password's selection is not copied out.
+    const secret: Field = .{ .selected = true, .password = true, .has_text = true };
+    try testing.expectEqual(Items{ .paste = true, .select_all = true }, items(secret, false, true));
+    // An empty field with nothing to paste: no menu.
+    const empty: Field = .{ .selected = false, .password = false, .has_text = false };
+    try testing.expect(items(empty, false, false).none());
+    // No field: the page's selection is copied.
+    try testing.expectEqual(Items{ .copy = true }, items(null, true, true));
+    try testing.expect(items(null, false, true).none());
+}
+
+test "tap menu: a dismissal heard late is no dismissal of the menu shown since" {
+    var m: Shown = .{};
+    try testing.expect(!m.up());
+    const first = m.show(rect(50, 100));
+    try testing.expect(m.up());
+    m.hide();
+    const second = m.show(rect(50, 100));
+    // The first menu's going is heard after the second came: it stays up.
+    m.gone(first);
+    try testing.expect(m.up());
+    m.gone(second);
+    try testing.expect(!m.up());
+}
+
+test "tap menu: a shown menu goes when what it points at moves" {
+    var m: Shown = .{};
+    try testing.expect(!m.moved(rect(50, 100)));
+    _ = m.show(rect(50, 100));
+    try testing.expect(!m.moved(rect(50, 100)));
+    try testing.expect(m.moved(rect(50, 140)));
+    try testing.expect(m.moved(null));
 }
 
 test "tap menu: a caret tap stays close to the visible caret" {
