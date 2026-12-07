@@ -351,6 +351,6 @@ test "the painted width aligns a rich ellipsized line" {
     } else return error.MissingText;
     const painted = n.content.text;
     const line = painted.lines[0];
-    const shaped = @import("rich.zig").layout(t.text, painted.str[line.start..line.end], painted.style, painted.spans, line.start);
+    const shaped = text_mod.rich.layout(t.text, painted.str[line.start..line.end], painted.style, painted.spans, line.start);
     try testing.expectApproxEqAbs(n.rect.w - shaped.width, Scene.left(&t) - start, 1.0);
 }
