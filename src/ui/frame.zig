@@ -60,6 +60,8 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
         c.copy_requested = true;
     };
     @import("scroll_x.zig").takeScrollX(c);
+    const original_focus = c.focus;
+    const a11y_target = c.input.a11y_press;
     c.begin();
     var passes: u32 = 0;
     while (true) : (passes += 1) {
@@ -67,6 +69,14 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
         @import("tooltip.zig").flush(c);
         if (c.stack.items.len != 1)
             std.debug.panic("nanoui: {d} box(es) left open: every column, row, card, scroll and pressable needs an end", .{c.stack.items.len - 1});
+        // An accessibility target from the last frame may have disappeared.
+        if (a11y_target != 0 and c.focus == a11y_target and original_focus != a11y_target and
+            std.mem.indexOfScalar(u64, c.focusable_ids.items, a11y_target) == null and
+            std.mem.indexOfScalar(u64, c.focusable_ids.items, original_focus) != null)
+        {
+            c.focus = original_focus;
+            c.changed = true;
+        }
         if ((!c.changed and !c.input.pendingKeys()) or passes >= 3) break;
         c.rebuild();
     }

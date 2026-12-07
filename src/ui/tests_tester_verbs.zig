@@ -16,6 +16,7 @@ const Scene = struct {
     presses: u32 = 0,
     releases: u32 = 0,
     last_mouse: ui.Point = .{},
+    second_visible: bool = true,
     clicks: [2]u32 = .{ 0, 0 },
     focused: [2]bool = .{ false, false },
     focus_visible: [2]bool = .{ false, false },
@@ -41,7 +42,7 @@ const Scene = struct {
         if (c.input.down) s.last_mouse = c.input.mouse;
         ui.column(c, .{ .width = .fill, .height = .fill, .gap = 10, .padding = .all(10) });
         defer ui.end(c);
-        for (0..2) |i| {
+        for (0..if (s.second_visible) @as(usize, 2) else 1) |i| {
             const b = c.open(.{ .width = .{ .px = 80 }, .height = .{ .px = 30 }, .background = .hex(0x333333) }, c.print("box{d}", .{i}));
             const it = c.interact(b, .{ .focusable = true });
             if (it.clicked) s.clicks[i] += 1;
@@ -224,4 +225,19 @@ test "focus visibility remains unique during accessibility activation" {
     t.ctx.a11yPress(second);
     t.frame();
     try testing.expectEqual([2]bool{ false, true }, s.focus_visible);
+}
+
+test "accessibility activation of a removed button preserves keyboard focus" {
+    var s: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Scene.view), .{ .width = 300, .height = 200 });
+    defer t.deinit();
+    t.key(.tab);
+    const first = t.ctx.focus;
+    const second = t.ctx.last_focusable_ids.items[1];
+    s.second_visible = false;
+    t.ctx.a11yPress(second);
+    t.frame();
+    try testing.expectEqual(first, t.ctx.focus);
+    try testing.expect(s.focus_visible[0]);
 }
