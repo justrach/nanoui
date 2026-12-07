@@ -405,3 +405,53 @@ pub fn afterFrame(s: *Surface) void {
         objc.msg(void, d, "selectionDidChange:", .{v});
     }
 }
+
+test "UIKit selection delegate sees the old and new ranges around a gesture" {
+    const Probe = struct {
+        surface: *Surface,
+        before: ?usize = null,
+        after: ?usize = null,
+        calls: usize = 0,
+
+        fn will(obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+            const p = objc.getZig(@This(), obj).?;
+            p.before = snapshot(p.surface).caret;
+            p.calls += 1;
+        }
+
+        fn did(obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+            const p = objc.getZig(@This(), obj).?;
+            p.after = snapshot(p.surface).caret;
+            p.calls += 1;
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const cls = objc.defineClass(.{ .name = "NanoUISelectionOrderProbe", .superclass = "NSObject", .methods = &.{
+        .{ .name = "selectionWillChange:", .imp = &Probe.will, .types = "v@:@" },
+        .{ .name = "selectionDidChange:", .imp = &Probe.did, .types = "v@:@" },
+    } });
+    const delegate = objc.msg(objc.Object, cls, "new", .{});
+    defer objc.release(delegate);
+    const input_view = objc.msg(objc.Object, objc.class("NSObject"), "new", .{});
+    defer objc.release(input_view);
+
+    var s: Surface = undefined;
+    s.dead = false;
+    s.keys.input = input_view;
+    s.keys.text = .{ .delegate = delegate };
+    s.ctx.focused_text = .{ .id = 1, .text = "alpha beta", .caret = 6, .anchor = 6, .marked = null, .caret_rect = .{} };
+    s.keys.text.told = snapshot(&s);
+    var p: Probe = .{ .surface = &s };
+    objc.setZig(delegate, &p);
+
+    const change = SelectionChange.begin(&s) orelse return error.ExpectedSelectionNotification;
+    const calls_before = p.calls;
+    s.ctx.focused_text.?.caret = 10;
+    afterFrame(&s);
+    change.end(&s);
+    try std.testing.expectEqual(@as(?usize, 6), p.before);
+    try std.testing.expectEqual(@as(usize, 1), calls_before);
+    try std.testing.expectEqual(@as(?usize, 10), p.after);
+    try std.testing.expectEqual(@as(usize, 2), p.calls);
+}
