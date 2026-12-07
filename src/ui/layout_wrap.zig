@@ -48,7 +48,7 @@ const Line = struct {
 
     fn itemWidth(l: Line, n: *const ctx.Node, available: f32) f32 {
         const base = baseWidth(n, available);
-        if (l.grow <= 0 or n.style.grow <= 0 or n.style.width == .fill) return base;
+        if (!std.math.isFinite(available) or l.grow <= 0 or n.style.grow <= 0 or n.style.width == .fill) return base;
         const extra = @max(0, available - l.used) * n.style.grow / l.grow;
         return @min(base + extra, @max(n.style.min_width, n.style.max_width));
     }
@@ -75,7 +75,8 @@ const Line = struct {
 
 fn baseWidth(n: *const ctx.Node, available: f32) f32 {
     const st = &n.style;
-    if (st.width == .fill) return std.math.clamp(available, st.min_width, @max(st.min_width, st.max_width));
+    if (st.width == .fill and std.math.isFinite(available))
+        return std.math.clamp(available, st.min_width, @max(st.min_width, st.max_width));
     if (n.flexible) return @max(st.min_width, @min(available, n.measured.w));
     return n.measured.w;
 }
@@ -109,16 +110,9 @@ pub fn arrange(c: *Context, n: *const ctx.Node, inner: types.Rect, row_gap: f32)
     var at = n.first_child;
     while (Line.from(c, at, inner.w, st.gap)) |line| {
         const height = line.height(c, inner.w);
-        const free = if (line.grow > 0) 0 else @max(0, inner.w - line.used);
-        var x = inner.x + switch (st.justify) {
-            .center => free / 2,
-            .end => free,
-            .start, .space_between => 0,
-        };
-        const item_gap = if (st.justify == .space_between and line.count > 1)
-            st.gap + free / @as(f32, @floatFromInt(line.count - 1))
-        else
-            st.gap;
+        const free = if (line.grow > 0) 0 else inner.w - line.used;
+        const spacing = layout.justify(st.justify, free, st.gap, @floatFromInt(line.count));
+        var x = inner.x + spacing.offset;
         child = line.first;
         while (child != line.after) : (child = c.node(child).next) {
             const item = c.node(child);
@@ -126,13 +120,9 @@ pub fn arrange(c: *Context, n: *const ctx.Node, inner: types.Rect, row_gap: f32)
             const width = line.itemWidth(item, inner.w);
             const stretch = item.style.height == .fill or (item.style.height == .auto and st.align_items == .stretch);
             const h = @min(if (stretch) height else item.measured.h, item.style.max_height);
-            const dy = switch (st.align_items) {
-                .start, .stretch => 0,
-                .center => (height - h) / 2,
-                .end => height - h,
-            };
+            const dy = layout.crossOffset(st.align_items, height - h);
             layout.arrange(c, child, .{ .x = x, .y = y + dy, .w = width, .h = h });
-            x += width + item_gap;
+            x += width + spacing.gap;
         }
         y += height + row_gap;
         at = line.after;

@@ -26,6 +26,26 @@ fn crossLen(d: types.Direction, st: *const types.Style) types.Length {
     return if (d == .row) st.height else st.width;
 }
 
+const Spacing = struct { offset: f32 = 0, gap: f32 };
+
+pub fn justify(j: types.Justify, free: f32, gap: f32, count: f32) Spacing {
+    const room = @max(0, free);
+    return switch (j) {
+        .start => .{ .gap = gap },
+        .center => .{ .offset = room / 2, .gap = gap },
+        .end => .{ .offset = room, .gap = gap },
+        .space_between => .{ .gap = if (count > 1) gap + room / (count - 1) else gap },
+    };
+}
+
+pub fn crossOffset(alignment: types.Align, free: f32) f32 {
+    return switch (alignment) {
+        .start, .stretch => 0,
+        .center => free / 2,
+        .end => free,
+    };
+}
+
 /// Sizes box `index` and its children, given `avail_w` points of width.
 pub fn measure(c: *Context, index: u32, avail_w: f32) types.Size {
     if (index == 0) c.building = false;
@@ -35,7 +55,10 @@ pub fn measure(c: *Context, index: u32, avail_w: f32) types.Size {
         .px => |v| v,
         else => avail_w,
     };
-    box_w = @min(box_w, st.max_width);
+    box_w = if (wrap.gap(st) != null)
+        std.math.clamp(box_w, st.min_width, @max(st.min_width, st.max_width))
+    else
+        @min(box_w, st.max_width);
     const inner_w = @max(0, box_w - st.padding.horizontal());
 
     var content: types.Size = .{};
@@ -192,16 +215,8 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
     used += st.gap * @max(0, count - 1);
     const free = inner_main - used;
 
-    var pos: f32 = 0;
-    var spacing = st.gap;
-    if (grow_total == 0 and free > 0) switch (st.justify) {
-        .start => {},
-        .center => pos = free / 2,
-        .end => pos = free,
-        .space_between => if (count > 1) {
-            spacing += free / (count - 1);
-        },
-    };
+    const spacing = justify(st.justify, if (grow_total == 0) free else 0, st.gap, count);
+    var pos = spacing.offset;
 
     const scroll_y: f32 = if (st.scroll) @import("scroll.zig").arrangeScrollY(c, n, inner_main, used) else 0;
 
@@ -256,17 +271,13 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
         }
         if (dir == .column) m = @min(m, ch.style.max_height) else x = @min(x, ch.style.max_height);
 
-        const cpos: f32 = switch (st.align_items) {
-            .start, .stretch => 0,
-            .center => (inner_cross - x) / 2,
-            .end => inner_cross - x,
-        };
+        const cpos = crossOffset(st.align_items, inner_cross - x);
         const r: types.Rect = if (dir == .row)
             .{ .x = inner.x + pos - scroll_x, .y = inner.y + cpos, .w = m, .h = x }
         else
             .{ .x = inner.x + cpos - scroll_x, .y = inner.y + pos - scroll_y, .w = x, .h = m };
         arrange(c, child, r);
-        pos += m + spacing;
+        pos += m + spacing.gap;
     }
 }
 
@@ -457,4 +468,63 @@ test "wrapping row isolates fill and oversized children without changing tab ord
         tester.key(.tab);
         try std.testing.expectEqual(@as(?usize, i), scene.focused);
     }
+}
+
+test "wrapping row inside a horizontal scroller keeps finite geometry" {
+    var ts: @import("text.zig").TextSystem = undefined;
+    var c = Context.init(std.testing.allocator, &ts);
+    defer c.deinit();
+    c.size = .{ .w = 300, .h = 100 };
+    c.begin();
+    _ = c.open(.{ .direction = .row, .width = .fill, .height = .{ .px = 80 }, .scroll_x = true }, null);
+    _ = c.open(.{ .direction = .row, .wrap_rows = 5 }, null);
+    const fill = c.leaf(.{ .width = .fill, .height = .{ .px = 10 } }, .none, null);
+    _ = c.leaf(.{ .width = .{ .px = 50 }, .height = .{ .px = 10 } }, .none, null);
+    c.end();
+    const after = c.leaf(.{ .width = .{ .px = 50 }, .height = .{ .px = 10 } }, .none, null);
+    c.end();
+    _ = measure(&c, 0, 300);
+    arrange(&c, 0, .{ .w = 300, .h = 100 });
+    try std.testing.expect(std.math.isFinite(c.node(fill).rect.w));
+    try std.testing.expect(std.math.isFinite(c.node(after).rect.x));
+}
+
+test "wrapping row measures height at its clamped fixed width" {
+    var ts: @import("text.zig").TextSystem = undefined;
+    var c = Context.init(std.testing.allocator, &ts);
+    defer c.deinit();
+    c.size = .{ .w = 130, .h = 100 };
+    c.begin();
+    const row = c.open(.{ .direction = .row, .width = .{ .px = 50 }, .min_width = 100, .wrap_rows = 5 }, null);
+    const first = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+    const second = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+    c.end();
+    const after = c.leaf(.{ .width = .{ .px = 50 }, .height = .{ .px = 10 } }, .none, null);
+    _ = measure(&c, 0, 130);
+    arrange(&c, 0, .{ .w = 130, .h = 100 });
+    try std.testing.expectEqual(@as(f32, 100), c.node(row).rect.w);
+    try std.testing.expectEqual(c.node(first).rect.y, c.node(second).rect.y);
+    try std.testing.expectEqual(@as(f32, 20), c.node(after).rect.y);
+}
+
+test "wrapping row paints a scrollbar for the tallest item on its last line" {
+    const ui = @import("ui.zig");
+    const Scene = struct {
+        id: u64 = 0,
+        fn view(s: *@This(), c: *ui.Context) void {
+            const row = c.open(.{ .direction = .row, .width = .fill, .height = .{ .px = 50 }, .scroll = true, .scroll_bar = true, .clip = true, .wrap_rows = 5 }, "wrapping");
+            s.id = c.node(row).id;
+            _ = c.leaf(.{ .width = .{ .px = 30 }, .height = .{ .px = 90 } }, .none, null);
+            _ = c.leaf(.{ .width = .{ .px = 30 }, .height = .{ .px = 20 } }, .none, null);
+            c.end();
+        }
+    };
+    var scene: Scene = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&scene, Scene.view), .{ .width = 130, .height = 100, .scale = 1 });
+    defer tester.deinit();
+    try std.testing.expectEqual(@as(?f32, 40), tester.ctx.scroll_max.get(scene.id));
+    try std.testing.expect(tester.ctx.scrollbars.contains(scene.id));
+    tester.drag(126, 6, 126, 60);
+    try std.testing.expectEqual(@as(?f32, 40), tester.ctx.scroll.get(scene.id));
 }
