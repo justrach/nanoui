@@ -132,10 +132,19 @@ pub fn takeHandle(s: *Surface, p: types.Point) bool {
     st.handle = which;
     st.offset = .{ .x = grip.x - p.x, .y = grip.y - p.y };
     const c = &s.ctx;
-    if (c.focused_text) |f| if (f.ends != null) {
+    if (c.focused_text) |previous| if (previous.ends != null) {
         const change = SelectionChange.begin(s);
         defer if (change) |notification| notification.end(s);
         if (s.dead) return true;
+        // UIKit may have edited the field while handling selectionWillChange.
+        const f = c.focused_text orelse {
+            st.handle = null;
+            return true;
+        };
+        if (f.id != previous.id or f.ends == null) {
+            st.handle = null;
+            return true;
+        }
         // The other end stays. Shift keeps it, as a mouse's Shift-click does.
         const lo = @min(f.caret, f.anchor);
         const hi = @max(f.caret, f.anchor);
