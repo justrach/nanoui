@@ -15,6 +15,7 @@ const scroll_x = @import("../ui/scroll_x.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
 const selecting = @import("selecting.zig");
+const tap_menu = @import("../ui/tap_menu.zig");
 
 const Axis = scroll_x.Axis;
 const min_speed = scroll_x.min_fling_speed;
@@ -32,6 +33,7 @@ pub const State = struct {
     middle: types.Point = .{},
     start: types.Point = .{},
     last: types.Point = .{},
+    tap_distance: f32 = 0,
     last_time: f64 = 0,
     scrolling: bool = false,
     axis: Axis = .y,
@@ -111,6 +113,8 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     st.* = .{ .finger = t, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
     // A touch on a fling stops it, as on iOS, and presses nothing.
     if (st.stopper) return;
+    if (objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
+        return pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
     // On the selection a finger presses nothing, so the selection stays: its
     // tap shows the menu, and holding still selects a word as anywhere.
     const keep = selecting.landed(s, p);
@@ -122,9 +126,6 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
     s.ctx.pointerDown();
     s.frame();
-    // Two fingers at once: a pinch from the start.
-    if (objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
-        pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
 }
 
 /// A touch of `touches` other than `t`.
@@ -148,7 +149,8 @@ fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     const st = &s.touch;
     const a = location(s, first);
     const b = location(s, second);
-    if (!st.scrolling and !st.stopper) {
+    selecting.cancelled(s);
+    if (!st.scrolling and !st.stopper and s.ctx.input.down) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
         s.ctx.pointerUp();
@@ -200,6 +202,7 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     const p = location(s, t);
     const now = cf.CACurrentMediaTime();
     const dt: f32 = @floatCast(now - st.last_time);
+    st.tap_distance = @max(st.tap_distance, tap_menu.distance(st.start, p));
     const step_x = p.x - st.last.x;
     const step_y = p.y - st.last.y;
     st.last = p;
@@ -258,7 +261,7 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     }
     const t = followed(s, touches) orelse return;
     st.finger = null;
-    const went = @max(@abs(st.last.x - st.start.x), @abs(st.last.y - st.start.y));
+    const went = @max(st.tap_distance, tap_menu.distance(st.start, location(s, t)));
     if (selecting.released(s)) {
         s.frame();
         if (s.dead) return;

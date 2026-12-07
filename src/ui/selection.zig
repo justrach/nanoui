@@ -39,6 +39,8 @@ pub const Selection = struct {
     /// Where selectable lines were painted, for the pointer's cursor
     /// between frames.
     lines: std.ArrayList(types.Rect) = .empty,
+    /// Visible highlighted spans, used to recognize selection taps on touch.
+    selected_lines: std.ArrayList(types.Rect) = .empty,
     /// The tree index of the box under the pointer that takes it (a
     /// button, a pill over the text), if any: texts before it in the tree
     /// are under it, and the pointer is not on them.
@@ -56,12 +58,14 @@ pub const Selection = struct {
         s.next_order.deinit(gpa);
         s.text.deinit(gpa);
         s.lines.deinit(gpa);
+        s.selected_lines.deinit(gpa);
     }
 
     pub fn clear(s: *Selection) void {
         s.anchor = null;
         s.focus = null;
         s.text.clearRetainingCapacity();
+        s.selected_lines.clearRetainingCapacity();
     }
 
     fn before(s: *const Selection, a: Point, b: Point) bool {
@@ -143,11 +147,19 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     const x0 = x + xAt(lay, a - start);
     // A selection running on past the line's end takes its newline too.
     const x1 = if (b >= end and r[1] > end) x + lay.width + 4 else x + xAt(lay, b - start);
-    if (x1 > x0) out.append(c.gpa, .{
-        .rect = .{ x0, y, x1 - x0, lh },
-        .color = gpu.color4(c.theme.accent.alpha(0.28)),
-        .clip = clip4,
-    }) catch {};
+    if (x1 > x0) {
+        const rect: types.Rect = .{ .x = x0, .y = y, .w = x1 - x0, .h = lh };
+        out.append(c.gpa, .{
+            .rect = .{ rect.x, rect.y, rect.w, rect.h },
+            .color = gpu.color4(c.theme.accent.alpha(0.28)),
+            .clip = clip4,
+        }) catch {};
+        if (s.touch and !covered) {
+            const clip: types.Rect = .{ .x = clip4[0], .y = clip4[1], .w = clip4[2] - clip4[0], .h = clip4[3] - clip4[1] };
+            const visible = rect.intersect(clip);
+            if (visible.w > 0 and visible.h > 0) s.selected_lines.append(c.gpa, visible) catch {};
+        }
+    }
     if (s.text.items.len > 0 and s.last_id != 0) s.text.append(c.gpa, '\n') catch {};
     s.text.appendSlice(c.gpa, str[a..b]) catch {};
     s.last_id = id;
@@ -180,6 +192,7 @@ pub fn beginPaint(c: anytype) void {
     const s = &c.selection;
     s.text.clearRetainingCapacity();
     s.lines.clearRetainingCapacity();
+    s.selected_lines.clearRetainingCapacity();
     s.next_order.clearRetainingCapacity();
     s.hit = null;
     s.hit_word = null;

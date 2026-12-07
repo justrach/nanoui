@@ -378,6 +378,7 @@ test {
     _ = @import("tests_keymap.zig");
     _ = @import("tests_multiline.zig");
     _ = @import("tests_handles.zig");
+    _ = @import("tap_menu.zig");
     _ = @import("tests_texture.zig");
     _ = @import("tests_texture_affine.zig");
     _ = @import("tests_texture_color.zig");

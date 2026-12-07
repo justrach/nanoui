@@ -15,6 +15,19 @@ pub const Menu = enum { none, show };
 /// Further than this from where it landed, points, the finger did not tap.
 pub const drift: f32 = 10;
 
+pub fn distance(a: types.Point, b: types.Point) f32 {
+    return @max(@abs(a.x - b.x), @abs(a.y - b.y));
+}
+
+pub fn within(rects: []const types.Rect, p: types.Point) bool {
+    for (rects) |r| if (r.contains(p)) return true;
+    return false;
+}
+
+pub fn nearCaret(r: types.Rect, p: types.Point) bool {
+    return @abs(p.x - r.x) <= drift and p.y >= r.y - drift and p.y <= r.y + r.h + drift;
+}
+
 pub const Tap = struct {
     /// The finger landed on the selection: it presses nothing.
     on_selection: bool = false,
@@ -62,6 +75,7 @@ pub fn inside(e: handles.Ends, p: types.Point) bool {
     const s = e.start orelse return false;
     const n = e.end orelse return false;
     if (p.y < s.y or p.y > n.y + n.h) return false;
+    if (s.y == n.y) return p.x >= @min(s.x, n.x) and p.x <= @max(s.x, n.x);
     if (p.y < s.y + s.h and p.x < s.x) return false;
     if (p.y >= n.y and p.x > n.x) return false;
     return true;
@@ -183,4 +197,18 @@ test "tap menu: under a selection over paragraphs the field's own caret is no ca
     const at: Caret = .{ .id = 7, .caret = 4, .anchor = 4 };
     _ = t.landed(lines, .{ .x = 300, .y = 150 }, false, at);
     try testing.expectEqual(Menu.none, t.lifted(0, at));
+}
+
+test "tap menu: a caret tap stays close to the visible caret" {
+    const caret = rect(50, 100);
+    try testing.expect(nearCaret(caret, .{ .x = 55, .y = 110 }));
+    try testing.expect(!nearCaret(caret, .{ .x = 70, .y = 110 }));
+    try testing.expect(!nearCaret(caret, .{ .x = 50, .y = 140 }));
+}
+
+test "tap menu: page taps require a visible selected span" {
+    const visible: []const types.Rect = &.{.{ .x = 30, .y = 140, .w = 80, .h = 20 }};
+    try testing.expect(within(visible, .{ .x = 70, .y = 150 }));
+    try testing.expect(!within(visible, .{ .x = 250, .y = 150 }));
+    try testing.expect(!within(visible, .{ .x = 70, .y = 120 }));
 }
