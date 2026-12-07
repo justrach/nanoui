@@ -175,16 +175,18 @@ pub const Surface = struct {
         self.in_frame = true;
         const c = &self.ctx;
         const now = clock.now();
+        touch.hold(self, now);
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         c.safe_area = self.safeArea();
         // The IME's text, made into the focused field's text this frame.
-        if (self.keys.sync_pending) {
+        if (self.keys.sync_pending and c.input.ops.len == 0 and !c.input.pressed and !c.input.released) {
             c.input.ops = self.keys.sync_ops[0..2];
             self.keys.sync_pending = false;
         }
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
+        if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
         if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
             self.theme_chosen = c.theme_chosen;
             // Rebuild on the next frame without delivering this frame's input twice.

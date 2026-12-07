@@ -93,19 +93,12 @@ fn waited(ctx: ?*anyopaque) callconv(.c) void {
     select(s, t.last);
 }
 
-fn overText(s: *Surface) bool {
-    const c = &s.ctx;
-    if (c.focused_text) |f| if (c.hot == f.id) return true;
-    for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
-    return false;
-}
-
 /// The finger held still: its word, as two clicks select it.
 fn select(s: *Surface, p: types.Point) void {
     const c = &s.ctx;
     c.input.mouse = p;
     c.updateHot();
-    if (!overText(s)) return;
+    if (!handles.overText(c)) return;
     c.input.click_count = 2;
     c.input.pressed = true;
     s.frame();
@@ -120,19 +113,18 @@ fn select(s: *Surface, p: types.Point) void {
 /// A finger landed: takes it if it's on a handle.
 pub fn takeHandle(s: *Surface, p: types.Point) bool {
     const e = handles.ends(&s.ctx) orelse return false;
-    const which = handles.at(e, p) orelse return false;
-    const grip = handles.grip(e, which) orelse return false;
+    const drag = handles.Drag.begin(e, p) orelse return false;
+    const which = drag.which;
+    const grip = drag.position(p);
     const st = &s.selecting;
     dismissMenu(st);
     st.serial +%= 1;
     st.handle = which;
-    st.offset = .{ .x = grip.x - p.x, .y = grip.y - p.y };
+    st.offset = drag.offset;
     const c = &s.ctx;
     if (c.focused_text) |f| if (f.ends != null) {
         // The other end stays. Shift keeps it, as a mouse's Shift-click does.
-        const lo = @min(f.caret, f.anchor);
-        const hi = @max(f.caret, f.anchor);
-        keys.pushOp(s, .{ .select = if (which == .start) .{ .anchor = hi, .caret = lo } else .{ .anchor = lo, .caret = hi } });
+        keys.pushOp(s, drag.range(f));
         if (s.dead) return true;
         c.input.mouse = grip;
         c.updateHot();
