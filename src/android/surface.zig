@@ -193,11 +193,11 @@ pub const Surface = struct {
             if (self.depth == 0) self.free();
             return;
         }
+        if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
         // A dialog waited inside the frame, and another window may cover
         // this one since: the frame waits for it to show again.
         const app = self.app;
         if (self.canDraw()) {
-            if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
             if (self.present()) app.barsFor(!c.theme.dark);
         } else self.pending = true;
         self.in_frame = false;
