@@ -6,8 +6,7 @@ const App = @import("app.zig").App;
 const Page = @import("page_webkit.zig").Page;
 const ui = @import("ui/ui.zig");
 const Surface = @import("ui/surface.zig").Surface;
-const window_lights = @import("window_lights.zig");
-const Lights = window_lights.Lights;
+const Lights = @import("window_lights.zig").Lights;
 
 const window_types = @import("window_types.zig");
 pub const Asset = window_types.Asset;
@@ -132,7 +131,7 @@ pub const Window = struct {
                 .{ .name = "windowDidBecomeKey:", .imp = &keyChanged, .types = "v@:@" },
                 .{ .name = "windowDidResignKey:", .imp = &keyChanged, .types = "v@:@" },
                 .{ .name = "windowShouldClose:", .imp = &shouldClose, .types = "c@:@" },
-                .{ .name = "lightsMoved:", .imp = &window_lights.moved, .types = "v@:@" },
+                .{ .name = "lightsMoved:", .imp = &Lights.moved, .types = "v@:@" },
             },
         });
         const delegate = objc.msg(objc.Object, delegate_class, "new", .{});
