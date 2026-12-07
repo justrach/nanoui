@@ -1,0 +1,186 @@
+//! What a tap does to the edit menu on a touch screen, as iOS's own text views
+//! do: a tap on the selection keeps it and shows or hides its menu, and a tap
+//! where the caret already is shows the menu for it (Paste, Select All).
+//! Any other tap presses as before. Platform-free; a host asks it as a finger
+//! lands and lifts (`ios/touch.zig`, `ios/selecting.zig`).
+const types = @import("types.zig");
+const handles = @import("handles.zig");
+
+/// The focused field's caret: which field, and its two ends.
+pub const Caret = struct { id: u64, caret: usize, anchor: usize };
+
+/// What the host does with the menu after a tap.
+pub const Menu = enum { none, show };
+
+/// Further than this from where it landed, points, the finger did not tap.
+pub const drift: f32 = 10;
+
+pub const Tap = struct {
+    /// The finger landed on the selection: it presses nothing.
+    on_selection: bool = false,
+    /// The menu was up when the finger landed.
+    menu_was_up: bool = false,
+    /// The caret before the finger landed, when the field had no selection.
+    before: ?Caret = null,
+
+    /// A finger landed at `p`. True when it lands on the selection and must
+    /// not press: the selection stays.
+    pub fn landed(t: *Tap, e: ?handles.Ends, p: types.Point, menu_up: bool, caret: ?Caret) bool {
+        const on = if (e) |ends| inside(ends, p) else false;
+        // With a selection on screen, the field's caret is not the page's.
+        const collapsed = e == null and if (caret) |k| k.caret == k.anchor else false;
+        t.* = .{ .on_selection = on, .menu_was_up = menu_up, .before = if (collapsed) caret else null };
+        return on;
+    }
+
+    /// The finger lifted, having moved `moved` points at most from where it
+    /// landed; `caret` is the field's caret after the tap's frame.
+    pub fn lifted(t: *Tap, moved: f32, caret: ?Caret) Menu {
+        const tap = t.*;
+        t.* = .{};
+        // A tap shows what was hidden; one on the menu's own target hides it.
+        if (moved > drift or tap.menu_was_up) return .none;
+        if (tap.on_selection) return .show;
+        const b = tap.before orelse return .none;
+        const a = caret orelse return .none;
+        return if (a.id == b.id and a.caret == b.caret and a.anchor == b.anchor) .show else .none;
+    }
+
+    /// The finger lifted from a handle it took, having moved `moved` points.
+    /// A drag shows the menu over the new selection; a tap on it shows or
+    /// hides it, as one on the selection does.
+    pub fn handleLifted(t: *Tap, moved: f32) Menu {
+        const up = t.menu_was_up;
+        t.* = .{};
+        return if (moved <= drift and up) .none else .show;
+    }
+};
+
+/// Whether `p` is on the selection between its two ends: on the first line
+/// after its start, on the last before its end, any line between.
+pub fn inside(e: handles.Ends, p: types.Point) bool {
+    const s = e.start orelse return false;
+    const n = e.end orelse return false;
+    if (p.y < s.y or p.y > n.y + n.h) return false;
+    if (p.y < s.y + s.h and p.x < s.x) return false;
+    if (p.y >= n.y and p.x > n.x) return false;
+    return true;
+}
+
+/// What the menu points at, so it sits above or below and not over it: the
+/// selection's lines from its start to its end, or else the caret.
+pub fn target(e: ?handles.Ends, caret: ?types.Rect) ?types.Rect {
+    const ends = e orelse return caret;
+    const a = ends.start orelse return ends.end orelse caret;
+    const b = ends.end orelse return a;
+    const x0 = @min(a.x, b.x);
+    const x1 = @max(a.x, b.x);
+    return .{ .x = x0, .y = a.y, .w = x1 - x0, .h = b.y + b.h - a.y };
+}
+
+const testing = @import("std").testing;
+
+const line_h: f32 = 20;
+fn rect(x: f32, y: f32) types.Rect {
+    return .{ .x = x, .y = y, .w = 2, .h = line_h };
+}
+/// "milk" selected on one line, from x 50 to 90, y 100 to 120.
+const word: handles.Ends = .{ .start = rect(50, 100), .end = rect(90, 100) };
+/// From x 50 on the line at y 100 to x 30 on the line at y 140.
+const lines: handles.Ends = .{ .start = rect(50, 100), .end = rect(30, 140) };
+
+test "tap menu: a point is on a selection between its ends" {
+    try testing.expect(inside(word, .{ .x = 70, .y = 110 }));
+    try testing.expect(!inside(word, .{ .x = 40, .y = 110 }));
+    try testing.expect(!inside(word, .{ .x = 100, .y = 110 }));
+    try testing.expect(!inside(word, .{ .x = 70, .y = 95 }));
+    try testing.expect(!inside(word, .{ .x = 70, .y = 125 }));
+    // Over lines: past the start on the first, anywhere between, before the end on the last.
+    try testing.expect(inside(lines, .{ .x = 200, .y = 110 }));
+    try testing.expect(!inside(lines, .{ .x = 40, .y = 110 }));
+    try testing.expect(inside(lines, .{ .x = 5, .y = 130 }));
+    try testing.expect(inside(lines, .{ .x = 20, .y = 150 }));
+    try testing.expect(!inside(lines, .{ .x = 40, .y = 150 }));
+    // An end out of view: not known to be on it.
+    try testing.expect(!inside(.{ .start = rect(50, 100) }, .{ .x = 70, .y = 110 }));
+}
+
+test "tap menu: a tap on the selection keeps it and shows its menu, again hides it" {
+    var t: Tap = .{};
+    try testing.expect(t.landed(word, .{ .x = 70, .y = 110 }, false, null));
+    try testing.expectEqual(Menu.show, t.lifted(0, null));
+    // The menu is up: the next tap on the selection hides it, still keeping it.
+    try testing.expect(t.landed(word, .{ .x = 70, .y = 110 }, true, null));
+    try testing.expectEqual(Menu.none, t.lifted(0, null));
+}
+
+test "tap menu: a tap off the selection presses and shows nothing" {
+    var t: Tap = .{};
+    try testing.expect(!t.landed(word, .{ .x = 200, .y = 110 }, false, null));
+    try testing.expectEqual(Menu.none, t.lifted(0, null));
+    try testing.expect(!t.landed(null, .{ .x = 70, .y = 110 }, false, null));
+    try testing.expectEqual(Menu.none, t.lifted(0, null));
+}
+
+test "tap menu: a finger that moves off its spot is no tap" {
+    var t: Tap = .{};
+    _ = t.landed(word, .{ .x = 70, .y = 110 }, false, null);
+    try testing.expectEqual(Menu.none, t.lifted(drift + 1, null));
+}
+
+test "tap menu: a tap where the caret already is shows the menu" {
+    var t: Tap = .{};
+    const at: Caret = .{ .id = 7, .caret = 4, .anchor = 4 };
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, at);
+    try testing.expectEqual(Menu.show, t.lifted(0, at));
+    // The caret moved, or went to another field: no menu.
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, at);
+    try testing.expectEqual(Menu.none, t.lifted(0, .{ .id = 7, .caret = 9, .anchor = 9 }));
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, at);
+    try testing.expectEqual(Menu.none, t.lifted(0, .{ .id = 8, .caret = 4, .anchor = 4 }));
+    // No field focused before: the tap focuses it, no menu.
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, null);
+    try testing.expectEqual(Menu.none, t.lifted(0, at));
+    // With the menu up, the tap hides it.
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, true, at);
+    try testing.expectEqual(Menu.none, t.lifted(0, at));
+}
+
+test "tap menu: a field's selection is not a caret to tap on" {
+    var t: Tap = .{};
+    const sel: Caret = .{ .id = 7, .caret = 4, .anchor = 9 };
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, sel);
+    try testing.expectEqual(Menu.none, t.lifted(0, sel));
+}
+
+test "tap menu: the menu points at the whole selection, or the caret" {
+    // One line: from its start to its end.
+    try testing.expectEqual(types.Rect{ .x = 50, .y = 100, .w = 40, .h = line_h }, target(word, null).?);
+    // Lines: from the top of the first to the bottom of the last, across both ends.
+    try testing.expectEqual(types.Rect{ .x = 30, .y = 100, .w = 20, .h = 60 }, target(lines, null).?);
+    // An end out of view: the one in view.
+    try testing.expectEqual(rect(50, 100), target(.{ .start = rect(50, 100) }, null).?);
+    // No selection: the caret, or nothing.
+    try testing.expectEqual(rect(7, 8), target(null, rect(7, 8)).?);
+    try testing.expect(target(null, null) == null);
+}
+
+test "tap menu: a handle dragged shows the menu; tapped, it shows or hides it" {
+    var t: Tap = .{};
+    // On a short word the handles' reach covers it: a tap there takes one.
+    _ = t.landed(word, .{ .x = 70, .y = 110 }, true, null);
+    try testing.expectEqual(Menu.none, t.handleLifted(0));
+    _ = t.landed(word, .{ .x = 70, .y = 110 }, false, null);
+    try testing.expectEqual(Menu.show, t.handleLifted(0));
+    _ = t.landed(word, .{ .x = 70, .y = 110 }, true, null);
+    try testing.expectEqual(Menu.show, t.handleLifted(drift + 1));
+}
+
+test "tap menu: under a selection over paragraphs the field's own caret is no caret" {
+    var t: Tap = .{};
+    // A document editor mirrors one paragraph: its caret and anchor can meet
+    // while the selection runs over others.
+    const at: Caret = .{ .id = 7, .caret = 4, .anchor = 4 };
+    _ = t.landed(lines, .{ .x = 300, .y = 150 }, false, at);
+    try testing.expectEqual(Menu.none, t.lifted(0, at));
+}

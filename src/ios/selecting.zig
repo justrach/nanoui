@@ -9,6 +9,7 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const types = @import("../ui/types.zig");
 const handles = @import("../ui/handles.zig");
+const tap_menu = @import("../ui/tap_menu.zig");
 const haptics = @import("../basics/haptics.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
@@ -31,8 +32,12 @@ pub const State = struct {
     loupe: ?objc.Object = null,
     menu: ?objc.Object = null,
     menu_view: ?objc.Object = null,
+    /// Tells the menu what it points at (`targetRect`); the menu holds it weakly.
+    menu_delegate: ?objc.Object = null,
     /// Where the selection was when its menu came up, while it's up.
     menu_at: ?types.Rect = null,
+    /// What the finger's tap does to the menu (`tap_menu.zig`).
+    tap: tap_menu.Tap = .{},
 
     pub fn deinit(st: *State) void {
         if (st.loupe) |l| {
@@ -40,6 +45,10 @@ pub const State = struct {
             objc.release(l);
         }
         if (st.menu) |m| objc.release(m);
+        if (st.menu_delegate) |d| {
+            objc.setZig(d, null);
+            objc.release(d);
+        }
         st.* = .{};
     }
 };
@@ -62,6 +71,18 @@ fn copyAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void 
     if (s.dead) return;
     const c = &s.ctx;
     c.clipboard.write(c.clipboard.ctx, c.selection.text.items);
+}
+
+/// A finger landed at `p`, not on a handle. True when it is on the selection:
+/// it presses nothing, and its tap shows or hides the menu.
+pub fn landed(s: *Surface, p: types.Point) bool {
+    const st = &s.selecting;
+    return st.tap.landed(handles.ends(&s.ctx), p, st.menu_at != null, caretOf(s));
+}
+
+fn caretOf(s: *Surface) ?tap_menu.Caret {
+    const f = s.ctx.focused_text orelse return null;
+    return .{ .id = f.id, .caret = f.caret, .anchor = f.anchor };
 }
 
 const Waiting = struct { view: objc.Object, serial: u32, gpa: std.mem.Allocator };
@@ -180,18 +201,33 @@ pub fn released(s: *Surface) bool {
     return on_handle;
 }
 
-/// After the release's frame: what it leaves on screen.
-pub fn settled(s: *Surface, tapped: bool) void {
+/// After the release's frame: what it leaves on screen. `went`: how far the
+/// finger went from where it landed, points.
+pub fn settled(s: *Surface, tapped: bool, went: f32) void {
     const st = &s.selecting;
+    const on_selection = st.tap.on_selection;
+    const menu = st.tap.lifted(went, caretOf(s));
     if (st.held or !tapped) {
         st.held = false;
         showMenu(s);
+    } else if (menu == .show) {
+        showMenu(s);
+    } else if (on_selection) {
+        // A tap on the selection keeps it; its menu went as the finger landed.
     } else if (s.ctx.selection.anchor != null) {
         // A tap anywhere lets the page's selection go, as on iOS. Not the
         // press: scrolling keeps it.
         s.ctx.selection.clear();
         s.requestFrame();
     }
+}
+
+/// After a handle's release: the menu over the selection, unless the handle
+/// was only tapped with the menu up (`tap_menu.zig`).
+pub fn handleSettled(s: *Surface, went: f32) void {
+    const st = &s.selecting;
+    st.held = false;
+    if (st.tap.handleLifted(went) == .show) showMenu(s);
 }
 
 /// The system took the touch.
@@ -226,11 +262,19 @@ fn endLoupe(st: *State) void {
     st.loupe = null;
 }
 
-/// Copy, Cut and Paste over the selection. Asked of the first responder, so
-/// the menu is added to it: the field's hidden view, or the surface's.
-fn showMenu(s: *Surface) void {
-    const e = handles.ends(&s.ctx) orelse return;
-    const r = e.start orelse e.end orelse return;
+/// Where the menu points: the selection's start, or else the caret.
+fn menuTarget(s: *Surface) ?types.Rect {
+    if (handles.ends(&s.ctx)) |e| if (e.start orelse e.end) |r| return r;
+    const f = s.ctx.focused_text orelse return null;
+    if (f.caret != f.anchor) return null;
+    return f.caret_rect;
+}
+
+/// Copy, Cut and Paste over the selection, or Paste and Select All at the
+/// caret. Asked of the first responder, so the menu is added to it: the
+/// field's hidden view, or the surface's.
+pub fn showMenu(s: *Surface) void {
+    const r = menuTarget(s) orelse return;
     const cls = objc_getClass("UIEditMenuInteraction") orelse return;
     const config_cls = objc_getClass("UIEditMenuConfiguration") orelse return;
     const st = &s.selecting;
@@ -240,7 +284,7 @@ fn showMenu(s: *Surface) void {
             if (st.menu_view) |old| objc.msg(void, old, "removeInteraction:", .{m});
             objc.release(m);
         }
-        const m = objc.msg(objc.Object, objc.msg(objc.Object, cls, "alloc", .{}), "initWithDelegate:", .{@as(?objc.Object, null)});
+        const m = objc.msg(objc.Object, objc.msg(objc.Object, cls, "alloc", .{}), "initWithDelegate:", .{menuDelegate(s)});
         objc.msg(void, view, "addInteraction:", .{m});
         st.menu = m;
         st.menu_view = view;
@@ -253,13 +297,53 @@ fn showMenu(s: *Surface) void {
     st.menu_at = r;
 }
 
+const rect_t = "{CGRect={CGPoint=dd}{CGSize=dd}}";
+
+fn menuDelegate(s: *Surface) objc.Object {
+    const st = &s.selecting;
+    if (st.menu_delegate) |d| return d;
+    const cls = objc.defineClass(.{
+        .name = "NanoUIEditMenuDelegate",
+        .protocols = &.{"UIEditMenuInteractionDelegate"},
+        .methods = &.{
+            .{ .name = "editMenuInteraction:targetRectForConfiguration:", .imp = &targetRect, .types = rect_t ++ "@:@@" },
+            .{ .name = "editMenuInteraction:willDismissMenuForConfiguration:animator:", .imp = &willDismiss, .types = "v@:@@@" },
+        },
+    });
+    const d = objc.msg(objc.Object, cls, "new", .{});
+    objc.setZig(d, s);
+    st.menu_delegate = d;
+    return d;
+}
+
+/// The whole selection, so UIKit puts the menu above or below it rather
+/// than over its words; given only a point, it covered the line.
+fn targetRect(obj: objc.Object, _: objc.SEL, interaction: objc.Object, config: objc.Object) callconv(.c) objc.CGRect {
+    const at = objc.msg(objc.CGPoint, config, "sourcePoint", .{});
+    const point: objc.CGRect = .{ .origin = at, .size = .{ .width = 0, .height = 0 } };
+    const s = objc.getZig(Surface, obj) orelse return point;
+    if (s.dead) return point;
+    const caret = if (s.ctx.focused_text) |f| (if (f.caret == f.anchor) f.caret_rect else null) else null;
+    const r = tap_menu.target(handles.ends(&s.ctx), caret) orelse return point;
+    const view = objc.msg(?objc.Object, interaction, "view", .{}) orelse return point;
+    const rect: objc.CGRect = .{ .origin = .{ .x = r.x, .y = r.y }, .size = .{ .width = r.w, .height = r.h } };
+    return objc.msg(objc.CGRect, s.uiview, "convertRect:toView:", .{ rect, view });
+}
+
+/// UIKit took the menu down itself (after Copy, or a touch elsewhere): it is
+/// no longer up for the next tap to hide.
+fn willDismiss(obj: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, _: ?objc.Object) callconv(.c) void {
+    const s = objc.getZig(Surface, obj) orelse return;
+    if (s.dead) return;
+    s.selecting.menu_at = null;
+}
+
 /// After a frame: the menu points at the selection, so it goes when the selection
 /// moves without a finger (new content pushing it, the keyboard, a resize).
 pub fn afterFrame(s: *Surface) void {
     const st = &s.selecting;
     const at = st.menu_at orelse return;
-    const e = handles.ends(&s.ctx) orelse return dismissMenu(st);
-    const r = e.start orelse e.end orelse return dismissMenu(st);
+    const r = menuTarget(s) orelse return dismissMenu(st);
     if (r.x != at.x or r.y != at.y) dismissMenu(st);
 }
 

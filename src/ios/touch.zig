@@ -111,8 +111,12 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     st.* = .{ .finger = t, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
     // A touch on a fling stops it, as on iOS, and presses nothing.
     if (st.stopper) return;
+    // On the selection a finger presses nothing, so the selection stays: its
+    // tap shows the menu, and holding still selects a word as anywhere.
+    const keep = selecting.landed(s, p);
     if (selecting.takeHandle(s, p)) return;
     selecting.pressed(s);
+    if (keep) return;
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
@@ -254,11 +258,12 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     }
     const t = followed(s, touches) orelse return;
     st.finger = null;
+    const went = @max(@abs(st.last.x - st.start.x), @abs(st.last.y - st.start.y));
     if (selecting.released(s)) {
         s.frame();
         if (s.dead) return;
         lift(s);
-        if (!s.dead) selecting.settled(s, false);
+        if (!s.dead) selecting.handleSettled(s, went);
         return;
     }
     if (st.scrolling) {
@@ -278,6 +283,12 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         return;
     }
     if (st.stopper) return;
+    if (s.selecting.tap.on_selection and !s.selecting.held) {
+        // It pressed nothing: nothing to let go but the hover.
+        lift(s);
+        if (!s.dead) selecting.settled(s, true, went);
+        return;
+    }
     s.ctx.input.mouse = location(s, t);
     s.ctx.updateHot();
     s.ctx.pointerUp();
@@ -287,7 +298,7 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     lift(s);
     if (s.dead) return;
     keys.tapped(s);
-    selecting.settled(s, true);
+    selecting.settled(s, true, went);
 }
 
 fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Object) callconv(.c) void {

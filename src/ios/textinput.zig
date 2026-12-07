@@ -326,7 +326,9 @@ fn ignore(_: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {}
 fn canPerform(obj: objc.Object, _: objc.SEL, action: objc.SEL, _: ?objc.Object) callconv(.c) objc.BOOL {
     const s = objc.getZig(Surface, obj) orelse return objc.NO;
     const f = s.ctx.focused_text orelse return objc.NO;
-    const selected = f.caret != f.anchor and !s.ctx.focused_password;
+    // A document editor mirrors one paragraph: a selection over several shows
+    // as its ends, with the paragraph's own caret and anchor maybe together.
+    const selected = (f.caret != f.anchor or f.ends != null) and !s.ctx.focused_password;
     if (action == objc.sel("copy:") or action == objc.sel("cut:")) return selected;
     if (action == objc.sel("selectAll:")) return f.text.len > 0;
     if (action == objc.sel("paste:")) {
@@ -346,6 +348,10 @@ fn cutAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
 
 fn selectAllAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     run(obj, &.{.{ .command = .select_all }});
+    // As iOS's own fields do: the menu comes back over what it selected.
+    const s = Surface.enter(obj) orelse return;
+    defer s.leave();
+    if (!s.dead) @import("selecting.zig").showMenu(s);
 }
 
 fn pasteAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
