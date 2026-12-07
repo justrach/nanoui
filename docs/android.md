@@ -15,6 +15,29 @@ const lib = android.library(b, .{ .name = "notes", .root_module = mod, .nanoui =
 const apk = android.apk(b, lib, .{ .name = "Notes", .id = "com.example.notes" });
 ```
 
+## Launcher icons
+
+Set `icon` to a PNG for a bitmap launcher icon. To use the launcher's
+adaptive mask, provide full-size foreground and background PNG layers:
+
+```zig
+const apk = android.apk(b, lib, .{
+    .name = "Notes",
+    .id = "com.example.notes",
+    .icon = b.path("icon.png"),
+    .adaptive_icon = .{
+        .foreground = b.path("icon-foreground.png"),
+        .background = b.path("icon-background.png"),
+        .monochrome = b.path("icon-monochrome.png"),
+    },
+});
+```
+
+Android selects the adaptive layers from API 26. The optional monochrome
+PNG supplies the alpha mask for themed launchers from API 33. Supply the
+bitmap fallback when the minimum SDK is below 26. Center artwork within
+Android's [adaptive icon safe area](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive).
+
 Apps run on Android 10 (API 29) and later; `-Dtarget=x86_64-linux-android`
 builds for x86 emulators and Chromebooks. A release build of the gallery
 (`-Doptimize=ReleaseSmall`) is about 730 KB. Arguments reach a debuggable
@@ -54,26 +77,3 @@ Call `dialog.open` on the app thread, outside a view frame. It returns one
 staged path. After reading the copy, remove it and its staging folder and
 release the paths with `dialog.freePaths`. The activity owns unfinished
 copies and cleanup on activity teardown. This entry point is for one file.
-
-## Launcher icons
-
-Set `icon` to a PNG for a bitmap launcher icon. To use the launcher's
-adaptive mask, provide full-size foreground and background PNG layers:
-
-```zig
-const apk = android.apk(b, lib, .{
-    .name = "Notes",
-    .id = "com.example.notes",
-    .icon = b.path("icon.png"),
-    .adaptive_icon = .{
-        .foreground = b.path("icon-foreground.png"),
-        .background = b.path("icon-background.png"),
-        .monochrome = b.path("icon-monochrome.png"),
-    },
-});
-```
-
-Android selects the adaptive layers from API 26. The optional monochrome
-PNG supplies the alpha mask for themed launchers from API 33. Supply the
-bitmap fallback when the minimum SDK is below 26. Center artwork within
-Android's [adaptive icon safe area](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive).
