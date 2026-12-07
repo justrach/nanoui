@@ -363,6 +363,24 @@ static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float
     }
 
     bool blur = length(in.vel) > 0.5;
+    if (i.kind == 13.0) {
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        float4 px = float4(0.0);
+        if (blur) {
+            float2 duv = in.vel / max(i.rect.zw, float2(1e-4)) * (i.uv.zw - i.uv.xy);
+            for (int k = 0; k < 5; k++) {
+                float2 uvk = in.uv - duv * (float(k) * 0.25 - 0.5);
+                if (uvk.x >= i.uv.x && uvk.x <= i.uv.z && uvk.y >= i.uv.y && uvk.y <= i.uv.w) {
+                    px += images.sample(s, uvk);
+                }
+            }
+            px *= 0.2;
+        } else {
+            px = images.sample(s, in.uv);
+        }
+        if (i.border_width > 0.0) px *= clamp((i.radius - in.world.x) / i.border_width, 0.0, 1.0);
+        return px * i.color.a;
+    }
     if (i.kind == 1.0) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         float a = 0.0;
