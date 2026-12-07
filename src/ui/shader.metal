@@ -54,7 +54,7 @@ vertex VOut vs(uint vid [[vertex_id]], uint iid [[instance_id]],
         v *= 24.0 / vlen;
         vlen = 24.0;
     }
-    bool has_blur = (vlen > 0.5) && (i.kind == 0.0 || i.kind == 1.0 || i.kind == 3.0);
+    bool has_blur = (vlen > 0.5) && (i.kind == 0.0 || i.kind == 1.0 || i.kind == 3.0 || i.kind == 13.0);
     float2 grow2 = float2(grow) + (has_blur ? abs(v) * 0.5 : float2(0.0));
     float2 p_unrot = i.rect.xy - grow2 + corner * (i.rect.zw + 2.0 * grow2);
     float2 p = p_unrot;
