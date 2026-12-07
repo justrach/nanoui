@@ -1,6 +1,7 @@
 //! What a tap does to the edit menu on a touch screen, as iOS's own text views
-//! do: a tap on the selection keeps it and shows or hides its menu, and a tap
-//! where the caret already is shows the menu for it (Paste, Select All).
+//! do: a tap on the selection keeps it and shows or hides its menu, a tap
+//! where the caret already is shows the menu for it (Paste, Select All), and
+//! a tap that selects words (a double tap's second) shows theirs.
 //! Any other tap presses as before. Platform-free; a host asks it as a finger
 //! lands and lifts (`ios/touch.zig`, `ios/selecting.zig`).
 const types = @import("types.zig");
@@ -51,8 +52,12 @@ pub const Tap = struct {
     pub fn lifted(t: *Tap, moved: f32, caret: ?Caret) Menu {
         const tap = t.*;
         t.* = .{};
+        if (moved > drift) return .none;
+        // From a caret to words selected (a double tap's second tap): their
+        // menu, as iOS shows one after the word it selects.
+        if (tap.before != null) if (caret) |a| if (a.caret != a.anchor) return .show;
         // A tap shows what was hidden; one on the menu's own target hides it.
-        if (moved > drift or tap.menu_was_up) return .none;
+        if (tap.menu_was_up) return .none;
         if (tap.on_selection) return .show;
         const b = tap.before orelse return .none;
         const a = caret orelse return .none;
@@ -158,6 +163,19 @@ test "tap menu: a tap where the caret already is shows the menu" {
     // With the menu up, the tap hides it.
     _ = t.landed(null, .{ .x = 70, .y = 110 }, true, at);
     try testing.expectEqual(Menu.none, t.lifted(0, at));
+}
+
+test "tap menu: a tap that selects words, as a double tap's second does, shows the menu" {
+    var t: Tap = .{};
+    const at: Caret = .{ .id = 7, .caret = 4, .anchor = 4 };
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, at);
+    try testing.expectEqual(Menu.show, t.lifted(0, .{ .id = 7, .caret = 9, .anchor = 2 }));
+    // The second tap landing as the menu of the first goes: still shown.
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, true, at);
+    try testing.expectEqual(Menu.show, t.lifted(0, .{ .id = 7, .caret = 9, .anchor = 2 }));
+    // A drag that selects is no tap.
+    _ = t.landed(null, .{ .x = 70, .y = 110 }, false, at);
+    try testing.expectEqual(Menu.none, t.lifted(30, .{ .id = 7, .caret = 9, .anchor = 2 }));
 }
 
 test "tap menu: a field's selection is not a caret to tap on" {
