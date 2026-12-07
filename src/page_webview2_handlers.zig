@@ -116,6 +116,17 @@ pub const CtlCreated = struct {
 pub const NavigationStarting = struct {
     pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {
         _ = sender;
+        if (args) |a| {
+            if (p.downloads.items.items.len != 0) {
+                var redirect: wv.BOOL = 0;
+                if (wv.NavigationStartingArgs.isRedirected(a, &redirect) >= 0 and redirect == 0)
+                    p.downloads.cancelAll();
+                if (p.queue.dead) {
+                    _ = wv.NavigationStartingArgs.setCancel(a, 1);
+                    return wv.S_OK;
+                }
+            }
+        }
         nav.onNavigationStarting(Page, p, args);
         return wv.S_OK;
     }

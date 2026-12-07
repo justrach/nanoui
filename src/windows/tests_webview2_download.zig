@@ -1,0 +1,166 @@
+//! Real WebView2 download fixture. Opt in on a Windows machine with an
+//! Evergreen Runtime and WebView2Loader.dll beside the test executable.
+const std = @import("std");
+const testing = std.testing;
+const App = @import("app.zig").App;
+const w = @import("win32.zig");
+const wv = @import("webview2.zig");
+const types = @import("../window_types.zig");
+const clock = @import("../ui/clock.zig");
+const runFor = @import("loop.zig").runFor;
+const AttachmentServer = @import("../tests_page_download_server.zig").AttachmentServer;
+
+extern "ole32" fn CoInitializeEx(?*anyopaque, u32) callconv(.winapi) i32;
+extern "ole32" fn CoUninitialize() callconv(.winapi) void;
+
+const Probe = struct {
+    allow: bool = true,
+    pending: ?types.PageDownloadDestination = null,
+    synchronous_cancel: bool = false,
+    metadata: bool = false,
+    status: ?types.PageDownloadStatus = null,
+    count: usize = 0,
+    navigation_error: bool = false,
+
+    fn from(ctx: ?*anyopaque) *Probe {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn should(ctx: ?*anyopaque, _: types.PageDownloadRequest) bool {
+        return from(ctx).allow;
+    }
+
+    fn choose(ctx: ?*anyopaque, req: types.PageDownloadRequest, dest: *types.PageDownloadDestination) void {
+        const self = from(ctx);
+        self.pending = dest.*;
+        if (self.synchronous_cancel) dest.cancel();
+        self.metadata = std.mem.endsWith(u8, req.suggested_filename, ".bin") and
+            std.mem.eql(u8, req.mime_type, "application/octet-stream") and req.expected_bytes > 0;
+    }
+
+    fn complete(ctx: ?*anyopaque, result: types.PageDownloadResult) void {
+        const self = from(ctx);
+        self.status = result.status;
+        self.count += 1;
+    }
+
+    fn onNavigationError(ctx: ?*anyopaque, _: []const u8, message: []const u8) void {
+        if (!std.mem.eql(u8, message, "WebView2 download interception is unavailable")) return;
+        from(ctx).navigation_error = true;
+    }
+
+    fn wait(self: *Probe, comptime for_choice: bool) !void {
+        const deadline = clock.now() + 40;
+        while (true) {
+            if (self.navigation_error) return error.DownloadInterceptionUnavailable;
+            if (if (for_choice) self.pending != null else self.status != null) return;
+            if (for_choice and self.status != null) return error.DownloadFinishedWithoutChoice;
+            if (clock.now() >= deadline) return error.Timeout;
+            runFor(0.01);
+        }
+    }
+};
+
+test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
+    if (w.GetEnvironmentVariableW(wv.utf8LitZ("NANOUI_TEST_WEBVIEW2_DOWNLOAD"), null, 0) == 0) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const loader = wv.Loader.get() orelse return error.WebView2LoaderMissing;
+    const version = loader.runtimeVersion(gpa) orelse return error.WebView2RuntimeMissing;
+    defer gpa.free(version);
+    if (CoInitializeEx(null, 2) < 0) return error.ComInitFailed;
+    defer CoUninitialize();
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const profile = try std.fs.path.join(gpa, &.{ base, "profile" });
+    defer gpa.free(profile);
+    const final = try std.fs.path.join(gpa, &.{ base, "export ü.bin" });
+    defer gpa.free(final);
+    const app = try gpa.create(App);
+    app.* = .{
+        .gpa = gpa,
+        .io = io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+        .webview_profile = profile,
+    };
+    defer app.destroy();
+
+    const previous = "existing file";
+    const payload: [8192]u8 = @splat('D');
+    const server = try AttachmentServer.init(gpa, &payload);
+    defer server.deinit();
+    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, truncated }{
+        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .truncated,
+    };
+    for (cases) |mode| {
+        errdefer std.debug.print("WebView2 download case: {s}\n", .{@tagName(mode)});
+        try tmp.dir.writeFile(io, .{ .sub_path = "export ü.bin", .data = previous });
+        var probe: Probe = .{ .allow = mode != .deny, .synchronous_cancel = mode == .sync_decline };
+        var url_buf: [128]u8 = undefined;
+        const path = if (mode == .truncated or mode == .close_transfer) AttachmentServer.truncated_route else "/dl";
+        const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}{s}", .{ server.port, path });
+        const window = try app.newWindowImpl(.{
+            .title = "WebView2 download fixture",
+            .visible = false,
+            .content = .{ .page = .{
+                .url = url,
+                .defer_initial_load = true,
+                .on_load_error_ctx = &probe,
+                .on_load_error = Probe.onNavigationError,
+                .download = .{
+                    .ctx = &probe,
+                    .should_download = Probe.should,
+                    .decide_destination = Probe.choose,
+                    .on_complete = Probe.complete,
+                },
+            } },
+        });
+        defer if (app.windows.items.len != 0) window.destroyNow();
+        window.startPages();
+        window.page.?.load(url);
+        if (mode != .deny) {
+            try probe.wait(true);
+            try testing.expect(probe.metadata);
+            const pending = probe.pending.?;
+            switch (mode) {
+                .save, .truncated => pending.choose(final),
+                .decline => pending.cancel(),
+                .sync_decline => {},
+                .close => window.close(),
+                .navigate => {
+                    var next_buf: [128]u8 = undefined;
+                    const next_url = try std.fmt.bufPrint(&next_buf, "http://127.0.0.1:{d}/next", .{server.port});
+                    window.page.?.load(next_url);
+                },
+                .close_transfer => {
+                    pending.choose(final);
+                    window.close();
+                },
+                .deny => unreachable,
+            }
+            if (mode == .truncated) {
+                const before = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(128));
+                defer gpa.free(before);
+                try testing.expectEqualStrings(previous, before);
+                server.releaseTruncated();
+            }
+            try probe.wait(false);
+            pending.choose(final);
+        } else try probe.wait(false);
+        runFor(0.05);
+        try testing.expectEqual(@as(usize, 1), probe.count);
+        try testing.expectEqual(@as(?types.PageDownloadStatus, switch (mode) {
+            .save => .finished,
+            .truncated => .failed,
+            else => .cancelled,
+        }), probe.status);
+        const installed = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(payload.len + 1));
+        defer gpa.free(installed);
+        try testing.expectEqualStrings(if (mode == .save) &payload else previous, installed);
+    }
+}

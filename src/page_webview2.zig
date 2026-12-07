@@ -13,6 +13,7 @@ const handlers = @import("page_webview2_handlers.zig");
 const target = @import("page_webview2_target.zig");
 const dock = @import("page_webview2_dock.zig");
 const nav = @import("page_webview2_nav.zig");
+const download = @import("page_webview2_download.zig");
 const page = @import("page.zig");
 const page_request = @import("page_request.zig");
 const window_mod = @import("windows/window.zig");
@@ -56,10 +57,11 @@ pub const Page = struct {
     token_resource: i64 = 0,
     token_message: i64 = 0,
     token_nav: i64 = 0,
-    token_nav_start: i64 = 0,
+    token_nav_start: ?i64 = null,
+    downloads: download.Tracker = .{},
     pending_req: page_request.PendingState = .{},
     scope: page_request.ActiveScope = .{},
-    /// Set when `allow_request` is active and filter registration failed.
+    /// An opted-in backend policy could not be installed.
     filter_blocked: bool = false,
     /// Docked in a native-UI window (`Window.dockPage`): placed by the app
     /// (`setFrame`) rather than covering the client area.
@@ -170,6 +172,7 @@ pub const Page = struct {
         if (self.docked) window.undock(self);
         if (window.page == self) window.page = null;
         self.endHiddenShow();
+        self.downloads.close(self.queue.gpa);
         // The Window may disappear now. Only on-stack operations keep the
         // page and its COM references until they unwind; they check dead
         // after every potentially reentrant call before using the Window.
@@ -191,7 +194,7 @@ pub const Page = struct {
             if (self.token_resource != 0) _ = wv.WebView.removeWebResourceRequested(v, self.token_resource);
             if (self.token_message != 0) _ = wv.WebView.removeWebMessageReceived(v, self.token_message);
             if (self.token_nav != 0) _ = wv.WebView.removeNavigationCompleted(v, self.token_nav);
-            if (self.token_nav_start != 0) _ = wv.WebView.removeNavigationStarting(v, self.token_nav_start);
+            if (self.token_nav_start) |token| _ = wv.WebView.removeNavigationStarting(v, token);
             v.release();
         }
         if (self.controller) |c| {
@@ -301,6 +304,8 @@ pub const Page = struct {
         if (!self.enter()) return;
         defer self.leave();
         if (self.filter_blocked) return;
+        self.downloads.cancelAll();
+        if (self.queue.dead) return;
         self.scope.clear(self.queue.gpa);
         if (self.webview == null) {
             self.pending_req.submitUrl(self.queue.gpa, url) catch {};
@@ -314,6 +319,8 @@ pub const Page = struct {
         defer self.leave();
         if (self.filter_blocked) return error.NoPage;
         try page_request.validate(req);
+        self.downloads.cancelAll();
+        if (self.queue.dead) return error.NoPage;
         if (self.webview == null) return self.pending_req.submitRequest(self.queue.gpa, req);
         return nav.loadNow(Page, self, req);
     }
@@ -458,9 +465,21 @@ pub const Page = struct {
         } else |_| {}
         if (self.queue.dead) return;
         if (self.makeHandler(handlers.NavigationStarting)) |h| {
-            if (wv.WebView.addNavigationStarting(v, h, &self.token_nav_start) < 0) self.token_nav_start = 0;
+            var token: i64 = 0;
+            if (wv.WebView.addNavigationStarting(v, h, &token) >= 0) self.token_nav_start = token;
             _ = wv.Com.release(h);
         } else |_| {}
+        if (self.queue.dead) return;
+
+        if (self.queue.options.download != null) {
+            if (self.token_nav_start != 0) self.downloads.attach(self, v) catch {
+                self.downloadsUnavailable();
+                return;
+            } else {
+                self.downloadsUnavailable();
+                return;
+            }
+        }
         if (self.queue.dead) return;
 
         // The bridge, before the page's own scripts run. On the heap: the
@@ -479,6 +498,13 @@ pub const Page = struct {
             self.pending_flush = false;
             window_mod.postFlush(self);
         }
+    }
+
+    fn downloadsUnavailable(self: *Page) void {
+        if (self.queue.dead) return;
+        self.filter_blocked = true;
+        self.pending_req.close(self.queue.gpa);
+        nav.reportError(self, self.queue.current_url, "WebView2 download interception is unavailable");
     }
 
     /// Places a docked page (points, the window's client coordinates). Call

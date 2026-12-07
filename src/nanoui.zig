@@ -281,6 +281,7 @@ test {
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
             _ = @import("windows/tests_webview2_security.zig");
+            _ = @import("windows/tests_webview2_download.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);
