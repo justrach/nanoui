@@ -176,7 +176,8 @@ const Picker = struct {
         }
         const input = s.composition.begin(c);
         // The Escape shortcut also takes Android's Back.
-        if (input.quiet()) if (nanoui.kit.picker.keys(c, .{ .consume = true })) |intent| switch (intent) {
+        const query_focused = c.focus != 0 and c.focus == s.query.last_id;
+        if (input.quiet()) if (nanoui.kit.picker.keys(c, .{ .activate = query_focused, .consume = true })) |intent| switch (intent) {
             .dismiss => return s.close(c),
             .activate => if (s.count != 0) return s.choose(c, s.results[s.selected]),
             .next => if (s.count != 0) {
@@ -187,7 +188,7 @@ const Picker = struct {
             },
         };
         const result = ui.textField(c, &s.query, .{ .placeholder = "Search collections", .width = .fill });
-        const field = c.focus;
+        const field = s.query.last_id;
         _ = s.composition.end(c, &s.query);
         if (result.changed) s.update();
         if (s.count == 0) ui.label(c, "No matching collections");
@@ -288,6 +289,13 @@ test "picker composes a query, chooses by keyboard and returns focus" {
     tester.settle(3);
     try std.testing.expect(!s.open);
     try std.testing.expectEqual(s.trigger, tester.ctx.focus);
+
+    try tester.clickText("Choose collection");
+    for (0..s.count + 1) |_| tester.key(.tab);
+    tester.key(.enter);
+    tester.settle(3);
+    try std.testing.expect(!s.open);
+    try std.testing.expectEqual(@as(?usize, 3), s.chosen);
 
     try tester.clickText("Choose collection");
     try tester.clickText("Cancel");
