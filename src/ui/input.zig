@@ -153,6 +153,8 @@ pub const FocusedText = struct {
     caret: usize,
     anchor: usize,
     marked: ?[2]usize,
+    /// The wrapping geometry used by the text area for visual commands.
+    area: ?struct { style: types.TextStyle, width: f32 } = null,
     /// Where the caret is drawn, in view points.
     caret_rect: types.Rect,
     /// While composing: where the input method's selected clause (or the

@@ -7,6 +7,7 @@ const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const ctx_mod = @import("context.zig");
 const textfield = @import("textfield.zig");
+const textarea = @import("textarea.zig");
 const Surface = @import("surface.zig").Surface;
 
 const NSRange = extern struct { location: usize, length: usize };
@@ -61,17 +62,36 @@ pub const Queue = struct {
         q.text.deinit();
     }
 
-    /// Applies `op` to a copy of the focused field `base`, as the frame
-    /// will to the field itself.
-    pub fn preview(q: *Queue, base: ?ctx_mod.FocusedText, multiline: bool, op: ctx_mod.TextOp) void {
-        const f = q.pending orelse base orelse return;
-        if (q.pending == null and q.text.replace(0, q.text.buf.items.len, f.text) != f.text.len) return;
+    /// Applies `op` to a copy of the focused field as the frame will.
+    pub fn preview(q: *Queue, c: *ctx_mod.Context, op: ctx_mod.TextOp) void {
+        const f = q.pending orelse c.focused_text orelse return;
+        if (q.pending == null) {
+            if (q.text.replace(0, q.text.buf.items.len, f.text) != f.text.len) return;
+            const live = c.edits.get(f.id);
+            q.edit.wrap_end = if (live) |e| e.wrap_end else null;
+            q.edit.vertical_goal = if (live) |e| e.vertical_goal else null;
+        }
         q.edit.caret = f.caret;
         q.edit.anchor = f.anchor;
         q.edit.marked = f.marked;
         var r: textfield.Result = .{};
-        textfield.apply(&q.text, &q.edit, op, .{ .multiline = multiline }, .{ .write = ignoreCopy }, &r);
-        q.pending = .{ .id = f.id, .text = q.text.text(), .caret = q.edit.caret, .anchor = q.edit.anchor, .marked = q.edit.marked, .caret_rect = f.caret_rect };
+        const visual = if (f.area) |area|
+            op == .command and textarea.visualCommand(c, &q.text, &q.edit, area.style, area.width, op.command, &r)
+        else
+            false;
+        if (!visual) {
+            if (f.area != null) textarea.resetForOp(&q.edit, op);
+            textfield.apply(&q.text, &q.edit, op, .{ .multiline = c.focused_multiline }, .{ .write = ignoreCopy }, &r);
+        }
+        q.pending = .{
+            .id = f.id,
+            .text = q.text.text(),
+            .caret = q.edit.caret,
+            .anchor = q.edit.anchor,
+            .marked = q.edit.marked,
+            .caret_rect = f.caret_rect,
+            .area = f.area,
+        };
     }
 
     /// The focused field as the input method should see it now.
@@ -86,7 +106,7 @@ fn push(s: *Surface, op: ctx_mod.TextOp) void {
     logOp(op);
     s.text_queue.ops.append(s.gpa, op) catch return;
     if (!s.text_queue.collecting) return flush(s);
-    s.text_queue.preview(s.ctx.focused_text, s.ctx.focused_multiline, op);
+    s.text_queue.preview(&s.ctx, op);
 }
 
 fn focusedOf(s: *Surface) ?ctx_mod.FocusedText {
@@ -458,10 +478,14 @@ test "the input method's questions see what it set in the same event" {
     var q: Queue = .init(t.allocator);
     defer q.deinit(t.allocator);
     const base: ctx_mod.FocusedText = .{ .id = 1, .text = "emacs ", .caret = 6, .anchor = 6, .marked = null, .caret_rect = .{} };
+    var ts: @import("text.zig").TextSystem = undefined;
+    var c: ctx_mod.Context = .init(t.allocator, &ts);
+    defer c.deinit();
+    c.focused_text = base;
     // ふくすう becomes 複数, committed; ぎょう is composed, all selected.
-    q.preview(base, false, .{ .set_marked = .{ .text = "ふくすう", .sel_start = 12, .sel_len = 0 } });
-    q.preview(base, false, .{ .insert = "複数" });
-    q.preview(base, false, .{ .set_marked = .{ .text = "ぎょう", .sel_start = 0, .sel_len = 9 } });
+    q.preview(&c, .{ .set_marked = .{ .text = "ふくすう", .sel_start = 12, .sel_len = 0 } });
+    q.preview(&c, .{ .insert = "複数" });
+    q.preview(&c, .{ .set_marked = .{ .text = "ぎょう", .sel_start = 0, .sel_len = 9 } });
     const f = q.focused(base).?;
     try t.expectEqualStrings("emacs 複数ぎょう", f.text);
     try t.expectEqual(@as(?[2]usize, .{ 12, 21 }), f.marked);
@@ -470,4 +494,39 @@ test "the input method's questions see what it set in the same event" {
     // The frame ran them: the field's own state answers again.
     q.pending = null;
     try t.expectEqualStrings("emacs ", q.focused(base).?.text);
+}
+
+test "AppKit input preview uses the same soft row as the text area" {
+    const t = std.testing;
+    const ui = @import("ui.zig");
+    const Field = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 28 } });
+        }
+    };
+    var s: Field = .{};
+    defer s.buf.deinit();
+    s.buf.set("0123456789");
+    s.buf.focus();
+    var tester: ui.Tester = undefined;
+    try tester.init(t.allocator, .init(&s, Field.view), .{});
+    defer tester.deinit();
+    tester.settle(0.1);
+
+    var q: Queue = .init(t.allocator);
+    defer q.deinit(t.allocator);
+    const ops: []const ctx_mod.TextOp = &.{
+        .{ .command = .move_line_end },
+        .{ .command = .delete_to_line_end },
+    };
+    for (ops) |op| q.preview(&tester.ctx, op);
+    tester.textOps(ops);
+    const rendered = tester.ctx.focused_text.?;
+    const pending = q.pending.?;
+    try t.expectEqualStrings("0123456789", pending.text);
+    try t.expect(pending.caret > 0 and pending.caret < pending.text.len);
+    try t.expectEqualStrings(rendered.text, pending.text);
+    try t.expectEqual(rendered.caret, pending.caret);
+    try t.expectEqual(rendered.anchor, pending.anchor);
 }
