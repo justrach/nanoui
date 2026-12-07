@@ -146,6 +146,7 @@ fn ended(source: objc.Object, _: objc.SEL, _: objc.Object, _: objc.CGPoint, oper
 }
 
 test "outbound page file drag rejects an invalid batch before AppKit" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     try std.testing.expectError(error.FileDragCount, validatePaths(std.testing.io, &.{}));
     const oversized: [max_files + 1][]const u8 = @splat("/tmp/prepared.epub");
     try std.testing.expectError(error.FileDragCount, validatePaths(std.testing.io, &oversized));
@@ -154,6 +155,7 @@ test "outbound page file drag rejects an invalid batch before AppKit" {
 }
 
 test "outbound page file drag delivers the native result once while its owner lives" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const Probe = struct {
         calls: usize = 0,
         token: u64 = 0,
@@ -191,6 +193,7 @@ test "outbound page file drag delivers the native result once while its owner li
 }
 
 test "outbound page file drag releases the slot when AppKit refuses to start" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const Probe = struct {
         fn decline(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, _: objc.Object) callconv(.c) ?objc.Object {
             return null;
@@ -221,6 +224,7 @@ test "outbound page file drag releases the slot when AppKit refuses to start" {
 }
 
 test "outbound page file drag rejects an offer captured during a previous press" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const Page = @import("page_webkit.zig").Page;
     var page: Page = undefined;
     page.queue.dead = false;
@@ -246,6 +250,7 @@ test "outbound page file drag rejects an offer captured during a previous press"
 }
 
 test "outbound page file drag does not expose a press that has been released" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const Page = @import("page_webkit.zig").Page;
     var page: Page = undefined;
     page.queue.dead = false;
@@ -255,6 +260,7 @@ test "outbound page file drag does not expose a press that has been released" {
 }
 
 test "outbound page file drag requires every path to be an existing regular file" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -272,6 +278,7 @@ test "outbound page file drag requires every path to be an existing regular file
 }
 
 test "outbound page file drag navigation invalidates the press alongside download delegation" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const Page = @import("page_webkit.zig").Page;
     const nav = @import("page_webkit_nav.zig");
     const pool = objc.Pool.push();
