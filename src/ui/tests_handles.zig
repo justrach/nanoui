@@ -79,6 +79,17 @@ fn types_y(p: anytype) f32 {
     return p.y;
 }
 
+test "dragging the start handle holds the far endpoint in either selection direction" {
+    const e: handles.Ends = .{ .start = .{ .x = 30, .y = 30, .w = 0, .h = 20 }, .end = .{ .x = 70, .y = 30, .w = 0, .h = 20 } };
+    const drag = handles.Drag.begin(e, .{ .x = 28, .y = 45 }).?;
+    try testing.expectEqual(handles.Which.start, drag.which);
+    try testing.expectEqual(@as(f32, 40), drag.position(.{ .x = 38, .y = 45 }).x);
+    const f: @import("input.zig").FocusedText = .{ .id = 1, .text = "hello world", .caret = 8, .anchor = 2, .marked = null, .caret_rect = .{} };
+    const range = drag.range(f).select;
+    try testing.expectEqual(@as(usize, 8), range.anchor);
+    try testing.expectEqual(@as(usize, 2), range.caret);
+}
+
 test "the handles are painted: a bar and a knob at each end" {
     var f: Field = .{};
     defer f.buf.deinit();
@@ -152,15 +163,4 @@ test "a selection across texts has its ends in both" {
     t.frame();
     const e = handles.ends(&t.ctx).?;
     try testing.expect(e.end.?.y > e.start.?.y);
-}
-
-test "dragging the start handle holds the far endpoint in either selection direction" {
-    const e: handles.Ends = .{ .start = .{ .x = 30, .y = 30, .w = 0, .h = 20 }, .end = .{ .x = 70, .y = 30, .w = 0, .h = 20 } };
-    const drag = handles.Drag.begin(e, .{ .x = 28, .y = 45 }).?;
-    try testing.expectEqual(handles.Which.start, drag.which);
-    try testing.expectEqual(@as(f32, 40), drag.position(.{ .x = 38, .y = 45 }).x);
-    const f: @import("input.zig").FocusedText = .{ .id = 1, .text = "hello world", .caret = 8, .anchor = 2, .marked = null, .caret_rect = .{} };
-    const range = drag.range(f).select;
-    try testing.expectEqual(@as(usize, 8), range.anchor);
-    try testing.expectEqual(@as(usize, 2), range.caret);
 }

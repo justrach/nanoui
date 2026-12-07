@@ -182,7 +182,6 @@ pub const Surface = struct {
         keys.deliverPending(&self.keys, &c.input);
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
-        if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
         if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
             self.theme_chosen = c.theme_chosen;
             // Rebuild on the next frame without delivering this frame's input twice.
@@ -198,6 +197,7 @@ pub const Surface = struct {
         // this one since: the frame waits for it to show again.
         const app = self.app;
         if (self.canDraw()) {
+            if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
             if (self.present()) app.barsFor(!c.theme.dark);
         } else self.pending = true;
         self.in_frame = false;
