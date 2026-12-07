@@ -66,26 +66,6 @@ const Tall = struct {
     }
 };
 
-test "the keyboard coming up scrolls the field's caret above it" {
-    var s: Tall = .{};
-    defer s.buf.deinit();
-    var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&s, Tall.view), .{ .width = 300, .height = 600 });
-    defer t.deinit();
-    try t.clickText("Type");
-    // A keyboard over the bottom 300 points: the caret moves above y 300.
-    s.kb = 300;
-    t.frame();
-    try testing.expect(@import("scroll.zig").revealCaret(&t.ctx, 300));
-    // The caret's place comes from the frame before's layout.
-    t.frame();
-    t.frame();
-    const r = t.ctx.focused_text.?.caret_rect;
-    try testing.expect(r.y + r.h <= 300 and r.y > 0);
-    // Already above it: nothing to do.
-    try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
-}
-
 test "a deferred edit cannot replace another field after focus changes" {
     const Fields = struct {
         a: ui.TextBuffer = .{},
@@ -117,4 +97,24 @@ test "a deferred edit cannot replace another field after focus changes" {
     t.ctx.input.ops_field = s.b.last_id;
     t.textOps(&.{ .{ .command = .select_all }, .{ .insert = "new IME text" } });
     try testing.expectEqualStrings("new IME text", s.b.text());
+}
+
+test "the keyboard coming up scrolls the field's caret above it" {
+    var s: Tall = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Tall.view), .{ .width = 300, .height = 600 });
+    defer t.deinit();
+    try t.clickText("Type");
+    // A keyboard over the bottom 300 points: the caret moves above y 300.
+    s.kb = 300;
+    t.frame();
+    try testing.expect(@import("scroll.zig").revealCaret(&t.ctx, 300));
+    // The caret's place comes from the frame before's layout.
+    t.frame();
+    t.frame();
+    const r = t.ctx.focused_text.?.caret_rect;
+    try testing.expect(r.y + r.h <= 300 and r.y > 0);
+    // Already above it: nothing to do.
+    try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }
