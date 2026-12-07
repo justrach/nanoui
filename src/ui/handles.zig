@@ -21,8 +21,9 @@ const reach_y: f32 = 14;
 pub fn ends(c: *const Context) ?Ends {
     if (c.focused_text) |f| if (f.ends) |e| {
         const field = f.selection_viewport orelse return .{ .start = e[0], .end = e[1] };
+        const target = f.selection_hit orelse f.id;
         const viewport = for (c.hits.items) |hit| {
-            if (hit.id == f.id and !hit.scroll and !hit.scroll_x) break field.intersect(hit.rect);
+            if (hit.id == target and !hit.scroll and !hit.scroll_x) break field.intersect(hit.rect);
         } else return null;
         if (viewport.w <= 0 or viewport.h <= 0) return null;
         const start = visibleEnd(e[0], viewport);
@@ -64,6 +65,39 @@ pub fn at(e: Ends, p: types.Point) ?Which {
 pub fn grip(e: Ends, which: Which) ?types.Point {
     const r = (if (which == .start) e.start else e.end) orelse return null;
     return .{ .x = r.x, .y = r.y + r.h / 2 };
+}
+
+/// A handle keeps the point on the caret under the initial finger offset.
+pub const Drag = struct {
+    which: Which,
+    offset: types.Point,
+
+    pub fn begin(e: Ends, p: types.Point) ?Drag {
+        const which = at(e, p) orelse return null;
+        const g = grip(e, which) orelse return null;
+        return .{ .which = which, .offset = .{ .x = g.x - p.x, .y = g.y - p.y } };
+    }
+
+    pub fn position(drag: Drag, p: types.Point) types.Point {
+        return .{ .x = p.x + drag.offset.x, .y = p.y + drag.offset.y };
+    }
+
+    /// The stationary end becomes the anchor, independently of selection direction.
+    pub fn range(drag: Drag, f: @import("input.zig").FocusedText) @import("input.zig").TextOp {
+        const lo = @min(f.caret, f.anchor);
+        const hi = @max(f.caret, f.anchor);
+        return .{ .select = if (drag.which == .start) .{ .anchor = hi, .caret = lo } else .{ .anchor = lo, .caret = hi } };
+    }
+};
+
+/// A hold becomes a double press only over a field or selectable text.
+pub fn overText(c: *const Context) bool {
+    if (c.focused_text) |f| {
+        if (c.hot == f.id) return true;
+        if (f.selection_hit) |id| if (c.hot == id) return true;
+    }
+    for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
+    return false;
 }
 
 /// The handles, over everything else in the frame.

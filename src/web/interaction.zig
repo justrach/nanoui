@@ -104,6 +104,7 @@ export fn nanoui_web_text(id: u64, len: usize, cut: bool) void {
         s.text_op[0] = .{ .insert = bytes };
     }
     s.ctx.input.ops = &s.text_op;
+    s.ctx.input.ops_field = id;
     s.requestFrame();
 }
 

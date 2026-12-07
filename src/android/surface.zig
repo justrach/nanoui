@@ -175,14 +175,11 @@ pub const Surface = struct {
         self.in_frame = true;
         const c = &self.ctx;
         const now = clock.now();
+        touch.hold(self, now);
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         c.safe_area = self.safeArea();
-        // The IME's text, made into the focused field's text this frame.
-        if (self.keys.sync_pending) {
-            c.input.ops = self.keys.sync_ops[0..2];
-            self.keys.sync_pending = false;
-        }
+        keys.deliverPending(&self.keys, &c.input);
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
         if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
@@ -196,6 +193,7 @@ pub const Surface = struct {
             if (self.depth == 0) self.free();
             return;
         }
+        if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
         // A dialog waited inside the frame, and another window may cover
         // this one since: the frame waits for it to show again.
         const app = self.app;
@@ -208,9 +206,10 @@ pub const Surface = struct {
         if (more or self.pending) app.wantFrame() else if (c.frame_in) |s| app.wantFrameIn(s);
         if (!c.animating) self.last_frame_time = 0;
         // After the pace: the keyboard coming or going changes the insets.
-        keys.syncFocus(self);
-        // And the keyboard's text and the focused field's, kept in step.
-        keys.syncText(self);
+        if (self.window.shown) {
+            keys.syncFocus(self);
+            keys.syncText(self);
+        }
     }
 
     /// The app's view inside the safe area; the view sees none left.
@@ -304,6 +303,7 @@ pub const Surface = struct {
 
     /// The app went to the background: what moves stops, to go on later.
     pub fn stopMotion(self: *Surface) void {
+        self.touch.hold_until = null;
         self.touch.stop();
         self.pending = true;
     }

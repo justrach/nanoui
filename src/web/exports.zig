@@ -106,10 +106,11 @@ export fn nanoui_web_key(kind: u32, code: u32, mods: u32, typed: u32) void {
             Sc.f(1)...Sc.f(12) => @fromBackingInt(@intCast(@backingInt(Key.f1) + shortcut.key - Sc.f(1))),
             else => null,
         };
-        if (c.focused_text != null) {
+        if (c.focused_text) |field| {
             if ((shortcut.ctrl or shortcut.cmd) and !shortcut.alt and !shortcut.shift and shortcut.key == 'a') {
                 s.text_op[0] = .{ .command = .select_all };
                 c.input.ops = &s.text_op;
+                c.input.ops_field = field.id;
             } else if (typed != 0 and !shortcut.ctrl) {
                 const len = std.unicode.utf8Encode(@intCast(typed), &s.key_text) catch 0;
                 c.input.chars = s.key_text[0..len];
