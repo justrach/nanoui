@@ -319,3 +319,38 @@ test "wrapped text aligns each line within its assigned width" {
     }
     try testing.expect(end[1] - start[1] > end[0] - start[0]);
 }
+
+test "the painted width aligns a rich ellipsized line" {
+    const Scene = struct {
+        align_end: bool = false,
+        fn view(s: *@This(), c: *ui.Context) void {
+            ui.richText(c, "Variable width\nThe next line", &.{.{ .start = 0, .end = 14, .mono = true }}, .{
+                .wrap = true,
+                .max_lines = 1,
+                .text_align = if (s.align_end) .end else .start,
+            });
+        }
+        fn left(t: *const ui.Tester) f32 {
+            const glyph = @import("gpu.zig").Kind.text;
+            var x = std.math.inf(f32);
+            for (t.instances.items) |i| if (i.kind == glyph) {
+                x = @min(x, i.rect[0]);
+            };
+            return x;
+        }
+    };
+    var scene: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 210, .height = 70, .scale = 1 });
+    defer t.deinit();
+    const start = Scene.left(&t);
+    scene.align_end = true;
+    t.frame();
+    const n = for (t.ctx.nodes.items) |node| {
+        if (node.content == .text) break node;
+    } else return error.MissingText;
+    const painted = n.content.text;
+    const line = painted.lines[0];
+    const shaped = @import("rich.zig").layout(t.text, painted.str[line.start..line.end], painted.style, painted.spans, line.start);
+    try testing.expectApproxEqAbs(n.rect.w - shaped.width, Scene.left(&t) - start, 1.0);
+}

@@ -359,13 +359,7 @@ fn paintText(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, n: *c
     if (t.style.wrap) {
         for (t.lines, 0..) |l, i| {
             const y = inner.y + lh * @as(f32, @floatFromInt(i));
-            const space = @max(0, inner.w - l.width);
-            const x = inner.x + switch (t.style.text_align) {
-                .start => 0,
-                .center => space / 2,
-                .end => space,
-            };
-            textRun(c, out, t.*, l.start, l.end, x, y, f, lh, clip4, opacity, sel, inner_right, moving);
+            textRunLimit(c, out, t.*, l.start, l.end, inner.x, y, f, lh, clip4, opacity, sel, null, inner_right, moving, inner.w);
         }
     } else if (t.style.truncate != .none) {
         truncated(c, out, t.*, inner, inner_right, f, lh, clip4, opacity, sel, moving);
@@ -402,7 +396,7 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
     if (lay.width <= inner.w + 0.5) return textRun(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, inner_right, moving);
     if (t.style.truncate == .fade) {
         const limit: Limit = .{ .end = inner.x + inner.w, .fade = @min(t.style.fade_width, inner.w / 2) };
-        return textRunLimit(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving);
+        return textRunLimit(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving, null);
     }
     const ellipsis = "\u{2026}";
     const room = inner.w - c.text.width(ellipsis, t.style);
@@ -418,11 +412,11 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
     while (cut > 0 and t.str[cut - 1] == ' ') cut -= 1;
     if (cut > 0) cut_x = c.text.layout(t.str[0..cut], t.style).width;
     const limit: Limit = .{ .end = inner.x + inner.w };
-    if (cut > 0) textRunLimit(c, out, t, 0, cut, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving);
+    if (cut > 0) textRunLimit(c, out, t, 0, cut, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving, null);
     var dots = t;
     dots.str = ellipsis;
     dots.spans = &.{};
-    textRunLimit(c, out, dots, 0, ellipsis.len, inner.x + cut_x, inner.y, f, lh, clip4, opacity, null, limit, inner_right, moving);
+    textRunLimit(c, out, dots, 0, ellipsis.len, inner.x + cut_x, inner.y, f, lh, clip4, opacity, null, limit, inner_right, moving, null);
 }
 
 /// Draws bytes [start, end) of `t`, each glyph in its span's color.
@@ -431,14 +425,14 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
 const Sel = struct { id: u64, index: u32, x0: f32, x1: f32 };
 
 fn textRun(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, start: usize, end: usize, x: f32, y: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, inner_right: f32, moving: bool) void {
-    textRunLimit(c, out, t, start, end, x, y, f, lh, clip4, opacity, sel, null, inner_right, moving);
+    textRunLimit(c, out, t, start, end, x, y, f, lh, clip4, opacity, sel, null, inner_right, moving, null);
 }
 
-fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, start: usize, end: usize, x: f32, y: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, limit: ?Limit, inner_right: f32, moving: bool) void {
+fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, start: usize, end: usize, origin_x: f32, y: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, limit: ?Limit, inner_right: f32, moving: bool, wrap_width: ?f32) void {
     const style = t.style;
     // Cull lines wholly above or below the clip before shaping them; a
     // selectable one still counts for where the pointer is.
-    if (y > clip4[3] or y + lh < clip4[1] or x > clip4[2]) {
+    if (y > clip4[3] or y + lh < clip4[1] or origin_x > clip4[2]) {
         if (sel) |s| if (y + lh <= c.input.mouse.y) {
             c.selection.below = .{ .id = s.id, .at = end };
             const count: u32 = @intCast(c.selection.next_order.count());
@@ -446,10 +440,17 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
                 g.value_ptr.* = count;
             };
         };
-        if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or x > clip4[2]) return;
+        if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or origin_x > clip4[2]) return;
     }
     const styled = t.spans.len > 0 and rich.styled(t.spans);
     const lay = t.cut_lay orelse if (styled) rich.layout(c.text, t.str[start..end], style, t.spans, start) else c.text.layout(t.str[start..end], style);
+    // The paint layout can differ from the paragraph advances used to wrap it.
+    const space = if (wrap_width) |w| @max(0, w - lay.width) else 0;
+    const x = origin_x + switch (style.text_align) {
+        .start => 0,
+        .center => space / 2,
+        .end => space,
+    };
     if (lay.glyphs.len == 0 or x + lay.width < clip4[0]) return;
     const scale = c.scale;
     // The line's extra height (its leading) goes half above, half below.
