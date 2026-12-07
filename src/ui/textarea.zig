@@ -242,14 +242,33 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         c.focused_multiline = true;
         c.focused_password = false;
         const r = it.rect orelse types.Rect{};
+        const origin: types.Point = .{ .x = r.x + pad.left, .y = r.y + pad.top - e.scroll_y };
         c.focused_text = .{
             .id = it.id,
             .text = s,
             .caret = e.caret,
             .anchor = e.anchor,
             .marked = e.marked,
-            .caret_rect = .{ .x = r.x + pad.left + caret_x, .y = r.y + pad.top + caret_y - e.scroll_y, .w = 1.5, .h = lh },
+            .caret_rect = .{ .x = origin.x + caret_x, .y = origin.y + caret_y, .w = 1.5, .h = lh },
+            .ends = if (hi > lo and it.rect != null) selectionEnds(c, s, style, lines, lo, hi, origin, lh) else null,
+            .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
         };
     }
     return result;
+}
+
+fn selectionEnds(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, origin: types.Point, lh: f32) [2]types.Rect {
+    var out: [2]types.Rect = undefined;
+    for ([2]usize{ lo, hi }, &out) |at, *rect| {
+        var row = lineAt(lines, at);
+        // The high endpoint belongs to the last selected row. At a soft
+        // wrap its byte also begins the next row, which has no selection.
+        if (at == hi and row > 0 and lines[row].start == at and lines[row - 1].end == at) row -= 1;
+        rect.* = .{
+            .x = origin.x + caretX(c, s, style, lines[row], at),
+            .y = origin.y + @as(f32, @floatFromInt(row)) * lh,
+            .h = lh,
+        };
+    }
+    return out;
 }
