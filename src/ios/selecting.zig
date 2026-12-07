@@ -12,6 +12,7 @@ const handles = @import("../ui/handles.zig");
 const haptics = @import("../basics/haptics.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
+const SelectionChange = @import("textinput.zig").SelectionChange;
 
 extern "c" fn objc_getClass(name: [*:0]const u8) ?objc.Class;
 
@@ -106,6 +107,9 @@ fn select(s: *Surface, p: types.Point) void {
     c.input.mouse = p;
     c.updateHot();
     if (!overText(s)) return;
+    const change = SelectionChange.begin(s);
+    defer if (change) |f| f.end(s);
+    if (s.dead) return;
     c.input.click_count = 2;
     c.input.pressed = true;
     s.frame();
@@ -129,6 +133,9 @@ pub fn takeHandle(s: *Surface, p: types.Point) bool {
     st.offset = .{ .x = grip.x - p.x, .y = grip.y - p.y };
     const c = &s.ctx;
     if (c.focused_text) |f| if (f.ends != null) {
+        const change = SelectionChange.begin(s);
+        defer if (change) |notification| notification.end(s);
+        if (s.dead) return true;
         // The other end stays. Shift keeps it, as a mouse's Shift-click does.
         const lo = @min(f.caret, f.anchor);
         const hi = @max(f.caret, f.anchor);
@@ -162,6 +169,9 @@ pub fn moved(s: *Surface, p: types.Point) bool {
     const st = &s.selecting;
     moveLoupe(s, p);
     if (st.handle == null) return false;
+    const change = SelectionChange.begin(s);
+    defer if (change) |f| f.end(s);
+    if (s.dead) return true;
     const c = &s.ctx;
     c.input.mouse = .{ .x = p.x + st.offset.x, .y = p.y + st.offset.y };
     c.updateHot();

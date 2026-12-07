@@ -19,6 +19,8 @@ pub const State = struct {
     told: Snapshot = .{},
     /// Inside an edit UIKit made (or the keyboard's keys): not news to it.
     editing: bool = false,
+    /// A native selection gesture is between its delegate callbacks.
+    selecting: bool = false,
 
     pub fn deinit(st: *State) void {
         if (st.tokenizer) |t| objc.release(t);
@@ -358,6 +360,32 @@ fn snapshot(s: *Surface) Snapshot {
     return .{ .id = f.id, .len = f.text.len, .hash = std.hash.Wyhash.hash(0, f.text), .caret = f.caret, .anchor = f.anchor };
 }
 
+pub const SelectionChange = struct {
+    delegate: objc.Object,
+    input_view: objc.Object,
+
+    /// UIKit can synchronously ask for the old range in selectionWillChange.
+    pub fn begin(s: *Surface) ?SelectionChange {
+        const st = &s.keys.text;
+        if (st.editing or st.selecting or s.ctx.focused_text == null) return null;
+        const d = st.delegate orelse return null;
+        const v = s.keys.input orelse return null;
+        const change: SelectionChange = .{ .delegate = objc.retain(d), .input_view = objc.retain(v) };
+        st.selecting = true;
+        objc.msg(void, d, "selectionWillChange:", .{v});
+        return change;
+    }
+
+    pub fn end(change: SelectionChange, s: *Surface) void {
+        defer objc.release(change.delegate);
+        defer objc.release(change.input_view);
+        const st = &s.keys.text;
+        st.selecting = false;
+        if (!s.dead and st.delegate == change.delegate and s.keys.input == change.input_view)
+            objc.msg(void, change.delegate, "selectionDidChange:", .{change.input_view});
+    }
+};
+
 /// After a frame: text or a selection the field changed itself (the app
 /// set it, a tap moved the caret) is news to the keyboard, which would
 /// otherwise correct or compose against old text.
@@ -372,7 +400,7 @@ pub fn afterFrame(s: *Surface) void {
     if (now.hash != was.hash or now.id != was.id) {
         objc.msg(void, d, "textWillChange:", .{v});
         objc.msg(void, d, "textDidChange:", .{v});
-    } else {
+    } else if (!s.keys.text.selecting) {
         objc.msg(void, d, "selectionWillChange:", .{v});
         objc.msg(void, d, "selectionDidChange:", .{v});
     }
