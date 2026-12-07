@@ -19,6 +19,7 @@ const Key = input.Key;
 const Surface = @import("surface.zig").Surface;
 
 const max_deferred_keys = 16;
+const DeferredKey = struct { event: Event.Key, field: u64 = 0 };
 
 pub const State = struct {
     /// The text field the keyboard was brought up for (0: none).
@@ -44,7 +45,7 @@ pub const State = struct {
     sync_text: std.ArrayList(u8) = .empty,
 
     /// Editing keys from a visible IME wait for a read requested after the key.
-    deferred_keys: std.ArrayList(Event.Key) = .empty,
+    deferred_keys: std.ArrayList(DeferredKey) = .empty,
     key_read: bool = false,
     key_ready: bool = false,
     replaying: bool = false,
@@ -125,24 +126,24 @@ pub fn handle(s: *Surface, k: Event.Key) void {
         if (k.repeat == 0) s.app.back();
         return;
     }
-    if (s.keys.replaying or s.keys.deferred_keys.items.len != 0 or waitsForIme(s, k)) {
+    const field = editingField(s, k);
+    if (s.keys.replaying or s.keys.deferred_keys.items.len != 0 or (field != 0 and activity.insets.keyboard > 0)) {
         const queue = &s.keys.deferred_keys;
         // A stopped UI thread may never answer. Keep existing key order even
         // when it is generating repeated events faster than we can drain.
         if (queue.items.len == max_deferred_keys) return;
-        queue.append(std.heap.c_allocator, k) catch return;
+        queue.append(std.heap.c_allocator, .{ .event = k, .field = field }) catch return;
         s.app.wantFrame();
         return;
     }
     _ = press(s, k.code, k.device, k.meta);
 }
 
-fn waitsForIme(s: *const Surface, k: Event.Key) bool {
-    if (activity.insets.keyboard <= 0 or s.keys.keyboard_for == 0) return false;
-    if (k.meta & (ndk.META_CTRL_MASK | ndk.META_ALT_MASK | ndk.META_META_MASK) != 0) return false;
-    return switch (keyOf(k.code) orelse return false) {
-        .enter, .backspace, .delete => true,
-        else => false,
+fn editingField(s: *const Surface, k: Event.Key) u64 {
+    if (k.meta & (ndk.META_CTRL_MASK | ndk.META_ALT_MASK | ndk.META_META_MASK) != 0) return 0;
+    return switch (keyOf(k.code) orelse return 0) {
+        .enter, .backspace, .delete => s.keys.keyboard_for,
+        else => 0,
     };
 }
 
@@ -157,7 +158,7 @@ pub fn replayPending(s: *Surface) bool {
     st.key_ready = false;
     st.replaying = true;
     defer st.replaying = false;
-    const event = st.deferred_keys.orderedRemove(0);
+    const event = st.deferred_keys.orderedRemove(0).event;
     applyModifiers(s, event.meta);
     _ = press(s, event.code, event.device, event.meta);
     if (!s.dead) {
@@ -399,7 +400,16 @@ fn discardFieldSync(st: *State) void {
     st.write_in_flight = null;
     st.read_in_flight = null;
     st.sync_field = 0;
-    if (!st.replaying) st.deferred_keys.clearRetainingCapacity();
+    if (st.replaying) {
+        // Only ordinary keys may follow a replayed Return to the next field.
+        var kept: usize = 0;
+        for (st.deferred_keys.items) |key| {
+            if (key.field != 0 and key.field != st.keyboard_for) continue;
+            st.deferred_keys.items[kept] = key;
+            kept += 1;
+        }
+        st.deferred_keys.shrinkRetainingCapacity(kept);
+    } else st.deferred_keys.clearRetainingCapacity();
     st.key_read = false;
     st.key_ready = false;
 }
@@ -450,4 +460,17 @@ test "Android IME stages committed text before a deferred key can replay" {
     try testing.expectEqual(@as(?Key, null), in.key);
     try testing.expectEqual(@as(u64, 0), state.sync_field);
     try testing.expectEqualStrings("cat", state.mirror.items);
+}
+
+test "Android IME discards that editor's queued Backspace when Return moves focus" {
+    const testing = std.testing;
+    var state: State = .{ .keyboard_for = 2, .replaying = true };
+    defer state.deinit(std.heap.c_allocator);
+    try state.deferred_keys.appendSlice(std.heap.c_allocator, &.{
+        .{ .field = 1, .event = .{ .code = 67, .device = 0, .meta = 0, .action = 0, .repeat = 0 } },
+        .{ .event = .{ .code = 29, .device = 0, .meta = 0, .action = 0, .repeat = 0 } },
+    });
+    discardFieldSync(&state);
+    try testing.expectEqual(@as(usize, 1), state.deferred_keys.items.len);
+    try testing.expectEqual(@as(i32, 29), state.deferred_keys.items[0].event.code);
 }
