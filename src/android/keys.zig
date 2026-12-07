@@ -18,6 +18,8 @@ const input = @import("../ui/input.zig");
 const Key = input.Key;
 const Surface = @import("surface.zig").Surface;
 
+const DeferredKey = struct { key: Key, shift: bool };
+
 pub const State = struct {
     /// The text field the keyboard was brought up for (0: none).
     keyboard_for: u64 = 0,
@@ -41,6 +43,11 @@ pub const State = struct {
     sync_ops: [2]ctx_mod.TextOp = undefined,
     sync_text: std.ArrayList(u8) = .empty,
 
+    /// Editing keys from a visible IME wait for a read requested after the key.
+    deferred_keys: std.ArrayList(DeferredKey) = .empty,
+    key_read: bool = false,
+    key_ready: bool = false,
+
     pub fn init(_: std.mem.Allocator) State {
         return .{};
     }
@@ -48,6 +55,7 @@ pub const State = struct {
     pub fn deinit(s: *State, _: std.mem.Allocator) void {
         s.mirror.deinit(std.heap.c_allocator);
         s.sync_text.deinit(std.heap.c_allocator);
+        s.deferred_keys.deinit(std.heap.c_allocator);
     }
 };
 
@@ -109,6 +117,19 @@ pub fn handle(s: *Surface, k: Event.Key) void {
     if (k.code == KEYCODE_BACK) {
         if (k.repeat == 0) s.app.back();
         return;
+    }
+    if (activity.insets.keyboard > 0 and s.keys.keyboard_for != 0 and !s.ctx.input.ctrl and !s.ctx.input.alt) {
+        if (keyOf(k.code)) |key| switch (key) {
+            .enter, .backspace, .delete => {
+                s.keys.deferred_keys.append(std.heap.c_allocator, .{ .key = key, .shift = s.ctx.input.shift }) catch {
+                    _ = press(s, k.code, k.device, k.meta);
+                    return;
+                };
+                s.app.wantFrame();
+                return;
+            },
+            else => {},
+        };
     }
     _ = press(s, k.code, k.device, k.meta);
 }
@@ -231,14 +252,25 @@ pub fn syncFocus(s: *Surface) void {
     }
 }
 
-/// Offer the pending read on a quiet frame, bound to the field that requested it.
+/// IME text and its editing key use separate frames so picker and editor
+/// handlers see the committed bytes before they see Return or Delete.
 pub fn deliverPending(st: *State, in: *input.Input) void {
-    if (st.sync_field == 0 or in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0) return;
-    in.ops = &st.sync_ops;
-    in.ops_field = st.sync_field;
-    st.sync_field = 0;
-    st.mirror.clearRetainingCapacity();
-    st.mirror.appendSliceAssumeCapacity(st.sync_text.items);
+    if (in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0) return;
+    if (st.sync_field != 0) {
+        in.ops = &st.sync_ops;
+        in.ops_field = st.sync_field;
+        st.sync_field = 0;
+        st.mirror.clearRetainingCapacity();
+        st.mirror.appendSliceAssumeCapacity(st.sync_text.items);
+    } else if (st.key_ready and st.deferred_keys.items.len != 0) {
+        const event = st.deferred_keys.orderedRemove(0);
+        st.key_ready = false;
+        in.key = event.key;
+        in.shift = event.shift;
+        in.ctrl = false;
+        in.alt = false;
+        in.cmd = false;
+    }
 }
 
 /// Keeps the hidden EditText and the focused nanoui field in step, so an
@@ -273,6 +305,22 @@ pub fn syncText(s: *Surface) void {
         st.mirror.clearRetainingCapacity();
         st.mirror.appendSliceAssumeCapacity(f.text);
         st.epoch +%= 1;
+        st.key_read = false;
+        return;
+    }
+
+    // A key must wait for a fresh read, even if a background read was queued.
+    // UI-thread jobs run in order, and only the newest ID is accepted.
+    if (st.key_ready) return;
+    if (st.deferred_keys.items.len != 0 and !st.key_read and st.sync_field == 0) {
+        if (ime.requestRead()) |id| {
+            st.read_in_flight = id;
+            st.read_epoch = st.epoch;
+            st.key_read = true;
+        } else {
+            st.key_ready = true;
+            s.app.wantFrame();
+        }
         return;
     }
 
@@ -280,6 +328,11 @@ pub fn syncText(s: *Surface) void {
     if (st.read_in_flight) |id| {
         if (ime.takeRead(id)) |read| {
             st.read_in_flight = null;
+            if (st.key_read) {
+                st.key_read = false;
+                st.key_ready = st.read_epoch == st.epoch;
+                if (st.key_ready) s.app.wantFrame();
+            }
             const text = read.text orelse return;
             defer c_alloc.free(text);
             // A read asked before a write is stale: the write's text is
@@ -304,7 +357,7 @@ pub fn syncText(s: *Surface) void {
 
     // Ask the EditText for its text, one read at a time. Every frame: a
     // commit becomes the field within a frame or two, no visible lag.
-    if (st.read_in_flight == null and st.sync_field == 0) {
+    if (st.read_in_flight == null and st.sync_field == 0 and !st.key_ready) {
         st.read_epoch = st.epoch;
         st.read_in_flight = ime.requestRead();
     }
@@ -323,6 +376,9 @@ fn discardFieldSync(st: *State) void {
     st.write_in_flight = null;
     st.read_in_flight = null;
     st.sync_field = 0;
+    st.deferred_keys.clearRetainingCapacity();
+    st.key_read = false;
+    st.key_ready = false;
 }
 
 /// The surface goes: its keyboard with it.
@@ -354,4 +410,29 @@ test "Android IME holds a queued read through a newer edit and keeps its field I
     try testing.expectEqual(@as(usize, 0), event.opsFor(8).len);
     try testing.expectEqualStrings("IME text", event.opsFor(7)[1].insert);
     try testing.expectEqual(@as(u64, 0), state.sync_field);
+}
+
+test "Android IME delivers committed text before the deferred editing key" {
+    const testing = std.testing;
+    var state: State = .{};
+    defer state.deinit(std.heap.c_allocator);
+    try state.deferred_keys.append(std.heap.c_allocator, .{ .key = .enter, .shift = true });
+    var in: input.Input = .{};
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(?Key, null), in.key);
+
+    try state.sync_text.appendSlice(std.heap.c_allocator, "cat");
+    try state.mirror.ensureTotalCapacity(std.heap.c_allocator, state.sync_text.items.len);
+    state.sync_field = 7;
+    state.sync_ops = .{ .{ .command = .select_all }, .{ .insert = state.sync_text.items } };
+    state.key_ready = true;
+    deliverPending(&state, &in);
+    try testing.expectEqualStrings("cat", in.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(?Key, null), in.key);
+
+    in.clearEdges();
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(?Key, .enter), in.key);
+    try testing.expect(in.shift);
+    try testing.expectEqual(@as(usize, 0), in.ops.len);
 }
