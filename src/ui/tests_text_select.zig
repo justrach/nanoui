@@ -85,3 +85,36 @@ test "the keyboard coming up scrolls the field's caret above it" {
     // Already above it: nothing to do.
     try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }
+
+test "a deferred edit cannot replace another field after focus changes" {
+    const Fields = struct {
+        a: ui.TextBuffer = .{},
+        b: ui.TextBuffer = .{},
+
+        fn view(s: *@This(), c: *ui.Context) void {
+            ui.column(c, .{ .gap = 8 });
+            defer ui.end(c);
+            _ = ui.textField(c, &s.a, .{});
+            _ = ui.textArea(c, &s.b, .{});
+        }
+    };
+    var s: Fields = .{};
+    defer s.a.deinit();
+    defer s.b.deinit();
+    s.a.set("alpha");
+    s.b.set("beta");
+    s.a.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Fields.view), .{});
+    defer t.deinit();
+    t.ctx.input.ops_field = s.a.last_id;
+    s.b.focus();
+    t.ctx.focus = s.b.last_id;
+    t.textOps(&.{ .{ .command = .select_all }, .{ .insert = "old IME text" } });
+    try testing.expectEqualStrings("alpha", s.a.text());
+    try testing.expectEqualStrings("beta", s.b.text());
+
+    t.ctx.input.ops_field = s.b.last_id;
+    t.textOps(&.{ .{ .command = .select_all }, .{ .insert = "new IME text" } });
+    try testing.expectEqualStrings("new IME text", s.b.text());
+}
