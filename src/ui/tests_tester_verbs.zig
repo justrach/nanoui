@@ -211,3 +211,17 @@ fn renderHasRing(t: *ui.Tester) !bool {
     }
     return red > 20;
 }
+
+test "focus visibility remains unique during accessibility activation" {
+    var s: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Scene.view), .{ .width = 300, .height = 200, .scale = 1 });
+    defer t.deinit();
+    t.ctx.focus_ring = .{ .color = .hex(0xff0000), .width = 2 };
+    t.key(.tab);
+    try testing.expectEqual([2]bool{ true, false }, s.focus_visible);
+    const second = t.ctx.focusable_ids.items[1];
+    t.ctx.a11yPress(second);
+    t.frame();
+    try testing.expectEqual([2]bool{ false, true }, s.focus_visible);
+}

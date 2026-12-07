@@ -387,6 +387,11 @@ pub const Context = struct {
             hooks.focusCycle(c, c.input.shift);
             c.input.key = null;
         }
+        // Assistive activation targets a control from the previous tree.
+        // Set focus before any control reads it or draws its indicator.
+        if (c.input.a11y_press != 0 and
+            std.mem.indexOfScalar(u64, c.last_focusable_ids.items, c.input.a11y_press) != null)
+            c.focus = c.input.a11y_press;
         scroll_mod.updateScrollbarDrag(c);
         _ = c.arena.reset(.retain_capacity);
         c.textures.clearRetainingCapacity();

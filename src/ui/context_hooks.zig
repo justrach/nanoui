@@ -288,7 +288,6 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
     const released = c.input.released and c.active == id and top and !c.selection.moved;
     // VoiceOver's activation: a click on this box, not on what is under the pointer.
     const a11y_press = id != 0 and c.input.a11y_press == id;
-    if (a11y_press and opts.focusable) c.focus = id;
     const focus_visible = opts.focusable and c.focus == id and c.focus_indicated;
     if (focus_visible and !opts.text) if (c.focus_ring) |ring| {
         n.style.border = ring.color;
