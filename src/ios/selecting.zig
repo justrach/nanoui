@@ -107,10 +107,10 @@ fn select(s: *Surface, p: types.Point) void {
     c.input.mouse = p;
     c.updateHot();
     if (!overText(s)) return;
+    c.input.click_count = 2;
     const change = SelectionChange.begin(s);
     defer if (change) |f| f.end(s);
     if (s.dead) return;
-    c.input.click_count = 2;
     c.input.pressed = true;
     s.frame();
     if (s.dead) return;
