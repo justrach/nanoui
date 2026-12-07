@@ -496,7 +496,7 @@ test "the input method's questions see what it set in the same event" {
     try t.expectEqualStrings("emacs ", q.focused(base).?.text);
 }
 
-test "AppKit input preview uses the same soft row as the text area" {
+test "AppKit input preview uses the same visual line as the text area" {
     const t = std.testing;
     const ui = @import("ui.zig");
     const Field = struct {
@@ -509,6 +509,7 @@ test "AppKit input preview uses the same soft row as the text area" {
     defer s.buf.deinit();
     s.buf.set("0123456789");
     s.buf.focus();
+    s.buf.want_caret = 0;
     var tester: ui.Tester = undefined;
     try tester.init(t.allocator, .init(&s, Field.view), .{});
     defer tester.deinit();
