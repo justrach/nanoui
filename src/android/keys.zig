@@ -330,6 +330,7 @@ pub fn syncText(s: *Surface) void {
         st.mirror.appendSliceAssumeCapacity(f.text);
         st.epoch +%= 1;
         st.key_read = false;
+        st.key_ready = false;
         return;
     }
 
