@@ -27,6 +27,19 @@ test "system word commands handle contractions and Unicode punctuation" {
     t.settle(0.1);
     t.textOps(&.{.{ .command = .delete_word_forward }});
     try testing.expectEqualStrings("", s.buf.text());
+    // A native selection API can place the caret between a base and its mark.
+    s.buf.set("cafe\u{301}");
+    t.textOps(&.{
+        .{ .select = .{ .anchor = 4, .caret = 4 } },
+        .{ .command = .delete_word_backward },
+    });
+    try testing.expectEqualStrings("", s.buf.text());
+    s.buf.set("cafe\u{301} next");
+    t.textOps(&.{
+        .{ .select = .{ .anchor = 4, .caret = 4 } },
+        .{ .command = .delete_word_forward },
+    });
+    try testing.expectEqualStrings("caf next", s.buf.text());
     s.buf.set("\u{915}\u{94d}\u{200d}\u{937}");
     t.settle(0.1);
     t.textOps(&.{.{ .command = .delete_word_backward }});

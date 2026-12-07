@@ -177,15 +177,22 @@ fn wordCharacter(cp: u21) bool {
     return cp == '_' or data.isWord(cp);
 }
 
-fn wordAt(s: []const u8, at: usize, here: Scalar) bool {
+fn wordBase(s: []const u8, start: usize, end: usize) Scalar {
+    var base = scalar(s, start);
+    while (base.end < end and property(base.cp) == .prepend) base = scalar(s, base.end);
+    return base;
+}
+
+fn wordAt(s: []const u8, at: usize, end: usize) bool {
+    const here = wordBase(s, at, end);
     if (wordCharacter(here.cp)) return true;
-    if (at == 0 or here.end == s.len) return false;
+    if (at == 0 or end == s.len) return false;
     switch (here.cp) {
         '\'', 0x2019, '.', ',' => {},
         else => return false,
     }
-    const before = scalar(s, graphemeRange(s, at - 1)[0]).cp;
-    const after = scalar(s, here.end).cp;
+    const before = wordBase(s, graphemeRange(s, at - 1)[0], at).cp;
+    const after = wordBase(s, end, graphemeEnd(s, end)).cp;
     return switch (here.cp) {
         '\'', 0x2019 => wordCharacter(before) and wordCharacter(after),
         '.', ',' => before >= '0' and before <= '9' and after >= '0' and after <= '9',
@@ -199,36 +206,41 @@ pub fn previousWord(s: []const u8, at: usize) usize {
     var pos = @min(at, s.len);
     var start: ?usize = null;
     while (pos > 0) {
-        pos = scalarStart(s, pos - 1);
-        const here = scalar(s, pos);
-        // Skip attached marks in one backward pass. Finding each cluster's
-        // start separately can rescan a long run of non-word clusters.
-        switch (property(here.cp)) {
-            .extend, .spacingmark, .zwj => continue,
-            else => {},
-        }
-        if (wordAt(s, pos, here)) {
+        const cluster = graphemeRange(s, pos - 1);
+        pos = cluster[0];
+        if (wordAt(s, pos, cluster[1])) {
             start = pos;
-        } else if (start != null) break;
+        } else if (start != null) {
+            break;
+        } else if (property(scalar(s, pos).cp) == .regional_indicator) {
+            // All adjacent regional indicators are nonwords. Avoid finding
+            // the start of the same flag sequence once per cluster.
+            while (pos > 0) {
+                const before = scalarStart(s, pos - 1);
+                if (property(scalar(s, before).cp) != .regional_indicator) break;
+                pos = before;
+            }
+        }
     }
-    return if (start) |word| graphemeRange(s, word)[0] else 0;
+    return start orelse 0;
 }
 
 pub fn nextWord(s: []const u8, at: usize) usize {
     var pos = graphemeRange(s, at)[0];
     var found = false;
     while (pos < s.len) {
-        const word = wordAt(s, pos, scalar(s, pos));
+        const end = graphemeEnd(s, pos);
+        const word = wordAt(s, pos, end);
         if (found and !word) break;
         found = found or word;
-        pos = graphemeEnd(s, pos);
+        pos = end;
     }
     return pos;
 }
 
-fn class(s: []const u8, at: usize) Class {
+fn class(s: []const u8, at: usize, end: usize) Class {
     const here = scalar(s, at);
-    if (wordAt(s, at, here)) return .word;
+    if (wordAt(s, at, end)) return .word;
     // Unicode White_Space, independent of the process's locale.
     return switch (here.cp) {
         0x09...0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => .space,
@@ -247,12 +259,16 @@ pub fn wordRange(s: []const u8, at: usize) [2]usize {
     var previous: Class = .atom;
     while (start < s.len) {
         const end = graphemeEnd(s, start);
-        const current = class(s, start);
+        const current = class(s, start, end);
         if (current == .atom or current != previous) run = start;
         if (hit < end) {
             if (current == .atom) return .{ start, end };
             var tail = end;
-            while (tail < s.len and class(s, tail) == current) tail = graphemeEnd(s, tail);
+            while (tail < s.len) {
+                const next = graphemeEnd(s, tail);
+                if (class(s, tail, next) != current) break;
+                tail = next;
+            }
             return .{ run, tail };
         }
         previous = current;
@@ -369,4 +385,12 @@ test "selection pointer cell chooses its cluster on both sides of caret midpoint
     try std.testing.expectEqual(@as(usize, 10), glyphClusterAt(&glyphs, 50, 30));
     try std.testing.expectEqual(@as(usize, 0), glyphClusterAt(&glyphs, 50, -5));
     try std.testing.expectEqual(@as(usize, 11), glyphClusterAt(&glyphs, 50, 55));
+}
+
+test "word boundaries agree for a numeral with a prepended character" {
+    const number = "\u{0600}\u{0661}";
+    const text = number ++ " next";
+    try std.testing.expectEqual(number.len, nextWord(text, 0));
+    try std.testing.expectEqual(@as(usize, 0), previousWord(text, number.len));
+    try std.testing.expectEqual([2]usize{ 0, number.len }, wordRange(text, 0));
 }
