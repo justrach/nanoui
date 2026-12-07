@@ -144,6 +144,16 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.input.click_count == 2);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
+            } else if (c.input.pressed and it.hovered and (c.input.button == .right or (c.input.button == .left and c.input.ctrl))) {
+                const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
+                const lo = @min(e.caret, e.anchor);
+                const hi = @max(e.caret, e.anchor);
+                if (at < lo or at >= hi) {
+                    const word = @import("text_selection.zig").wordRange(buffer.text(), at);
+                    e.anchor = word[0];
+                    e.caret = word[1];
+                    e.marked = null;
+                }
             } else if (e.selecting and c.input.down) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
