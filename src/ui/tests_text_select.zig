@@ -52,6 +52,30 @@ test "text area publishes selection endpoints in visual order" {
     try testing.expect(t.ctx.focused_text.?.ends == null);
 }
 
+test "text area handles omit selection ends clipped by an ancestor" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            const clip = ui.div(c).column().w(200).h(32).clip();
+            defer clip.end();
+            _ = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("abc\ndef\nghi");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    s.buf.want_selection = .{ 10, 0 };
+    t.settle(0.1);
+    try testing.expect(t.ctx.focused_text.?.ends != null);
+    const handles = @import("handles.zig").ends(&t.ctx).?;
+    try testing.expect(handles.start != null);
+    try testing.expect(handles.end == null);
+}
+
 test "text area high selection endpoint stays on the selected soft row" {
     const Area = struct {
         buf: ui.TextBuffer = .{},

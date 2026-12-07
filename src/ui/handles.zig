@@ -20,7 +20,11 @@ const reach_y: f32 = 14;
 
 pub fn ends(c: *const Context) ?Ends {
     if (c.focused_text) |f| if (f.ends) |e| {
-        const viewport = f.selection_viewport orelse return .{ .start = e[0], .end = e[1] };
+        const field = f.selection_viewport orelse return .{ .start = e[0], .end = e[1] };
+        const viewport = for (c.hits.items) |hit| {
+            if (hit.id == f.id and !hit.scroll and !hit.scroll_x) break field.intersect(hit.rect);
+        } else return null;
+        if (viewport.w <= 0 or viewport.h <= 0) return null;
         const start = visibleEnd(e[0], viewport);
         const end = visibleEnd(e[1], viewport);
         if (start == null and end == null) return null;
