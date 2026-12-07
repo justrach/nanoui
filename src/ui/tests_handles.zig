@@ -171,7 +171,7 @@ test "secondary clicks in an area preserve a selected word and select another" {
     const line = t.findText(s.buf.text()).?;
     const style: @import("types.zig").TextStyle = .{ .size = 13 };
     const x = t.text.width("alpha be", style);
-    t.rightClick(line.x + x, line.y + line.h / 2);
+    t.secondaryClick(line.x + x, line.y + line.h / 2);
     try testing.expectEqual(s.buf.last_id, t.ctx.focus);
     const beta = t.ctx.focused_text.?;
     try testing.expectEqual(@as(usize, 6), beta.anchor);

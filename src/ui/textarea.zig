@@ -133,7 +133,8 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     if (it.rect == null) c.animationFrame();
     const field: tf.Options = .{};
 
-    if (it.right_clicked) {
+    const secondary = it.right_pressed or (it.secondary_clicked and c.hot == it.id);
+    if (secondary) {
         c.text_menu = true;
         if (!it.focused) {
             c.focus = it.id;
@@ -151,7 +152,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             if (c.input.pressed and it.pressed and it.hovered) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.input.click_count == 2);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
-            } else if (it.right_pressed) {
+            } else if (secondary) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
                 const lo = @min(e.caret, e.anchor);
                 const hi = @max(e.caret, e.anchor);
