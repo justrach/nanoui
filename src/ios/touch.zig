@@ -16,6 +16,7 @@ const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
 const selecting = @import("selecting.zig");
 const tap_menu = @import("../ui/tap_menu.zig");
+const SelectionChange = @import("textinput.zig").SelectionChange;
 
 const Axis = scroll_x.Axis;
 const min_speed = scroll_x.min_fling_speed;
@@ -96,6 +97,14 @@ fn lift(s: *Surface) void {
     s.frame();
 }
 
+fn pointerSelection(s: *Surface) ?SelectionChange {
+    const c = &s.ctx;
+    const field = c.focused_text orelse return null;
+    const dragging = if (c.edits.get(field.id)) |edit| edit.selecting else false;
+    if (c.hot != field.id and !dragging) return null;
+    return SelectionChange.begin(s);
+}
+
 fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Object) callconv(.c) void {
     const s = Surface.enter(obj) orelse return;
     defer s.leave();
@@ -124,6 +133,9 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
+    const change = pointerSelection(s);
+    defer if (change) |f| f.end(s);
+    if (s.dead) return;
     s.ctx.pointerDown();
     s.frame();
 }
@@ -236,6 +248,9 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         s.frame();
     } else if (!st.stopper) {
         // A drag: a slider's thumb, a selection.
+        const change = pointerSelection(s);
+        defer if (change) |f| f.end(s);
+        if (s.dead) return;
         s.ctx.input.mouse = p;
         s.ctx.updateHot();
         s.frame();
@@ -294,8 +309,13 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     }
     s.ctx.input.mouse = location(s, t);
     s.ctx.updateHot();
-    s.ctx.pointerUp();
-    s.frame();
+    {
+        const change = pointerSelection(s);
+        defer if (change) |f| f.end(s);
+        if (s.dead) return;
+        s.ctx.pointerUp();
+        s.frame();
+    }
     // The tap may have closed the window.
     if (s.dead) return;
     lift(s);
