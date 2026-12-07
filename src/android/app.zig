@@ -375,7 +375,7 @@ pub const App = struct {
         const top = self.top orelse return;
         const s = top.surface orelse return;
         touch.fling(s);
-        if (!s.dead) s.frame();
+        if (!s.dead and !@import("keys.zig").replayPending(s)) s.frame();
     }
 
     fn onCommand(ctx: *anyopaque, cmd: activity.Command) void {
