@@ -191,6 +191,21 @@ try {
     assert.deepEqual(await page.evaluate(() => window.fileOutcome), { rejected: false });
     await page.locator('input[type="file"]').waitFor({ state: "detached" });
 
+    await streamButton.evaluate(button => {
+      button.onclick = () => {
+        const abort = new AbortController();
+        window.abortFile = () => abort.abort(null);
+        window.fileOutcome = window.nanoui.host.pickFile({ signal: abort.signal }).then(
+          value => ({ resolved: value }),
+          reason => ({ error: reason?.name }),
+        );
+      };
+    });
+    await Promise.all([page.waitForEvent("filechooser"), streamButton.click()]);
+    await page.evaluate(() => window.abortFile());
+    assert.deepEqual(await page.evaluate(() => window.fileOutcome), { error: "AbortError" });
+    await page.locator('input[type="file"]').waitFor({ state: "detached" });
+
     console.log(`PASS collection picker, composition, semantics, focus, clipboard and file on ${cpu ? "Canvas 2D" : "WebGPU"}`);
     await page.evaluate(() => window.nanoui.destroy());
     await page.close();

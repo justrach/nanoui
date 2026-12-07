@@ -26,7 +26,7 @@ export function createFilePicker(document) {
       };
       const finish = value => settle(resolve, value);
       const fail = reason => settle(reject, reason);
-      const abort = () => fail(signal.reason);
+      const abort = () => fail(readBytes ? signal.reason ?? new DOMException("Aborted", "AbortError") : signal.reason);
       pending = () => finish(null);
       signal?.addEventListener("abort", abort, { once: true });
       input.addEventListener("cancel", () => finish(null), { once: true });
