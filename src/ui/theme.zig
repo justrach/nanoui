@@ -18,6 +18,13 @@ pub const Theme = struct {
     knob: Color,
     danger: Color,
     success: Color,
+    /// A warning's and an info's color (null: the kit's own amber and blue,
+    /// darker in a light theme).
+    warning: ?Color = null,
+    info: ?Color = null,
+    /// The text on a filled danger button or badge, as `accent_text` is on
+    /// the accent (null: white; `ui.button` keeps `accent_text`).
+    danger_text: ?Color = null,
     shadow: Color,
     /// Font families: text, and monospaced text (null: the system's, SF
     /// Pro and SF Mono). A family that is not installed falls back.

@@ -46,7 +46,7 @@ fn look(t: kit.Tokens, v: Variant, selected: bool) Look {
         .default => .{ .bg = if (selected) t.surface_hover else t.surface, .fg = t.foreground, .border = t.border },
         .primary => solid(t.primary, t.primary_foreground),
         .secondary => .{ .bg = t.surface_hover, .fg = t.foreground },
-        .danger => solid(t.danger, .white),
+        .danger => solid(t.danger, t.danger_foreground),
         .info => solid(t.info, .white),
         .success => solid(t.success, .white),
         .warning => solid(t.warning, .white),

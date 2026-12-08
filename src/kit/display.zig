@@ -43,7 +43,7 @@ pub fn badge(c: *ui.Context, count: u32, opts: struct { dot: bool = false, max: 
     const label = if (count > opts.max) c.print("{d}+", .{opts.max}) else c.print("{d}", .{count});
     const d = ui.div(c).absolute().offset(opts.x - 8, opts.y - 8).h(17).px(5).roundedFull().circular().bg(col).border(t.background).borderW(1.5).center();
     defer d.end();
-    ui.text(c, label, .{ .size = 10, .weight = .bold, .color = .white });
+    ui.text(c, label, .{ .size = 10, .weight = .bold, .color = if (opts.color == null) t.danger_foreground else .white });
 }
 
 /// A person: their picture, else their initials on a color their name
