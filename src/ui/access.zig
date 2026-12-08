@@ -29,6 +29,9 @@ pub const Item = struct {
     value: []const u8 = "",
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
+    /// Publish inline controls in the same container as a custom text field.
+    /// Describe the text on the field itself. Secure fields retain their entire subtree.
+    expose_controls: bool = false,
     selected: bool = false,
     enabled: bool = true,
     /// Takes AXIncrement / AXDecrement (`Context.adjustable`).
@@ -133,6 +136,7 @@ pub const Describe = struct {
     value: []const u8 = "",
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
+    expose_controls: bool = false,
     hint: []const u8 = "",
     selected: bool = false,
     enabled: bool = true,
@@ -158,6 +162,7 @@ pub fn describe(c: *Context, index: u32, d: Describe) void {
     it.password = d.password;
     it.header = d.header;
     it.level = @min(d.level, 6);
+    it.expose_controls = d.expose_controls;
     it.controls = d.controls;
     it.position = d.position;
     it.set_size = d.set_size;
@@ -224,7 +229,7 @@ pub const top_heading_size: f32 = 28;
 pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element)) !void {
     const nodes = c.nodes.items;
     if (nodes.len == 0) return;
-    const Flag = packed struct { claimed: bool = false, hidden: bool = false };
+    const Flag = packed struct { claimed: bool = false, hidden: bool = false, editor_content: bool = false };
     const flags = try arena.alloc(Flag, nodes.len);
     const clips = try arena.alloc(types.Rect, nodes.len);
     // The published container (`holdsElements`) each box is inside, 0 when none.
@@ -266,7 +271,11 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             // A container (a list, a listbox) holds its rows, tabs and options
             // as elements of their own.
             const holds = holdsElements(it.role);
-            if (!holds) f.claimed = true;
+            if (it.role == .text_field and it.expose_controls and !it.password) {
+                f.editor_content = true;
+            } else if (!holds) {
+                f.claimed = true;
+            }
             const place: u32 = if (it.role != .option) 0 else if (options.getPtr(container)) |count| place: {
                 count.* += 1;
                 break :place count.*;
@@ -292,6 +301,7 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             try out.append(arena, .{ .id = n.id, .role = .button, .label = label, .rect = vis, .container = container, .implied = true });
             continue;
         }
+        if (f.editor_content) continue;
         switch (n.content) {
             .text => |t| {
                 if (vis.w <= 0 or vis.h <= 0 or std.mem.trim(u8, t.str, " \t\n").len == 0) continue;
