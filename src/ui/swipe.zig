@@ -74,3 +74,30 @@ test "horizontal swipe reaches its registered page exactly once" {
     tester.frame();
     try std.testing.expectEqual(@as(usize, 1), page.events);
 }
+
+test "horizontal swipe requires the original opted-in wheel owner" {
+    const rect: @import("types.zig").Rect = .{ .x = 0, .y = 0, .w = 160, .h = 80 };
+    const start: Point = .{ .x = 20, .y = 30 };
+    const end: Point = .{ .x = 100, .y = 30 };
+    var hits = [_]@import("context.zig").Hit{.{
+        .id = 10,
+        .index = 1,
+        .rect = rect,
+        .scroll = true,
+        .wheel = true,
+        .text = true,
+        .swipe = true,
+    }};
+    var c: Context = undefined;
+    c.hits = .empty;
+    c.hits.items = &hits;
+    c.input = .{};
+    try std.testing.expect(release(&c, 10, start, end));
+    try std.testing.expectEqual(@as(u64, 10), c.input.swipe.?.owner);
+    c.input.swipe = null;
+    hits[0].id = 11;
+    try std.testing.expect(!release(&c, 10, start, end));
+    hits[0].swipe = false;
+    try std.testing.expect(!release(&c, 11, start, end));
+    try std.testing.expect(c.input.swipe == null);
+}
