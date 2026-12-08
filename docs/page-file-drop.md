@@ -67,7 +67,7 @@ mkdir "$fixture/received"
 printf 'first export\n' > "$fixture/first export.txt"
 printf 'second export\n' > "$fixture/第二 export.txt"
 open "$fixture/received"
-zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt"
+zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt" 2>&1 | tee "$fixture/session.log"
 ```
 
 1. Drag **Drag both files to Finder** onto the receiving folder. Expect one
@@ -80,3 +80,8 @@ zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt"
    close source**. Expect the window to close after session start, with no
    terminal callback to the closed page. Complete or cancel the native drag,
    then stop the fixture from its terminal with Ctrl+C and check both originals again.
+
+4. Use **Test released gesture**. Start the drag, then release the mouse
+   promptly before the delayed handoff. Expect `NoFileDragGesture`, with no
+   `started` or `ended` line for that attempt. A later fresh drag should
+   succeed.
