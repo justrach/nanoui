@@ -65,6 +65,7 @@ pub const Length = types.Length;
 pub const Style = types.Style;
 pub const Pulse = types.Pulse;
 pub const TextStyle = types.TextStyle;
+pub const TextAlign = types.TextAlign;
 pub const WrapRule = types.WrapRule;
 pub const BaselineRule = types.BaselineRule;
 pub const GlyphSnap = types.GlyphSnap;
@@ -457,6 +458,7 @@ test {
     _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
     _ = @import("retain.zig");
+    _ = @import("layout_wrap.zig");
     _ = @import("tests_after_frame.zig");
     if (@import("builtin").os.tag == .macos) {
         _ = @import("tests_menu.zig");

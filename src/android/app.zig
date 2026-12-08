@@ -14,6 +14,7 @@ const touch = @import("touch.zig");
 const keys = @import("keys.zig");
 const dev = @import("../dev.zig");
 const clock = @import("../ui/clock.zig");
+const access = @import("access.zig");
 const window_mod = @import("window.zig");
 const menu_mod = @import("../menu_accel.zig");
 const ui = @import("../ui/ui.zig");
@@ -58,13 +59,13 @@ pub const App = struct {
     next_order: u64 = 0,
     /// The window on top: the one that draws, and takes input.
     top: ?*Window = null,
+    accessibility: access.State = .{},
     choreographer: ?*ndk.AChoreographer = null,
     /// A frame callback is posted for the display's next refresh; one
     /// later, due then (0: none).
     vsync_posted: bool = false,
     later_due: f64 = 0,
-    /// Whether the bars' icons are dark, for a light view.
-    bars_light: ?bool = null,
+    bar_appearance: @import("bars_model.zig").Appearance = .{},
 
     /// Creates the app. Call from `main`.
     pub fn create(init: std.process.Init, options: Options) !*App {
@@ -104,6 +105,7 @@ pub const App = struct {
         if (self.gl) |*g| g.deinit();
         if (current == self) {
             current = null;
+            access.reset();
             activity.listener = null;
             activity.on_frame = null;
         }
@@ -255,6 +257,7 @@ pub const App = struct {
             if (want == null or w.order > want.?.order) want = w;
         }
         if (want == self.top) return;
+        self.accessibility.clear();
         if (self.top) |old| {
             old.shown = false;
             if (old.surface) |s| s.covered();
@@ -281,6 +284,7 @@ pub const App = struct {
     }
 
     fn attachScreen(self: *App, w: *ndk.ANativeWindow) void {
+        self.bar_appearance.reset();
         self.screen = w;
         if (!self.gl_tried and !self.cpu_only) {
             self.gl_tried = true;
@@ -308,6 +312,7 @@ pub const App = struct {
     }
 
     fn detachScreen(self: *App) void {
+        self.accessibility.clear();
         if (self.gl) |*g| g.detach();
         self.screen = null;
         self.screen_w = 0;
@@ -335,15 +340,17 @@ pub const App = struct {
 
     /// Icons on the bars that show over the view's background.
     pub fn barsFor(self: *App, light: bool) void {
-        if (self.bars_light == light) return;
-        self.bars_light = light;
+        self.bar_appearance.update(light, queueBarAppearance);
+    }
+
+    fn queueBarAppearance(light: bool) bool {
         const Set = struct {
             fn run(ctx: ?*anyopaque, env: jni.Env) void {
                 const a = activity.activity orelse return;
                 bars.setLight(env, a.clazz, a.sdkVersion, ctx != null);
             }
         };
-        _ = activity.onUiThread(if (light) @ptrFromInt(1) else null, Set.run);
+        return activity.onUiThread(if (light) @ptrFromInt(1) else null, Set.run);
     }
 
     /// A frame for the top window at the display's next refresh.
@@ -375,7 +382,7 @@ pub const App = struct {
         const top = self.top orelse return;
         const s = top.surface orelse return;
         touch.fling(s);
-        if (!s.dead) s.frame();
+        if (!s.dead and !@import("keys.zig").replayPending(s)) s.frame();
     }
 
     fn onCommand(ctx: *anyopaque, cmd: activity.Command) void {
@@ -398,7 +405,13 @@ pub const App = struct {
                 self.geometryChanged();
             },
             .destroy => self.quit(),
-            .pause, .focus, .input_created, .input_destroyed => {},
+            .focus => |focused_now| {
+                if (focused_now) {
+                    if (self.accessibility.host != null) self.wantFrame();
+                } else self.accessibility.clear();
+            },
+            .pause => self.accessibility.clear(),
+            .input_created, .input_destroyed => {},
         }
     }
 

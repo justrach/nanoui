@@ -41,7 +41,7 @@ pub fn handle(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r
     // What is typed is commands.
     var typed: std.ArrayList(u8) = .empty;
     typed.appendSlice(c.alloc(), c.input.chars) catch {};
-    for (c.input.ops) |op| if (op == .insert) typed.appendSlice(c.alloc(), op.insert) catch {};
+    for (c.input.opsFor(c.focus)) |op| if (op == .insert) typed.appendSlice(c.alloc(), op.insert) catch {};
     if (typed.items.len == 0) return .{};
     for (typed.items, 0..) |ch, i| {
         // A command that went to insert mode: the rest is typed.

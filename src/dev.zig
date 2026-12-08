@@ -13,6 +13,7 @@
 //!                            (macOS, iOS; see play.zig)
 //!   --nanoui-eval=JS         evaluate JS in each page once its DOM is ready (implies hidden);
 //!                            pages report with nanoui.log() and finish with nanoui.window.close()
+//!   --nanoui-eval-visible=JS evaluate JS without suppressing the ordinary window presentation
 const std = @import("std");
 const ui = @import("ui/ui.zig");
 const platform = @import("platform.zig");
@@ -29,19 +30,30 @@ pub const Flags = struct {
 
     pub fn parse(init: std.process.Init) !Flags {
         const arena = init.arena.allocator();
-        var f: Flags = .{};
         // Windows decodes its command line: that needs memory.
-        for (try init.minimal.args.toSlice(arena)) |arg| {
+        return parseArgs(arena, try init.minimal.args.toSlice(arena));
+    }
+
+    fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) !Flags {
+        var f: Flags = .{};
+        var eval_visible = false;
+        for (args) |arg| {
             if (value(arg, "--nanoui-generate=")) |v| f.generate_dir = try arena.dupe(u8, v);
             if (value(arg, "--nanoui-snapshot=")) |v| f.snapshot = try arena.dupe(u8, v);
             if (value(arg, "--nanoui-script=")) |v| f.script = try arena.dupe(u8, v);
-            if (value(arg, "--nanoui-eval=")) |v| f.eval = try arena.dupe(u8, v);
+            if (value(arg, "--nanoui-eval=")) |v| {
+                f.eval = try arena.dupe(u8, v);
+                eval_visible = false;
+            } else if (value(arg, "--nanoui-eval-visible=")) |v| {
+                f.eval = try arena.dupe(u8, v);
+                eval_visible = true;
+            }
             if (value(arg, "--nanoui-play=")) |v| f.play = try arena.dupe(u8, v);
             if (value(arg, "--nanoui-wait=")) |v| f.wait = std.fmt.parseFloat(f64, v) catch 0;
             if (std.mem.eql(u8, arg, "--nanoui-dark")) f.dark = true;
             if (std.mem.eql(u8, arg, "--nanoui-hidden")) f.hidden = true;
         }
-        if (f.snapshot != null or f.eval != null or f.generate_dir != null) f.hidden = true;
+        if (f.snapshot != null or f.generate_dir != null or (f.eval != null and !eval_visible)) f.hidden = true;
         return f;
     }
 
@@ -94,4 +106,29 @@ pub fn snapshot(app: anytype, path: []const u8) !void {
         return;
     }
     return error.NoNativeWindow;
+}
+
+test "page evaluation can opt into a visible window, with explicit hidden flags taking priority" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hidden = try Flags.parseArgs(a, &.{"--nanoui-eval=report()"});
+    try std.testing.expect(hidden.hidden);
+    try std.testing.expectEqualStrings("report()", hidden.eval.?);
+
+    const visible = try Flags.parseArgs(a, &.{"--nanoui-eval-visible=report()"});
+    try std.testing.expect(!visible.hidden);
+    try std.testing.expectEqualStrings("report()", visible.eval orelse return error.EvalNotParsed);
+
+    for ([_][]const u8{ "--nanoui-hidden", "--nanoui-snapshot=shot.png", "--nanoui-generate=out" }) |flag| {
+        const flags = try Flags.parseArgs(a, &.{ flag, "--nanoui-eval-visible=report()" });
+        try std.testing.expect(flags.hidden);
+        try std.testing.expectEqualStrings("report()", flags.eval.?);
+    }
+    const last_hidden = try Flags.parseArgs(a, &.{ "--nanoui-eval-visible=first()", "--nanoui-eval=second()" });
+    try std.testing.expect(last_hidden.hidden);
+    try std.testing.expectEqualStrings("second()", last_hidden.eval.?);
+    const last_visible = try Flags.parseArgs(a, &.{ "--nanoui-eval=first()", "--nanoui-eval-visible=second()" });
+    try std.testing.expect(!last_visible.hidden);
+    try std.testing.expectEqualStrings("second()", last_visible.eval.?);
 }

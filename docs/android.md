@@ -15,6 +15,29 @@ const lib = android.library(b, .{ .name = "notes", .root_module = mod, .nanoui =
 const apk = android.apk(b, lib, .{ .name = "Notes", .id = "com.example.notes" });
 ```
 
+## Launcher icons
+
+Set `icon` to a PNG for a bitmap launcher icon. To use the launcher's
+adaptive mask, provide full-size foreground and background PNG layers:
+
+```zig
+const apk = android.apk(b, lib, .{
+    .name = "Notes",
+    .id = "com.example.notes",
+    .icon = b.path("icon.png"),
+    .adaptive_icon = .{
+        .foreground = b.path("icon-foreground.png"),
+        .background = b.path("icon-background.png"),
+        .monochrome = b.path("icon-monochrome.png"),
+    },
+});
+```
+
+Android selects the adaptive layers from API 26. The optional monochrome
+PNG supplies the alpha mask for themed launchers from API 33. Supply the
+bitmap fallback when the minimum SDK is below 26. Center artwork within
+Android's [adaptive icon safe area](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive).
+
 Apps run on Android 10 (API 29) and later; `-Dtarget=x86_64-linux-android`
 builds for x86 emulators and Chromebooks. A release build of the gallery
 (`-Doptimize=ReleaseSmall`) is about 730 KB. Arguments reach a debuggable
@@ -54,3 +77,29 @@ Call `dialog.open` on the app thread, outside a view frame. It returns one
 staged path. After reading the copy, remove it and its staging folder and
 release the paths with `dialog.freePaths`. The activity owns unfinished
 copies and cleanup on activity teardown. This entry point is for one file.
+
+## Accessibility for a custom Activity
+
+An app with its own Android accessibility provider can attach a host using
+`nanoui.android.access.setHost(app, host)` on the app thread. The standard
+NativeActivity leaves this host unset. A host supplies an opaque context,
+an `enabled` callback that reports whether it needs the tree, and a
+`publish` callback. Use
+`nanoui.android.access.refresh()` when the service state changes.
+
+The snapshot uses NanoUI's existing accessibility elements, in reading
+order, and its layout coordinates in points. Multiply by the provided
+scale for Android pixel coordinates, then translate from Activity content
+to screen coordinates as needed. Copy any data retained beyond the
+callback. The provider owns Android virtual nodes, focus and announcements.
+Callbacks run on the NanoUI app thread. Queue actions asynchronously and
+avoid synchronous calls that change the view or host. Remove
+the host before destroying its context.
+
+Forward a click or adjustable step to
+`nanoui.android.access.request(snapshot.window, element.id, action)`.
+This can run on Android's thread. A queued request is checked against the
+current visible tree before delivery. A snapshot with window ID zero
+clears the previously published nodes. Discard actions from older window
+IDs. The bridge supports activation and increment/decrement. Native text
+editing actions are outside this contract.

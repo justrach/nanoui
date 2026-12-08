@@ -155,6 +155,7 @@ pub fn describe(c: *Context, index: u32, d: Describe) void {
     if (c.a11y_items.items.len == n) return;
     const it = &c.a11y_items.items[n];
     it.hint = if (d.hint.len > 0) (c.alloc().dupe(u8, d.hint) catch d.hint) else "";
+    it.password = d.password;
     it.header = d.header;
     it.level = @min(d.level, 6);
     it.controls = d.controls;

@@ -55,6 +55,7 @@ fn samplePicture(p: Source, u: f32, v: f32) [4]f32 {
 pub fn picture(out: gpu.Pixels, i: *const gpu.Instance, p: Source, scale: f32, b: [4]usize) void {
     if (p.w == 0 or p.h == 0 or p.pixels.len < p.stride * p.h) return;
     const inv = 1 / scale;
+    const glyph = i.kind == gpu.Kind.color_text;
     const hw = i.rect[2] * 0.5;
     const hh = i.rect[3] * 0.5;
     const r_abs = @min(@abs(i.radius), @min(hw, hh));
@@ -75,11 +76,15 @@ pub fn picture(out: gpu.Pixels, i: *const gpu.Instance, p: Source, scale: f32, b
             const v = i.uv[1] + (i.uv[3] - i.uv[1]) * ty;
             const sd = raster.cornerSdf(up[0] - i.rect[0] - hw, up[1] - i.rect[1] - hh, hw, hh, r);
             const aa = @max(sd[1] * raster.pixelAt(i, inv), 0.0001) * 0.5;
-            const k = (1 - raster.smoothstep(-aa, aa, sd[0])) * i.color[3] * raster.clipCover(i, wx, wy, inv);
+            const cover = if (glyph)
+                if (i.border_width > 0) std.math.clamp((i.radius - wx) / i.border_width, 0, 1) else 1
+            else
+                1 - raster.smoothstep(-aa, aa, sd[0]);
+            const k = cover * i.color[3] * raster.clipCover(i, wx, wy, inv);
             if (k <= 0) continue;
             const t = samplePicture(p, i.uv[0] + (i.uv[2] - i.uv[0]) * tx, v);
             // A picture's tint; a texture's border colour is its map (`gpu.affine`).
-            if (i.kind != gpu.Kind.texture and i.border_color[3] > 0) {
+            if (!glyph and i.kind != gpu.Kind.texture and i.border_color[3] > 0) {
                 const a = t[3] * i.border_color[3] * k;
                 raster.blend(out.bytes, row + x * 4, i.border_color[0] * a, i.border_color[1] * a, i.border_color[2] * a, a);
                 continue;

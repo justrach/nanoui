@@ -315,6 +315,8 @@ Methods may return error unions; an error rejects the page's promise with
 the error's name. Assets are served from the `nanoui://localhost/` scheme.
 Elements styled `--app-region: drag` move frameless windows.
 
+[macOS runtime startup options](docs/macos-runtime.md)
+
 ## Testing without a window
 
 ```zig
@@ -332,6 +334,10 @@ The real apps run headless too:
 zig-out/bin/gallery --nanoui-snapshot=shot.png --nanoui-script="click:Tasks;type:Hi;key:enter"
 zig-out/bin/hello --nanoui-eval='nanoui.call("Greeter.greet","Ada").then(v => { nanoui.log(v); nanoui.window.close() })'
 ```
+
+Use `--nanoui-eval-visible=JS` when a desktop page fixture needs the window's
+ordinary presentation. Explicit `--nanoui-hidden`, snapshot and generation
+flags still hide it.
 
 `--nanoui-wait=SECONDS` runs the event loop first, drawing the view as it
 goes, so what an app loads as it draws (pictures, a map's tiles, replies)

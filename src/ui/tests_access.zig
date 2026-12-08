@@ -526,3 +526,22 @@ test "options clipped by their listbox count; a hidden one does not" {
     try testing.expectEqualStrings("Command 2", find(els, "Command 2").label);
     try testing.expect(shown.count < 29);
 }
+
+test "an explicitly described password is marked in the accessibility tree" {
+    const Password = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const field = ui.div(c).w(100).h(30);
+            defer field.end();
+            access.describe(c, field.index, .{ .role = .text_field, .password = true, .value = "secret" });
+        }
+    };
+    var p: Password = .{};
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&p, Password.view), .{});
+    defer t.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const items = try elements(&t, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 1), items.len);
+    try std.testing.expect(items[0].password);
+}

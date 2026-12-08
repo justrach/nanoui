@@ -6,6 +6,38 @@ const testing = std.testing;
 const ui = @import("ui.zig");
 const raster = @import("raster.zig");
 
+test "full rounding draws circles and capsules" {
+    const Shapes = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).sizeFull().bg(.black);
+            defer root.end();
+            ui.div(c).absolute().offset(0, 0).size(32, 32).roundedFull().bg(.white).end();
+            ui.div(c).absolute().offset(36, 0).size(64, 32).roundedFull().bg(.white).end();
+            ui.div(c).absolute().offset(0, 36).size(32, 32).rounded(16).circular().bg(.white).end();
+            ui.div(c).absolute().offset(36, 36).size(64, 32).rounded(16).circular().bg(.white).end();
+            ui.div(c).absolute().offset(0, 72).size(32, 32).rounded(16).bg(.white).end();
+        }
+    };
+    var shapes: Shapes = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&shapes, Shapes.view), .{ .width = 100, .height = 104, .scale = 1 });
+    defer t.deinit();
+    t.frame();
+    const pixels = try t.render(testing.allocator);
+    defer pixels.deinit(testing.allocator);
+
+    const stride = pixels.width * 4;
+    var continuous_differs = false;
+    for (0..32) |y| {
+        const full = pixels.bytes[y * stride ..][0..stride];
+        const circular = pixels.bytes[(y + 36) * stride ..][0..stride];
+        const continuous = pixels.bytes[(y + 72) * stride ..][0 .. 32 * 4];
+        try testing.expectEqualSlices(u8, circular, full);
+        continuous_differs = continuous_differs or !std.mem.eql(u8, full[0 .. 32 * 4], continuous);
+    }
+    try testing.expect(continuous_differs);
+}
+
 pub const Scene = struct {
     on: bool = true,
     value: f32 = 0.4,
@@ -466,4 +498,24 @@ test "circular clip radius survives encoding, painting and scaling" {
         found = true;
     }
     try testing.expect(found);
+}
+
+test "CPU color glyphs sample the picture atlas and preserve text fade" {
+    const gpu = @import("gpu.zig");
+    var bytes: [8]u8 = @splat(0);
+    const out: gpu.Pixels = .{ .bytes = &bytes, .width = 2, .height = 1 };
+    const glyph: gpu.Instance = .{
+        .kind = gpu.Kind.color_text,
+        .rect = .{ 0, 0, 2, 1 },
+        .uv = .{ 0, 0, 1, 1 },
+        .color = .{ 0, 0, 0, 1 },
+        .clip = .{ 0, 0, 2, 1 },
+        .radius = 2,
+        .border_width = 1,
+    };
+    raster.drawOne(out, &glyph, .{ .pixels = &.{}, .size = 0 }, .{
+        .pixels = &.{ 12, 96, 220, 255 },
+        .size = 1,
+    }, 1, .{ 0, 0, 2, 1 });
+    try testing.expectEqual([8]u8{ 12, 96, 220, 255, 6, 48, 110, 128 }, bytes);
 }

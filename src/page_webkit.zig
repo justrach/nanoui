@@ -398,7 +398,7 @@ fn webViewMouseDown(self_obj: objc.Object, _: objc.SEL, event: objc.Object) call
     // let go, and WebKit's own press still runs.
     if (self.last_mouse_down) |old| objc.release(old);
     self.last_mouse_down = objc.retain(event);
-    if (self.file_drag_monitor != null) {
+    if (!ios and self.file_drag_monitor != null) {
         self.file_drag_releases = file_drag.releaseCount();
         self.file_drag_gesture = file_drag.nextGesture();
     }

@@ -6,7 +6,7 @@ pub const ios = @import("tools/ios/bundle.zig");
 pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 
-const examples = [_][]const u8{ "hello", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "menu", "collection-picker" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "menu", "collection-picker" };
 const frameworks = [_][]const u8{ "AppKit", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -218,6 +218,27 @@ pub fn build(b: *std.Build) void {
     };
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    if (os == .macos) {
+        const fixture = b.addExecutable(.{
+            .name = "runtime-signal-policy",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/fixtures/runtime_signal_policy.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+            }),
+            .use_llvm = use_llvm,
+        });
+        fixture.use_new_linker = new_linker;
+        const signal_tests = b.step("test-runtime-signals", "Check macOS runtime signal handler ownership");
+        for ([_][]const u8{ "minimal", "full", "default" }) |entry| {
+            const run_signal = b.addRunArtifact(fixture);
+            run_signal.addArgs(&.{ "--nanoui-hidden", entry });
+            signal_tests.dependOn(&run_signal.step);
+        }
+        test_step.dependOn(signal_tests);
+    }
+
     // The accessibility demo, as VoiceOver reads it.
     if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("examples/access/main.zig"),

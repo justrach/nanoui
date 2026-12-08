@@ -31,6 +31,11 @@ pub const Div = struct {
     pub fn row(d: Div) Div {
         return d.set("direction", .row);
     }
+    /// Wrap a row onto more lines, with this much space between the lines.
+    pub fn wrapRows(d: Div, row_gap: f32) Div {
+        return d.set("wrap_rows", @as(?f32, row_gap));
+    }
+
     pub fn column(d: Div) Div {
         return d.set("direction", .column);
     }
@@ -154,14 +159,15 @@ pub const Div = struct {
     pub fn borderW(d: Div, v: f32) Div {
         return d.set("border_width", v);
     }
+    /// Set the radius. Corners are continuous unless made circular.
     pub fn rounded(d: Div, v: f32) Div {
         return d.set("radius", v);
     }
+    /// Round to half the shorter side with circular corners: a circle or capsule.
     pub fn roundedFull(d: Div) Div {
-        return d.set("radius", 1e4);
+        return d.rounded(1e4).circular();
     }
-    /// Circular corners rather than Apple's continuous ones: with
-    /// `roundedFull`, a true circle or capsule, not a squircle.
+    /// Use circular corners with an explicit `rounded` radius.
     pub fn circular(d: Div) Div {
         return d.set("corner_circular", true);
     }

@@ -151,6 +151,8 @@ pub const FocusedText = struct {
     clause_rect: ?types.Rect = null,
     /// The selection's two ends in order, line-tall, when it has one.
     ends: ?[2]types.Rect = null,
+    /// A viewport that can hide selection handles without losing their geometry.
+    selection_viewport: ?types.Rect = null,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.
@@ -176,6 +178,10 @@ pub const EditState = struct {
     blink: @import("caret.zig").Blink = .{},
     /// Pressed in the field: dragging extends the selection.
     selecting: bool = false,
+    /// The horizontal goal for consecutive vertical moves in a text area.
+    vertical_goal: ?f32 = null,
+    /// The cursor is at the previous row's end when two rows share this byte.
+    wrap_end: ?usize = null,
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
@@ -274,6 +280,8 @@ pub const Input = struct {
     chars: []const u8 = "",
     /// Text input operations of this event, for the focused text field.
     ops: []const TextOp = &.{},
+    /// A deferred edit belongs to this field. Zero uses the ordinary focus routing.
+    ops_field: u64 = 0,
     /// A key combination offered in this event (`Context.shortcut`).
     shortcut: ?Shortcut = null,
     /// A key let go in this event, named as `shortcut` names keys
@@ -341,6 +349,10 @@ pub const Input = struct {
         return i.key != null or i.chars.len > 0 or i.ops.len > 0 or i.shortcut != null;
     }
 
+    pub fn opsFor(i: *const Input, field: u64) []const TextOp {
+        return if (i.ops_field == 0 or i.ops_field == field) i.ops else &.{};
+    }
+
     pub fn clearEdges(i: *Input) void {
         i.pressed = false;
         i.released = false;
@@ -357,6 +369,7 @@ pub const Input = struct {
         i.key = null;
         i.chars = "";
         i.ops = &.{};
+        i.ops_field = 0;
         i.shortcut = null;
         i.key_up = null;
         i.keys_released = false;

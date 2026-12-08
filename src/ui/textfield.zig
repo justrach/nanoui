@@ -228,13 +228,27 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                 }
             }.to;
             switch (cmd) {
-                .delete_backward, .delete_word_backward, .delete_to_line_start => {
+                .delete_word_backward, .delete_word_forward => {
+                    const lower = graphemeRange(s, lo)[0];
+                    const upper_cluster = graphemeRange(s, hi);
+                    const upper = if (hi == upper_cluster[0]) hi else upper_cluster[1];
+                    const range = if (hi > lo)
+                        [2]usize{ lower, upper }
+                    else if (cmd == .delete_word_backward)
+                        [2]usize{ prevWord(s, upper), upper }
+                    else
+                        [2]usize{ lower, nextWord(s, lower) };
+                    if (range[0] == range[1]) return;
+                    buffer.remove(range[0], range[1]);
+                    collapse(e, range[0]);
+                    result.changed = true;
+                },
+                .delete_backward, .delete_to_line_start => {
                     if (hi > lo) {
                         buffer.remove(lo, hi);
                         collapse(e, lo);
                     } else if (e.caret > 0) {
                         const from = switch (cmd) {
-                            .delete_word_backward => prevWord(s, e.caret),
                             .delete_to_line_start => if (line_start == e.caret) e.caret - 1 else line_start,
                             else => backspaceStart(s, e.caret),
                         };
@@ -243,12 +257,12 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
                     } else return;
                     result.changed = true;
                 },
-                .delete_word_forward, .delete_to_line_end => {
+                .delete_to_line_end => {
                     if (hi > lo) {
                         buffer.remove(lo, hi);
                         collapse(e, lo);
                     } else if (e.caret < s.len) {
-                        const to = if (cmd == .delete_word_forward) nextWord(s, e.caret) else if (line_end == e.caret) e.caret + 1 else line_end;
+                        const to = if (line_end == e.caret) e.caret + 1 else line_end;
                         buffer.remove(e.caret, to);
                     } else return;
                     result.changed = true;
@@ -378,29 +392,18 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         const prev_caret = e.caret;
         const was_focused = e.had_focus;
         if (it.rect) |r| {
-            const local_x = c.input.mouse.x - r.x - pad_x + e.scroll_x;
+            const local_x = c.input.mouse.x - r.x - pad_x + if (multi) 0 else e.scroll_x;
             const local_y = c.input.mouse.y - r.y - pad_y + e.scroll_y;
-            if (multi and ((c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) or (e.selecting and c.input.down))) {
-                const at = lines_mod.indexAtPoint(c, buffer.text(), style, lines_mod.layout(c, buffer.text(), style, wrap_w), c.input.mouse.x - r.x - pad_x, local_y, lh_);
-                e.caret = at;
-                if (c.input.pressed) {
-                    if (!c.input.shift) e.anchor = at;
-                    if (c.input.click_count >= 2) {
-                        e.anchor = prevWord(buffer.text(), at);
-                        e.caret = nextWord(buffer.text(), at);
-                    }
-                    e.marked = null;
-                    c.selection.blocked = true;
-                    e.selecting = true;
-                }
-            } else if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
-                const idx = c.text.indexAt(shownOf(buffer.text(), opts.password, bullets), style, local_x);
-                const at = if (opts.password) lines_mod.byteOfCodepoint(buffer.text(), idx / 3) else idx;
-                textedit.pointerSelect(c, e, buffer.text(), at, false);
-            } else if (e.selecting and c.input.down) {
-                const idx = c.text.indexAt(shownOf(buffer.text(), opts.password, bullets), style, local_x);
-                const at = if (opts.password) lines_mod.byteOfCodepoint(buffer.text(), idx / 3) else idx;
-                textedit.pointerDrag(c, e, buffer.text(), at, false);
+            const pressed = c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered;
+            if (pressed or (e.selecting and c.input.down)) {
+                const word = if (pressed) c.input.click_count == 2 else c.select_granularity == .word;
+                const at = if (multi)
+                    lines_mod.indexAtPoint(c, buffer.text(), style, lines_mod.layout(c, buffer.text(), style, wrap_w), local_x, local_y, lh_, word)
+                else blk: {
+                    const idx = textedit.pointerIndex(c, shownOf(buffer.text(), opts.password, bullets), style, local_x, word);
+                    break :blk if (opts.password) lines_mod.byteOfCodepoint(buffer.text(), idx / 3) else idx;
+                };
+                if (pressed) textedit.pointerSelect(c, e, buffer.text(), at, multi) else textedit.pointerDrag(c, e, buffer.text(), at, multi);
             }
             if (!c.input.down) e.selecting = false;
         }
@@ -408,7 +411,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         e.undo.begin(buffer.text(), e.caret);
         var took: keymap.Took = if (opts.keys != .system) keymap.handle(c, buffer, e, opts, &result) else .{};
         if (!took.key and textedit.handleUndoShortcuts(c, buffer, e, &result)) took.key = true;
-        for (c.input.ops) |op_in| {
+        for (c.input.opsFor(it.id)) |op_in| {
             if (took.text and op_in == .insert) continue;
             var op = op_in;
             if (multi and op == .command) switch (op.command) {

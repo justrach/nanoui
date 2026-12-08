@@ -81,7 +81,7 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     if (!std.meta.eql(rs.host_theme, theme)) return false;
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
     const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
-    if (quiet or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
+    if (quiet or c.input.a11y_press != 0 or c.input.a11y_step != null or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
     const moved = changedOffset(c) orelse return false;
     // Past the end, or past the pre-shaped skirt, build a fresh frame.
     if (@abs(moved.next - moved.base) > skirt) return false;
@@ -237,9 +237,7 @@ fn maxOffset(c: *Context, id: u64, view: types.Rect) f32 {
     const index = scrollIndex(c, id) orelse return 0;
     const n = c.node(index);
     if (n.first_child == none) return 0;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    const content_h = @import("scroll.zig").verticalContentHeight(c, n.*);
     return @max(0, content_h - view.h);
 }
 
@@ -276,4 +274,33 @@ test "retained scroll shifts instances and right-aligned hits without rebuilding
     const row6_y = t.findText("Item 6").?.y;
     t.click(235, row6_y + 4);
     try testing.expectEqual(@as(?usize, 6), p.clicked);
+}
+
+test "accessibility action during scroll rebuilds instead of retaining" {
+    const testing = std.testing;
+    const ui = @import("ui.zig");
+    const Page = struct {
+        target_id: u64 = 0,
+        clicked: bool = false,
+        fn view(p: *@This(), c: *ui.Context) void {
+            ui.scroll(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+            defer ui.end(c);
+            for (0..30) |i| {
+                ui.keyInt(c, i);
+                const btn = ui.button(c, "Go", .{});
+                if (i == 0) p.target_id = btn.id;
+                if (btn.clicked and i == 0) p.clicked = true;
+            }
+        }
+    };
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&p, Page.view), .{ .width = 240, .height = 160 });
+    defer t.deinit();
+    t.ctx.input.mouse = .{ .x = 100, .y = 80 };
+    try testing.expect(t.ctx.applyScroll(-28));
+    t.ctx.a11yPress(p.target_id);
+    t.frame();
+    try testing.expect(!t.ctx.stats.retained);
+    try testing.expect(p.clicked);
 }

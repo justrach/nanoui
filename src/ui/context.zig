@@ -30,6 +30,7 @@ pub const Node = struct {
     layout_dependent: bool = false,
     paint_escape: bool = false,
     measured: types.Size = .{},
+    fit_w: f32 = -1,
     rect: types.Rect = .{},
 };
 
@@ -70,6 +71,8 @@ pub const Interaction = struct {
     /// it is.
     secondary_clicked: bool = false,
     focused: bool,
+    /// Draw a focus indicator for keyboard or assistive input.
+    focus_visible: bool = false,
     /// VoiceOver incremented (+1) or decremented (−1) it in this event
     /// (`Context.adjustable`): a splitter, a slider.
     a11y_step: i8 = 0,
@@ -228,8 +231,8 @@ pub const Context = struct {
     waker: ?Waker = null,
     /// The focused box was a text field in the last frame (Tab is its).
     focus_is_text: bool = false,
-    /// Drawn round a focused box that isn't a text field (`interact`'s
-    /// `focusable`): a border of this color and width (null: none).
+    /// Drawn round a non-text box when its interaction has visible focus.
+    /// Null leaves focus indication to the view.
     focus_ring: ?FocusRing = null,
     /// The key of the next box, for ids that survive reordering.
     next_key: ?[]const u8 = null,
@@ -242,6 +245,7 @@ pub const Context = struct {
     hot_path: std.ArrayList(u64) = .empty,
     active: u64 = 0,
     focus: u64 = 0,
+    focus_indicated: bool = false,
     /// `focusNext` asked the field it focuses to select all.
     focus_select_all: bool = false,
     /// The hot box's index in the last tree (`none` when nothing is hot).
@@ -384,6 +388,11 @@ pub const Context = struct {
             hooks.focusCycle(c, c.input.shift);
             c.input.key = null;
         }
+        // Assistive activation targets a control from the previous tree.
+        // Set focus before any control reads it or draws its indicator.
+        if (c.input.a11y_press != 0 and
+            std.mem.indexOfScalar(u64, c.last_focusable_ids.items, c.input.a11y_press) != null)
+            c.focus = c.input.a11y_press;
         scroll_mod.updateScrollbarDrag(c);
         _ = c.arena.reset(.retain_capacity);
         c.textures.clearRetainingCapacity();

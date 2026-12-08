@@ -78,14 +78,16 @@ pub fn userFontDir(buf: []u8) ?[]const u8 {
     return if (std.fs.path.isAbsolute(dir)) dir else null;
 }
 
+const FallbackKey = struct { cp: u21, weight: u16 };
+
 pub const Db = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     faces: std.ArrayList(Face) = .empty,
     loaded: std.AutoHashMapUnmanaged(u32, *Loaded) = .empty,
     scanned: bool = false,
-    /// Characters' fallback faces, found once (null: none has it).
-    found: std.AutoHashMapUnmanaged(u21, ?u32) = .empty,
+    /// Characters' fallback faces, found once per weight (null: none has it).
+    found: std.AutoHashMapUnmanaged(FallbackKey, ?u32) = .empty,
     /// How many of the app's fonts (`font_registry`) are added.
     bundled: usize = 0,
     /// Faces of `ui.registerFontFace`, added as first used.
@@ -542,9 +544,10 @@ pub const Db = struct {
 
     /// A face that has `cp`, for text its font lacks.
     pub fn fallback(db: *Db, cp: u21, weight: u16) ?u32 {
-        if (db.found.get(cp)) |f| return f;
+        const key = FallbackKey{ .cp = cp, .weight = weight };
+        if (db.found.get(key)) |f| return f;
         const f = db.findFallback(cp, weight);
-        db.found.put(db.gpa, cp, f) catch {};
+        db.found.put(db.gpa, key, f) catch {};
         return f;
     }
 

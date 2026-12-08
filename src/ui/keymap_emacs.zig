@@ -22,7 +22,7 @@ pub fn handle(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r
     // Typing or anything else that isn't Emacs's: the mark goes, and the
     // next kill starts afresh.
     const sc = c.input.shortcut orelse {
-        if (c.input.chars.len > 0 or c.input.ops.len > 0) {
+        if (c.input.chars.len > 0 or c.input.opsFor(c.focus).len > 0) {
             k.mark = null;
             k.last_kill = false;
             k.yanked = null;

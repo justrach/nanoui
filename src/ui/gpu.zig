@@ -96,6 +96,8 @@ pub const Kind = struct {
     /// A rounded box cut out of the frame (`ui.hole`), drawn as a quad's
     /// fill: what's under the frame (a map) shows there.
     pub const hole: f32 = 12;
+    /// A premultiplied color glyph from the BGRA image atlas on Apple hosts.
+    pub const color_text: f32 = 13;
 };
 
 /// The matching end of a grouped subtree, including nested masks. A
