@@ -309,12 +309,21 @@ fn paintOverlayBar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.
     }) catch {};
 }
 
+/// Uses the laid-out line extent for wrapping rows, whose last item can
+/// be shorter than another item on the same line.
+pub fn verticalContentHeight(c: *Context, n: ctx_mod.Node) f32 {
+    if (@import("layout_wrap.zig").gap(&n.style) != null) {
+        if (c.scroll_max.get(n.id)) |extent| return n.rect.h + extent;
+    }
+    const first = c.node(n.first_child).rect;
+    const last = c.node(n.last_child).rect;
+    return last.y + last.h - first.y + n.style.padding.vertical();
+}
+
 fn paintOverlayScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32) void {
     const offset = c.scroll.get(n.id) orelse 0;
     if (n.first_child == none) return;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    const content_h = verticalContentHeight(c, n);
     const view_h = n.rect.h;
     if (content_h <= view_h + 0.5) return;
     const t = offset / (content_h - view_h);
@@ -323,9 +332,7 @@ fn paintOverlayScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ct
 
 fn paintScrollbar(c: *Context, out: *std.ArrayList(metal.Instance), n: ctx_mod.Node, visible: types.Rect, opacity: f32, over_bar: bool) void {
     if (n.first_child == none) return;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    const content_h = verticalContentHeight(c, n);
     const view_h = n.rect.h;
     if (content_h <= view_h + 0.5) return;
     const offset = c.scroll.get(n.id) orelse 0;

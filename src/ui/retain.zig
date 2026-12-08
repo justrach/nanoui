@@ -237,9 +237,7 @@ fn maxOffset(c: *Context, id: u64, view: types.Rect) f32 {
     const index = scrollIndex(c, id) orelse return 0;
     const n = c.node(index);
     if (n.first_child == none) return 0;
-    const first = c.node(n.first_child).rect;
-    const last = c.node(n.last_child).rect;
-    const content_h = last.y + last.h - first.y + n.style.padding.vertical();
+    const content_h = @import("scroll.zig").verticalContentHeight(c, n.*);
     return @max(0, content_h - view.h);
 }
 
