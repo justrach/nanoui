@@ -143,6 +143,7 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         return pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
     // On the selection a finger presses nothing, so the selection stays: its
     // tap shows the menu, and holding still selects a word as anywhere.
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     const keep = selecting.landed(s, p);
     if (selecting.takeHandle(s, p)) return;
     selecting.pressed(s);
