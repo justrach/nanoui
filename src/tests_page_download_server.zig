@@ -168,8 +168,8 @@ pub const AttachmentServer = struct {
         const len = self.payload.len;
         const retry = self.interrupted_hits.fetchAdd(1, .acq_rel) != 0;
         var range_buf: [64]u8 = undefined;
-        const range = std.fmt.bufPrint(&range_buf, "range: bytes={d}-", .{len}) catch unreachable;
-        if (retry and std.ascii.indexOfIgnoreCase(req, range) != null) {
+        const range = std.fmt.bufPrint(&range_buf, "\r\nrange: bytes={d}-", .{len}) catch unreachable;
+        if (retry and std.ascii.findIgnoreCase(req, range) != null) {
             out.print("HTTP/1.1 206 Partial Content\r\n{s}Content-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\n\r\n", .{
                 headers, len, len, len * 2 - 1, len * 2,
             }) catch return;
