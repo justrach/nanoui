@@ -16,7 +16,10 @@ pub fn updateHot(c: *Context) void {
 }
 
 pub fn noteModality(c: *Context) void {
-    if (!c.input.hasKeyboardInput()) return;
+    const keyboard = c.input.hasKeyboardInput();
+    if (!c.input.pressed and !c.input.secondary and
+        (keyboard or c.input.a11y_press != 0 or c.input.a11y_step != null)) c.focus_indicated = true;
+    if (!keyboard) return;
     c.keyboard_modality = true;
     if (c.keyboard_hides_hover) {
         c.hot = 0;
@@ -70,11 +73,13 @@ pub fn pointerUp(c: *Context) void {
 /// the focus stays where it was.
 pub fn secondaryDown(c: *Context) void {
     c.updateHot();
+    c.focus_indicated = false;
     c.input.secondary = true;
 }
 
 pub fn pointerDown(c: *Context) void {
     c.updateHot();
+    c.focus_indicated = false;
     c.input.down = true;
     c.input.pressed = true;
     c.right_press = c.input.button == .right or (@import("keys.zig").mac and c.input.button == .left and c.input.ctrl);
