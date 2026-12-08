@@ -118,3 +118,30 @@ test "the keyboard coming up scrolls the field's caret above it" {
     // Already above it: nothing to do.
     try testing.expect(!@import("scroll.zig").revealCaret(&t.ctx, 300));
 }
+
+test "text area reports the visual caret line and line count" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        result: ui.TextFieldResult = undefined,
+        fn view(s: *@This(), c: *ui.Context) void {
+            s.result = ui.textArea(c, &s.buf, .{ .width = .{ .px = 80 }, .max_lines = 2 });
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("one\n\nend");
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    try testing.expectEqual(@as(usize, 3), s.result.lines);
+    s.buf.focus();
+    s.buf.want_caret = 5;
+    t.settle(0.1);
+    try testing.expectEqual(@as(usize, 2), s.result.line);
+    s.buf.set("one two three four five six");
+    s.buf.want_caret = s.buf.text().len;
+    t.settle(0.1);
+    try testing.expect(s.result.lines > 1);
+    try testing.expectEqual(s.result.lines - 1, s.result.line);
+}
