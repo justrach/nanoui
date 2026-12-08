@@ -218,12 +218,16 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
 
 pub const ActiveDocumentPicker = struct {
     picker: objc.Object,
+    presenter: objc.Object,
     wait: *Wait,
 
     pub fn cancel(self: ActiveDocumentPicker) void {
         self.wait.done = true;
-        if (objc.msg(?objc.Object, self.picker, "presentingViewController", .{}) != null)
-            objc.msg(void, self.picker, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
+        // A remote picker can be registered with its presenter before the
+        // reverse UIKit relationship is available.
+        const controller = objc.msg(?objc.Object, self.picker, "presentingViewController", .{}) orelse self.presenter;
+        if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) == self.picker)
+            objc.msg(void, controller, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
     }
 };
 
@@ -268,7 +272,7 @@ fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadR
     defer objc.release(delegate);
     objc.setZig(delegate, &w);
     objc.msg(void, picker, "setDelegate:", .{delegate});
-    if (active) |request| request.picker = .{ .picker = picker, .wait = &w };
+    if (active) |request| request.picker = .{ .picker = picker, .presenter = controller.?, .wait = &w };
     defer if (active) |request| {
         request.picker = null;
     };
