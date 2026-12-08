@@ -2,8 +2,10 @@
 
 Use [Collection Picker](../examples/collection-picker/main.zig) for the
 query field, focus return and result roles. The [in-memory provider fixture](../src/kit/picker.zig)
-also covers a late answer, a disabled row, and IME input. It advances
-the provider with test frames so the order of replies is deterministic.
+covers a delayed answer, a disabled row, and IME input. Test frames
+advance the pending request deterministically. The fixture replaces an
+older pending request when a new one starts. A provider that can deliver
+replies out of order needs to apply the revision check below.
 
 ## Own the query and its answers
 
