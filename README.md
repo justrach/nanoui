@@ -315,12 +315,7 @@ Methods may return error unions; an error rejects the page's promise with
 the error's name. Assets are served from the `nanoui://localhost/` scheme.
 Elements styled `--app-region: drag` move frameless windows.
 
-[macOS runtime startup options](docs/macos-runtime.md)
-
-## One view on desktop and in the browser
-
-The [Counter example](examples/counter/main.zig) uses the same Zig view and
-state on both hosts. [Build and test both versions](docs/shared-view-hosts.md).
+[macOS runtime startup options](docs/macos-runtime.md) · [One view on desktop and in the browser](docs/shared-view-hosts.md)
 
 ## Testing without a window
 
