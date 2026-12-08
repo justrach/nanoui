@@ -33,6 +33,7 @@ pub const State = struct {
     window: u64 = 0,
 
     pub fn clear(state: *State) void {
+        reset();
         if (state.window == 0) return;
         state.window = 0;
         if (state.host) |host| host.publish(host.context, .{ .window = 0, .scale = 1, .elements = &.{} });
@@ -53,12 +54,18 @@ pub fn refresh() bool {
 }
 
 fn redraw(_: ?*anyopaque) callconv(.c) void {
-    const app = App.shared() orelse return;
+    const app = App.shared() orelse {
+        reset();
+        return;
+    };
     if (app.accessibility.host) |host| {
-        if (host.enabled(host.context) and app.focused() and app.screen != null) {
+        const has_surface = if (app.top) |top| top.shown and top.surface != null else false;
+        if (host.enabled(host.context) and app.focused() and app.screen != null and has_surface) {
             app.wantFrame();
         } else app.accessibility.clear();
+        return;
     }
+    reset();
 }
 
 pub fn publish(surface: *Surface) void {
@@ -165,4 +172,11 @@ test "Android accessibility actions respect the current role and availability" {
     try std.testing.expect(!supports(button, .increment));
     button.enabled = false;
     try std.testing.expect(!supports(button, .activate));
+}
+
+test "Android accessibility State.clear drops a pending request" {
+    pending = .{ .window = 1, .element = 2, .action = .activate };
+    var state: State = .{};
+    state.clear();
+    try std.testing.expectEqual(@as(?Request, null), pending);
 }

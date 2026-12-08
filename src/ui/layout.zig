@@ -55,6 +55,16 @@ pub fn refitsWidth(n: *const ctx_mod.Node) bool {
     return n.flexible or (n.style.grow > 0 and wrap.gap(&n.style) != null);
 }
 
+pub fn widthForHeight(n: *const ctx_mod.Node) f32 {
+    return if (n.fit_w >= 0) n.fit_w else n.measured.w;
+}
+
+pub fn needsRefit(n: *const ctx_mod.Node, width: f32) bool {
+    if (!refitsWidth(n)) return false;
+    const cur = widthForHeight(n);
+    return std.math.isFinite(cur) != std.math.isFinite(width) or @abs(width - cur) > 0.5;
+}
+
 pub fn refitWidth(c: *Context, index: u32, width: f32) types.Size {
     const n = c.node(index);
     const basis = n.measured.w;
@@ -80,6 +90,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
 
     var content: types.Size = .{};
     var flexible = false;
+    var fit_w: f32 = if (assigned) box_w else -1;
     var escape = st.layer > 0 or st.absolute or st.fixed or st.transform != null or st.offset.x != 0 or st.offset.y != 0 or st.scale != 1 or st.rotation != 0 or st.turn != 0 or st.shadow != null or st.shadows.len > 0 or st.layout_motion != 0 or st.settle_y != null or st.spin != 0 or st.pulse != null or st.scroll or st.scroll_x or st.wheel or st.occlude or st.group or st.selectable or st.gap < 0 or st.padding.top < 0 or st.padding.right < 0 or st.padding.bottom < 0 or st.padding.left < 0;
     switch (n.content) {
         .text => |*t| {
@@ -122,7 +133,11 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
                 const ch = c.node(child);
                 escape = escape or ch.paint_escape;
                 if (ch.style.absolute) continue;
-                if (!st.scroll_x) flexible = flexible or refitsWidth(ch);
+                if (!st.scroll_x) {
+                    const ch_refits = refitsWidth(ch);
+                    flexible = flexible or ch_refits;
+                    if (ch_refits and ch.fit_w >= 0) fit_w = box_w;
+                }
                 const dir = st.direction;
                 const m = main(dir, s);
                 const x = cross(dir, s);
@@ -141,8 +156,11 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
             if (wrap.gap(st)) |row_gap| {
                 content = wrap.measure(c, n.first_child, inner_w, st.gap, row_gap);
                 flexible = true;
+                fit_w = box_w;
             } else if (st.direction == .row and flexible) {
-                content.h = fitRow(c, n.first_child, st.gap, inner_w);
+                const row_fit = fitRow(c, n.first_child, st.gap, inner_w);
+                content.h = row_fit.h;
+                if (row_fit.refit) fit_w = box_w;
             }
         },
     }
@@ -163,6 +181,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
     size.h = std.math.clamp(size.h, st.min_height, @max(st.min_height, st.max_height));
     if (flexible or (!st.clip and (content.w + st.padding.horizontal() > size.w + 0.01 or content.h + st.padding.vertical() > size.h + 0.01))) escape = true;
     n.measured = size;
+    n.fit_w = fit_w;
     n.flexible = flexible and st.width != .px;
     n.paint_escape = escape;
     return size;
@@ -280,7 +299,7 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
         // at (a growing child of a row, a stretched child of a column) is
         // measured again: wrapped text needs more or fewer lines.
         const final_w = if (dir == .row) m else x;
-        if (refitsWidth(ch) and @abs(final_w - ch.measured.w) > 0.5) {
+        if (needsRefit(ch, final_w)) {
             const s = if (wrap.gap(&ch.style) != null) refitWidth(c, child, final_w) else measure(c, child, final_w);
             if (dir == .row and !stretch) x = s.h;
             if (dir == .column and len != .fill and !grows) m = s.h;
@@ -315,7 +334,9 @@ pub fn arrangeAbsolute(c: *Context, child: u32, inner: types.Rect, scroll_x: f32
 /// give it: measured at the row's whole width, text beside a fixed box (a
 /// list's marker) fits on fewer lines than it gets, and the row would be
 /// too short for it. The same shares of free room as `arrange`'s.
-fn fitRow(c: *Context, first: u32, gap: f32, inner_w: f32) f32 {
+const FitRow = struct { h: f32, refit: bool };
+
+fn fitRow(c: *Context, first: u32, gap: f32, inner_w: f32) FitRow {
     var used: f32 = 0;
     var grow_total: f32 = 0;
     var shrink_total: f32 = 0;
@@ -332,6 +353,7 @@ fn fitRow(c: *Context, first: u32, gap: f32, inner_w: f32) f32 {
     used += gap * @max(0, count - 1);
     const free = inner_w - used;
     var h: f32 = 0;
+    var refit = false;
     child = first;
     while (child != none) : (child = c.node(child).next) {
         const ch = c.node(child);
@@ -342,11 +364,14 @@ fn fitRow(c: *Context, first: u32, gap: f32, inner_w: f32) f32 {
             if (free > 0 and grow_total > 0) m += free * growOf(.row, &ch.style) / grow_total;
             if (free < 0 and shrink_total > 0 and ch.flexible) m = @max(ch.style.min_width, m + free * m / shrink_total);
             m = @min(m, ch.style.max_width);
-            if (@abs(m - ch.measured.w) > 0.5) ch_h = if (wrap.gap(&ch.style) != null) refitWidth(c, child, m).h else measure(c, child, m).h;
+            if (needsRefit(ch, m)) {
+                ch_h = if (wrap.gap(&ch.style) != null) refitWidth(c, child, m).h else measure(c, child, m).h;
+                refit = true;
+            }
         }
         h = @max(h, ch_h);
     }
-    return h;
+    return .{ .h = h, .refit = refit };
 }
 
 fn growOf(dir: types.Direction, st: *const types.Style) f32 {

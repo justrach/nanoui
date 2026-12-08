@@ -60,7 +60,7 @@ const Line = struct {
             const n = c.node(child);
             if (n.style.absolute) continue;
             const w = l.itemWidth(n, available);
-            if (layout.refitsWidth(n) and @abs(w - n.measured.w) > 0.5) _ = layout.refitWidth(c, child, w);
+            if (layout.needsRefit(n, w)) _ = layout.refitWidth(c, child, w);
             h = @max(h, n.measured.h);
         }
         return h;
@@ -121,4 +121,53 @@ pub fn arrange(c: *Context, n: *const ctx.Node, inner: types.Rect, row_gap: f32)
         y += height + row_gap;
         at = line.after;
     }
+}
+
+test "wrapping row restores height when final width matches its fixed basis" {
+    var ts: @import("text.zig").TextSystem = undefined;
+    var c = Context.init(std.testing.allocator, &ts);
+    defer c.deinit();
+    c.size = .{ .w = 130, .h = 120 };
+    c.begin();
+    _ = c.open(.{ .direction = .column, .width = .{ .px = 130 }, .align_items = .start }, null);
+    const row = c.open(.{ .direction = .row }, null);
+    const child = c.open(.{ .direction = .row, .width = .{ .px = 50 }, .grow = 1, .wrap_rows = 5 }, null);
+    const first = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+    const second = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+    c.end();
+    c.end();
+    const after = c.leaf(.{ .width = .{ .px = 50 }, .height = .{ .px = 10 } }, .none, null);
+    c.end();
+    _ = layout.measure(&c, 0, 130);
+    layout.arrange(&c, 0, .{ .w = 130, .h = 120 });
+    try std.testing.expectEqual(@as(f32, 50), c.node(child).rect.w);
+    try std.testing.expectEqual(@as(f32, 45), c.node(child).rect.h);
+    try std.testing.expectEqual(@as(f32, 45), c.node(row).rect.h);
+    try std.testing.expectEqual(@as(f32, 25), c.node(second).rect.y - c.node(first).rect.y);
+    try std.testing.expectEqual(@as(f32, 45), c.node(after).rect.y);
+}
+
+test "fill wrapping parent refits when narrowed to its child's fixed basis" {
+    var ts: @import("text.zig").TextSystem = undefined;
+    var c = Context.init(std.testing.allocator, &ts);
+    defer c.deinit();
+    c.size = .{ .w = 130, .h = 120 };
+    c.begin();
+    const outer = c.open(.{ .direction = .row, .width = .fill }, null);
+    const parent = c.open(.{ .direction = .row, .width = .fill, .wrap_rows = 5 }, null);
+    const child = c.open(.{ .direction = .row, .width = .{ .px = 50 }, .grow = 1, .wrap_rows = 5 }, null);
+    _ = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+    _ = c.leaf(.{ .width = .{ .px = 40 }, .height = .{ .px = 20 } }, .none, null);
+    c.end();
+    c.end();
+    _ = c.leaf(.{ .width = .{ .px = 80 }, .height = .{ .px = 10 } }, .none, null);
+    c.end();
+    const after = c.leaf(.{ .width = .{ .px = 50 }, .height = .{ .px = 10 } }, .none, null);
+    _ = layout.measure(&c, 0, 130);
+    layout.arrange(&c, 0, .{ .w = 130, .h = 120 });
+    try std.testing.expectEqual(@as(f32, 50), c.node(parent).rect.w);
+    try std.testing.expectEqual(@as(f32, 50), c.node(child).rect.w);
+    try std.testing.expectEqual(@as(f32, 45), c.node(child).rect.h);
+    try std.testing.expectEqual(@as(f32, 45), c.node(outer).rect.h);
+    try std.testing.expectEqual(@as(f32, 45), c.node(after).rect.y);
 }

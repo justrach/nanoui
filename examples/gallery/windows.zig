@@ -155,7 +155,7 @@ pub const Demo = struct {
         // all. A modern build where DirectComposition itself cannot be made —
         // some RDP sessions, some VMs — is not something this can see, so the
         // line is scoped to what it knows rather than promising more.
-        if (!nanoui.windows_backdrop.supported(.mica))
+        if (comptime windows) if (!nanoui.windows_backdrop.supported(.mica))
             ui.text(c, "This build of Windows has no system materials, so neither window will show one.", .{ .size = 11, .color = th.muted, .wrap = true });
         ui.text(c, "That is why `opacity` cannot reach either of them while a material is on: the system draws " ++
             "the material, and this window has no alpha of its own to give. Cover is the control that washes " ++

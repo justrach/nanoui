@@ -160,12 +160,11 @@ pub fn replayPending(s: *Surface) bool {
     defer st.replaying = false;
     const event = st.deferred_keys.orderedRemove(0).event;
     applyModifiers(s, event.meta);
-    _ = press(s, event.code, event.device, event.meta);
-    if (!s.dead) {
-        applyModifiers(s, st.live_meta);
-        if (st.deferred_keys.items.len != 0) s.app.wantFrame();
-    }
-    return true;
+    const drew = press(s, event.code, event.device, event.meta);
+    if (s.dead) return true;
+    applyModifiers(s, st.live_meta);
+    if (st.deferred_keys.items.len != 0) s.app.wantFrame();
+    return drew;
 }
 
 fn press(s: *Surface, code: i32, device: i32, meta: i32) bool {
@@ -173,6 +172,7 @@ fn press(s: *Surface, code: i32, device: i32, meta: i32) bool {
     const ctrl = in.ctrl;
     const alt = in.alt;
     const key = keyOf(code);
+    var drew = false;
     // Combinations go to the menus' accelerators, then the view.
     const special: ?u21 = if (key) |k| switch (k) {
         .up => ui.Shortcut.up,
@@ -190,11 +190,12 @@ fn press(s: *Surface, code: i32, device: i32, meta: i32) bool {
     const base: u21 = special orelse if (cp < 128) std.ascii.toLower(@intCast(cp)) else cp;
     if (base != 0 and (ctrl or alt or (special != null and (base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.tab or base == ui.Shortcut.escape)))) {
         const sc: ui.Shortcut = .{ .key = base, .ctrl = ctrl, .alt = alt, .shift = in.shift };
-        if (s.app.accelerator(sc)) return true;
-        if (ctrl and s.ctx.focused_text != null and editShortcut(s, base)) return true;
+        if (s.app.accelerator(sc)) return drew;
+        if (ctrl and s.ctx.focused_text != null and editShortcut(s, base, &drew)) return drew;
         s.ctx.shortcut_taken = false;
         in.shortcut = sc;
         s.frame();
+        drew = true;
         if (s.dead) return true;
         in.shortcut = null;
         if (s.ctx.shortcut_taken) return true;
@@ -204,9 +205,9 @@ fn press(s: *Surface, code: i32, device: i32, meta: i32) bool {
         s.frame();
         return true;
     }
-    if (ctrl or cp < 0x20 or cp == 0x7f) return false;
+    if (ctrl or cp < 0x20 or cp == 0x7f) return drew;
     var buf: [4]u8 = undefined;
-    const n = std.unicode.utf8Encode(cp, &buf) catch return false;
+    const n = std.unicode.utf8Encode(cp, &buf) catch return drew;
     in.chars = buf[0..n];
     s.frame();
     if (!s.dead) in.chars = "";
@@ -231,7 +232,7 @@ pub fn escape(s: *Surface) bool {
 }
 
 /// Ctrl+C, X, V and A in a text field: copy, cut, paste, select all.
-fn editShortcut(s: *Surface, key: u21) bool {
+fn editShortcut(s: *Surface, key: u21, drew: *bool) bool {
     const op: ctx_mod.TextOp = switch (key) {
         'c' => .{ .command = .copy },
         'x' => .{ .command = .cut },
@@ -247,6 +248,7 @@ fn editShortcut(s: *Surface, key: u21) bool {
             var ops = [1]ctx_mod.TextOp{.{ .insert = t }};
             s.ctx.input.ops = &ops;
             s.frame();
+            drew.* = true;
             if (!s.dead) s.ctx.input.ops = &.{};
             return true;
         },
@@ -255,6 +257,7 @@ fn editShortcut(s: *Surface, key: u21) bool {
     var ops = [1]ctx_mod.TextOp{op};
     s.ctx.input.ops = &ops;
     s.frame();
+    drew.* = true;
     if (!s.dead) s.ctx.input.ops = &.{};
     return true;
 }
@@ -416,7 +419,11 @@ fn discardFieldSync(st: *State) void {
 
 /// The surface goes: its keyboard with it.
 pub fn detach(s: *Surface) void {
-    if (s.keys.keyboard_for == 0) return;
+    const had_keyboard = s.keys.keyboard_for != 0;
+    s.keys.deferred_keys.clearRetainingCapacity();
+    s.keys.key_read = false;
+    s.keys.key_ready = false;
+    if (!had_keyboard) return;
     s.keys.keyboard_for = 0;
     s.keys.show_on_sync = false;
     discardFieldSync(&s.keys);

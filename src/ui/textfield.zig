@@ -392,7 +392,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         const prev_caret = e.caret;
         const was_focused = e.had_focus;
         if (it.rect) |r| {
-            const local_x = c.input.mouse.x - r.x - pad_x + e.scroll_x;
+            const local_x = c.input.mouse.x - r.x - pad_x + if (multi) 0 else e.scroll_x;
             const local_y = c.input.mouse.y - r.y - pad_y + e.scroll_y;
             const pressed = c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered;
             if (pressed or (e.selecting and c.input.down)) {

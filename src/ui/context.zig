@@ -30,6 +30,7 @@ pub const Node = struct {
     layout_dependent: bool = false,
     paint_escape: bool = false,
     measured: types.Size = .{},
+    fit_w: f32 = -1,
     rect: types.Rect = .{},
 };
 
