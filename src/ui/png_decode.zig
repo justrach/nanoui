@@ -94,7 +94,10 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     var input: std.Io.Reader = .fixed(idat.items);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var z: std.compress.flate.Decompress = .init(&input, .zlib, &window);
-    const raw = z.reader.allocRemaining(gpa, .limited(max_pixels * 8 + height * 8)) catch return error.Corrupt;
+    const raw = z.reader.allocRemaining(gpa, .limited(max_pixels * 8 + height * 8)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.Corrupt,
+    };
     defer gpa.free(raw);
 
     const bits_pp: usize = @as(usize, channels) * depth;
