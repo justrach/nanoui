@@ -277,7 +277,7 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
             // The press becomes a scroll: released away from what it pressed.
             if (st.deferred) {
                 st.deferred = false;
-            } else if (!st.stopper) {
+            } else if (!st.stopper and s.ctx.input.down) {
                 s.ctx.input.mouse = away;
                 s.ctx.updateHot();
                 s.ctx.pointerUp();
