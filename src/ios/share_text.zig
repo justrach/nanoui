@@ -100,7 +100,9 @@ fn detach(id: usize, result: Result) ?Completion {
         request.window.text_share = null;
         const sheet = request.sheet;
         const completion: Completion = .{ .ctx = request.ctx, .done = request.done, .result = result };
-        request.window.app.gpa.destroy(request);
+        const app = request.window.app;
+        app.gpa.destroy(request);
+        if (result != .owner_closed) app.scheduleArrange();
         objc.msg(void, sheet, "setCompletionWithItemsHandler:", .{@as(?*anyopaque, null)});
         if (result == .owner_closed)
             objc.msg(void, sheet, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
