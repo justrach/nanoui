@@ -1,4 +1,4 @@
-//! Loopback HTTP attachment fixture for the hidden WKWebView tests.
+//! Loopback HTTP attachment fixture for the hidden WKWebView and WebKitGTK tests.
 const std = @import("std");
 const testing = std.testing;
 
@@ -16,6 +16,7 @@ pub const AttachmentServer = struct {
     thread: ?std.Thread = null,
 
     pub const truncated_route = "/truncated";
+    pub const raw_route = "/raw.bin";
 
     pub fn init(gpa: std.mem.Allocator, payload: []const u8) !*AttachmentServer {
         const s = try gpa.create(AttachmentServer);
@@ -104,10 +105,13 @@ pub const AttachmentServer = struct {
         const req = rbuf[0..used];
         if (req.len == 0 or self.stop.load(.acquire)) return;
         const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
-        if (truncated or std.mem.startsWith(u8, req, "GET /dl ")) {
+        // Bytes no engine shows, without an attachment header.
+        const raw = std.mem.startsWith(u8, req, "GET " ++ raw_route ++ " ");
+        if (truncated or raw or std.mem.startsWith(u8, req, "GET /dl ")) {
             var wbuf: [1024]u8 = undefined;
             var wr = st.writer(testing.io, &wbuf);
-            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"server-export.bin\"\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{self.payload.len + @as(usize, @intFromBool(truncated))}) catch return;
+            const disposition = if (raw) "" else "Content-Disposition: attachment; filename=\"server-export.bin\"\r\n";
+            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n{s}Content-Length: {d}\r\nConnection: close\r\n\r\n", .{ disposition, self.payload.len + @as(usize, @intFromBool(truncated)) }) catch return;
             wr.interface.writeAll(self.payload) catch return;
             wr.interface.flush() catch return;
             if (truncated) self.finish_truncated.waitUncancelable(testing.io);

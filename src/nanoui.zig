@@ -205,6 +205,8 @@ test {
     _ = @import("tests_page.zig");
     _ = @import("page_request.zig");
     _ = @import("page_drop.zig");
+    // Where an intercepted page download waits before it replaces anything.
+    if (mac or (builtin.os.tag == .linux and !is_android)) _ = @import("page_download_staging.zig");
     std.testing.refAllDecls(kit);
     _ = @import("menu_types.zig");
     _ = @import("update.zig");
@@ -300,6 +302,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
+        // `PageOptions.download` in WebKitGTK, end to end.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
         return;
     }

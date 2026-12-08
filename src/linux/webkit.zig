@@ -76,11 +76,40 @@ pub const Api4x = struct {
     webkit_javascript_result_get_js_value: *const fn (result: Obj) callconv(.c) Obj,
 };
 
+/// Host-controlled downloads (`PageOptions.download`, `page_download.zig`):
+/// the same in 4.x and 6.0, where 2.40 made `decide-destination` answerable
+/// later and `webkit_download_set_destination` take an absolute path in both.
+/// Only `download-started`'s source differs: the view's web context in 4.x,
+/// its network session in 6.0 (`DownloadSource6`).
+pub const DownloadApi = struct {
+    webkit_web_view_get_context: *const fn (view: Obj) callconv(.c) ?Obj,
+    webkit_download_get_web_view: *const fn (download: Obj) callconv(.c) ?Obj,
+    webkit_download_get_request: *const fn (download: Obj) callconv(.c) ?Obj,
+    webkit_download_get_response: *const fn (download: Obj) callconv(.c) ?Obj,
+    webkit_download_set_destination: *const fn (download: Obj, destination: Str) callconv(.c) void,
+    webkit_download_set_allow_overwrite: *const fn (download: Obj, allowed: c_int) callconv(.c) void,
+    webkit_download_cancel: *const fn (download: Obj) callconv(.c) void,
+    webkit_uri_request_get_uri: *const fn (request: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_uri: *const fn (response: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_suggested_filename: *const fn (response: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_mime_type: *const fn (response: Obj) callconv(.c) OptStr,
+    webkit_uri_response_get_content_length: *const fn (response: Obj) callconv(.c) u64,
+    webkit_response_policy_decision_is_mime_type_supported: *const fn (decision: Obj) callconv(.c) c_int,
+    webkit_policy_decision_download: *const fn (decision: Obj) callconv(.c) void,
+};
+
+pub const DownloadSource6 = struct {
+    webkit_web_view_get_network_session: *const fn (view: Obj) callconv(.c) ?Obj,
+};
+
 pub var api: Api = undefined;
 pub var v6: Api6 = undefined;
 pub var v4x: Api4x = undefined;
 pub var req_api: RequestApi = undefined;
 pub var has_request_api = false;
+pub var dl_api: DownloadApi = undefined;
+pub var dl6: DownloadSource6 = undefined;
+pub var has_download_api = false;
 /// WebKitGTK 6.0 is loaded (else 4.1 or 4.0).
 pub var six = false;
 /// 6.0 is here, and bubblewrap can't run for it (`sandboxFails`).
@@ -168,12 +197,14 @@ pub fn load() bool {
         if (!table(Api, lib, &api) or !table(Api6, lib, &v6)) return false;
         six = true;
         has_request_api = optionalTable(RequestApi, lib, &req_api);
+        has_download_api = optionalTable(DownloadApi, lib, &dl_api) and optionalTable(DownloadSource6, lib, &dl6);
     } else {
         const lib = for (names4x) |n| {
             if (open(n)) |l| break l;
         } else return false;
         if (!table(Api, lib, &api) or !table(Api4x, lib, &v4x)) return false;
         has_request_api = optionalTable(RequestApi, lib, &req_api);
+        has_download_api = optionalTable(DownloadApi, lib, &dl_api);
     }
     state = .loaded;
     return true;

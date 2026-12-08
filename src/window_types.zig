@@ -89,7 +89,10 @@ pub const PageOptions = struct {
     /// Track native gestures for app-initiated outbound file drags (macOS).
     file_drag: bool = false,
     /// Opt-in download policy and destination callbacks for eligible page
-    /// downloads on WKWebView (`null` preserves default navigation behavior).
+    /// downloads on WKWebView and WebKitGTK (`null` preserves the engine's
+    /// default behavior). On WebKitGTK `should_download` is asked once the
+    /// response is in (`is_main_frame` is always true there), and a runtime
+    /// without the download APIs does not load the page.
     download: ?PageDownload = null,
 };
 
