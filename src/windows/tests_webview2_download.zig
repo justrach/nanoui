@@ -221,6 +221,7 @@ fn interruptAtOrigin(server: *AttachmentServer, operation: *wv.Com, probe: *Prob
     }
     try testing.expect(received > 0);
     try testing.expect(probe.status == null);
+    try testing.expectEqual(@as(u32, 1), server.interrupted_hits.load(.acquire));
     server.releaseInterrupted();
     defer {
         var state: download_api.Operation.State = .in_progress;
