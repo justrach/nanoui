@@ -9,6 +9,7 @@ pub const Decoded = decoder.Decoded;
 
 /// Decodes up to 64 Mi pixels without using a renderer. The caller owns the
 /// premultiplied BGRA pixels and releases them with `Decoded.deinit`.
+/// The decoder checks chunk framing and image bounds. It skips chunk CRCs.
 pub const decode = decoder.decode;
 
 fn crc(parts: []const []const u8) u32 {
@@ -114,6 +115,10 @@ test "public PNG decoder owns its pixels and reports allocation failure" {
     try std.testing.checkAllAllocationFailures(gpa, probe.check, .{encoded});
     try std.testing.expectError(error.NotPng, decode(gpa, "not a PNG"));
     try std.testing.expectError(error.Corrupt, decode(gpa, encoded[0..22]));
+    if (decode(gpa, encoded[0 .. encoded.len - 12])) |image| {
+        image.deinit(gpa);
+        return error.MissingEndAccepted;
+    } else |err| try std.testing.expectEqual(error.Corrupt, err);
 
     // IHDR starts with the big-endian width; the decoder caps dimensions
     // before allocating storage for the image.

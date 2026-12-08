@@ -38,14 +38,16 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     var trns_rgb: ?[3]u16 = null;
     var idat: std.ArrayList(u8) = .empty;
     defer idat.deinit(gpa);
-    while (pos + 12 <= bytes.len) {
+    var ended = false;
+    while (bytes.len - pos >= 12) {
         const len = be32(bytes[pos..]);
+        if (len > bytes.len - pos - 12) return error.Corrupt;
         const kind = bytes[pos + 4 .. pos + 8];
-        if (pos + 12 + len > bytes.len) return error.Corrupt;
+        if (pos == signature.len and !std.mem.eql(u8, kind, "IHDR")) return error.Corrupt;
         const data = bytes[pos + 8 .. pos + 8 + len];
-        pos += 12 + len;
+        pos += 12 + @as(usize, len);
         if (std.mem.eql(u8, kind, "IHDR")) {
-            if (len < 13) return error.Corrupt;
+            if (len != 13 or width != 0) return error.Corrupt;
             width = be32(data);
             height = be32(data[4..]);
             depth = data[8];
@@ -71,9 +73,13 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
             }
         } else if (std.mem.eql(u8, kind, "IDAT")) {
             try idat.appendSlice(gpa, data);
-        } else if (std.mem.eql(u8, kind, "IEND")) break;
+        } else if (std.mem.eql(u8, kind, "IEND")) {
+            if (len != 0) return error.Corrupt;
+            ended = true;
+            break;
+        }
     }
-    if (width == 0) return error.Corrupt;
+    if (width == 0 or !ended) return error.Corrupt;
     const channels: u8 = switch (color) {
         0 => 1,
         2 => 3,
