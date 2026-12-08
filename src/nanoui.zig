@@ -261,6 +261,7 @@ test {
             _ = @import("windows/tests_surface.zig");
             // Key messages: key-ups, the repeat bit, Alt's system keys.
             _ = @import("windows/tests_keys.zig");
+            _ = @import("windows/global_shortcuts.zig");
             // Mouse buttons: the middle one, one press at a time, capture lost.
             _ = @import("windows/tests_mouse.zig");
             // A pen's POINTER_PEN_INFO read into `Input.pen`.
