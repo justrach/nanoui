@@ -18,6 +18,9 @@ const input = @import("../ui/input.zig");
 const Key = input.Key;
 const Surface = @import("surface.zig").Surface;
 
+const max_deferred_keys = 16;
+const DeferredKey = struct { event: Event.Key, field: u64 = 0 };
+
 pub const State = struct {
     /// The text field the keyboard was brought up for (0: none).
     keyboard_for: u64 = 0,
@@ -41,6 +44,13 @@ pub const State = struct {
     sync_ops: [2]ctx_mod.TextOp = undefined,
     sync_text: std.ArrayList(u8) = .empty,
 
+    /// Editing keys from a visible IME wait for a read requested after the key.
+    deferred_keys: std.ArrayList(DeferredKey) = .empty,
+    key_read: bool = false,
+    key_ready: bool = false,
+    replaying: bool = false,
+    live_meta: i32 = 0,
+
     pub fn init(_: std.mem.Allocator) State {
         return .{};
     }
@@ -48,6 +58,7 @@ pub const State = struct {
     pub fn deinit(s: *State, _: std.mem.Allocator) void {
         s.mirror.deinit(std.heap.c_allocator);
         s.sync_text.deinit(std.heap.c_allocator);
+        s.deferred_keys.deinit(std.heap.c_allocator);
     }
 };
 
@@ -57,6 +68,11 @@ const KEYCODE_UNKNOWN = 0;
 /// The keys held, from an event's meta state. Control is the shortcuts'
 /// key, as on Linux and Windows.
 pub fn setModifiers(s: *Surface, meta: i32) void {
+    s.keys.live_meta = meta;
+    applyModifiers(s, meta);
+}
+
+fn applyModifiers(s: *Surface, meta: i32) void {
     const in = &s.ctx.input;
     in.shift = meta & ndk.META_SHIFT_ON != 0;
     in.ctrl = meta & ndk.META_CTRL_ON != 0;
@@ -110,7 +126,46 @@ pub fn handle(s: *Surface, k: Event.Key) void {
         if (k.repeat == 0) s.app.back();
         return;
     }
+    const field = editingField(s, k);
+    if (s.keys.replaying or s.keys.deferred_keys.items.len != 0 or (field != 0 and activity.insets.keyboard > 0)) {
+        const queue = &s.keys.deferred_keys;
+        // A stopped UI thread may never answer. Keep existing key order even
+        // when it is generating repeated events faster than we can drain.
+        if (queue.items.len == max_deferred_keys) return;
+        queue.append(std.heap.c_allocator, .{ .event = k, .field = field }) catch return;
+        s.app.wantFrame();
+        return;
+    }
     _ = press(s, k.code, k.device, k.meta);
+}
+
+fn editingField(s: *const Surface, k: Event.Key) u64 {
+    if (k.meta & (ndk.META_CTRL_MASK | ndk.META_ALT_MASK | ndk.META_META_MASK) != 0) return 0;
+    return switch (keyOf(k.code) orelse return 0) {
+        .enter, .backspace, .delete => s.keys.keyboard_for,
+        else => 0,
+    };
+}
+
+/// Deliver a ready key through the native path, ahead of the next frame.
+pub fn replayPending(s: *Surface) bool {
+    const st = &s.keys;
+    if (s.dead or s.in_frame or !s.window.shown or s.app.screen == null or st.replaying) return false;
+    if (st.deferred_keys.items.len == 0 or st.sync_field != 0) return false;
+    if (!st.key_ready and st.keyboard_for != 0) return false;
+    _ = s.enter();
+    defer s.leave();
+    st.key_ready = false;
+    st.replaying = true;
+    defer st.replaying = false;
+    const event = st.deferred_keys.orderedRemove(0).event;
+    applyModifiers(s, event.meta);
+    _ = press(s, event.code, event.device, event.meta);
+    if (!s.dead) {
+        applyModifiers(s, st.live_meta);
+        if (st.deferred_keys.items.len != 0) s.app.wantFrame();
+    }
+    return true;
 }
 
 fn press(s: *Surface, code: i32, device: i32, meta: i32) bool {
@@ -231,9 +286,11 @@ pub fn syncFocus(s: *Surface) void {
     }
 }
 
-/// Offer the pending read on a quiet frame, bound to the field that requested it.
+/// IME text and its editing key use separate frames so picker and editor
+/// handlers see the committed bytes before they see Return or Delete.
 pub fn deliverPending(st: *State, in: *input.Input) void {
-    if (st.sync_field == 0 or in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0) return;
+    if (in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0) return;
+    if (st.sync_field == 0) return;
     in.ops = &st.sync_ops;
     in.ops_field = st.sync_field;
     st.sync_field = 0;
@@ -273,6 +330,20 @@ pub fn syncText(s: *Surface) void {
         st.mirror.clearRetainingCapacity();
         st.mirror.appendSliceAssumeCapacity(f.text);
         st.epoch +%= 1;
+        st.key_read = false;
+        st.key_ready = false;
+        return;
+    }
+
+    // A key must wait for a fresh read, even if a background read was queued.
+    // UI-thread jobs run in order, and only the newest ID is accepted.
+    if (st.key_ready) return;
+    if (st.deferred_keys.items.len != 0 and !st.key_read and st.sync_field == 0) {
+        if (ime.requestRead()) |id| {
+            st.read_in_flight = id;
+            st.read_epoch = st.epoch;
+            st.key_read = true;
+        }
         return;
     }
 
@@ -280,20 +351,13 @@ pub fn syncText(s: *Surface) void {
     if (st.read_in_flight) |id| {
         if (ime.takeRead(id)) |read| {
             st.read_in_flight = null;
+            const for_key = st.key_read;
+            st.key_read = false;
             const text = read.text orelse return;
             defer c_alloc.free(text);
-            // A read asked before a write is stale: the write's text is
-            // newer than what it saw.
-            if (st.read_epoch == st.epoch and !std.mem.eql(u8, text, st.mirror.items)) {
-                st.mirror.ensureTotalCapacity(c_alloc, text.len) catch return;
-                st.sync_text.ensureTotalCapacity(c_alloc, text.len) catch return;
-                // Hand it to the field on the next frame (a tick is always
-                // coming while the keyboard is up), not a nested one here.
-                st.sync_text.clearRetainingCapacity();
-                st.sync_text.appendSliceAssumeCapacity(text);
-                st.sync_ops[0] = .{ .command = .select_all };
-                st.sync_ops[1] = .{ .insert = st.sync_text.items };
-                st.sync_field = f.id;
+            if (!stageRead(st, f.id, text)) return;
+            if (for_key) st.key_ready = true;
+            if (st.key_ready or st.sync_field != 0) {
                 s.app.wantFrame();
                 return;
             }
@@ -304,10 +368,23 @@ pub fn syncText(s: *Surface) void {
 
     // Ask the EditText for its text, one read at a time. Every frame: a
     // commit becomes the field within a frame or two, no visible lag.
-    if (st.read_in_flight == null and st.sync_field == 0) {
+    if (st.read_in_flight == null and st.sync_field == 0 and !st.key_ready) {
         st.read_epoch = st.epoch;
         st.read_in_flight = ime.requestRead();
     }
+}
+
+fn stageRead(st: *State, field: u64, text: []const u8) bool {
+    if (st.read_epoch != st.epoch) return false;
+    if (std.mem.eql(u8, text, st.mirror.items)) return true;
+    const a = std.heap.c_allocator;
+    st.mirror.ensureTotalCapacity(a, text.len) catch return false;
+    st.sync_text.ensureTotalCapacity(a, text.len) catch return false;
+    st.sync_text.clearRetainingCapacity();
+    st.sync_text.appendSliceAssumeCapacity(text);
+    st.sync_ops = .{ .{ .command = .select_all }, .{ .insert = st.sync_text.items } };
+    st.sync_field = field;
+    return true;
 }
 
 /// A tap: on a focused field whose keyboard went (Back took it down), the
@@ -323,6 +400,18 @@ fn discardFieldSync(st: *State) void {
     st.write_in_flight = null;
     st.read_in_flight = null;
     st.sync_field = 0;
+    if (st.replaying) {
+        // Only ordinary keys may follow a replayed Return to the next field.
+        var kept: usize = 0;
+        for (st.deferred_keys.items) |key| {
+            if (key.field != 0 and key.field != st.keyboard_for) continue;
+            st.deferred_keys.items[kept] = key;
+            kept += 1;
+        }
+        st.deferred_keys.shrinkRetainingCapacity(kept);
+    } else st.deferred_keys.clearRetainingCapacity();
+    st.key_read = false;
+    st.key_ready = false;
 }
 
 /// The surface goes: its keyboard with it.
@@ -354,4 +443,34 @@ test "Android IME holds a queued read through a newer edit and keeps its field I
     try testing.expectEqual(@as(usize, 0), event.opsFor(8).len);
     try testing.expectEqualStrings("IME text", event.opsFor(7)[1].insert);
     try testing.expectEqual(@as(u64, 0), state.sync_field);
+}
+
+test "Android IME stages committed text before a deferred key can replay" {
+    const testing = std.testing;
+    var state: State = .{};
+    defer state.deinit(std.heap.c_allocator);
+    state.epoch = 1;
+    try testing.expect(!stageRead(&state, 7, "stale"));
+    state.read_epoch = state.epoch;
+    try testing.expect(stageRead(&state, 7, "cat"));
+    try testing.expectEqual(@as(u64, 7), state.sync_field);
+    var in: input.Input = .{};
+    deliverPending(&state, &in);
+    try testing.expectEqualStrings("cat", in.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(?Key, null), in.key);
+    try testing.expectEqual(@as(u64, 0), state.sync_field);
+    try testing.expectEqualStrings("cat", state.mirror.items);
+}
+
+test "Android IME discards that editor's queued Backspace when Return moves focus" {
+    const testing = std.testing;
+    var state: State = .{ .keyboard_for = 2, .replaying = true };
+    defer state.deinit(std.heap.c_allocator);
+    try state.deferred_keys.appendSlice(std.heap.c_allocator, &.{
+        .{ .field = 1, .event = .{ .code = 67, .device = 0, .meta = 0, .action = 0, .repeat = 0 } },
+        .{ .event = .{ .code = 29, .device = 0, .meta = 0, .action = 0, .repeat = 0 } },
+    });
+    discardFieldSync(&state);
+    try testing.expectEqual(@as(usize, 1), state.deferred_keys.items.len);
+    try testing.expectEqual(@as(i32, 29), state.deferred_keys.items[0].event.code);
 }
