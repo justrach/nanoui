@@ -3,7 +3,9 @@ const std = @import("std");
 
 /// A named group of file name extensions an open or save panel offers
 /// ("All Media", "Audio", "Images"): the user picks one, and the panel shows
-/// the files it names. Extensions without dots; none means every file.
+/// the files it names. Omit the leading dot. On macOS, the open panel
+/// also accepts compound suffixes such as "tsv.gz". No extensions means
+/// every file.
 pub const Filter = struct {
     name: []const u8,
     extensions: []const []const u8 = &.{},
@@ -18,7 +20,7 @@ pub const OpenOptions = struct {
     files: bool = true,
     directories: bool = false,
     multiple: bool = false,
-    /// File name extensions allowed, without dots: `&.{ "png", "jpg" }`.
+    /// File name extensions allowed, without the leading dot. See `Filter`.
     /// Ignored when `filters` names groups.
     extensions: []const []const u8 = &.{},
     /// Named groups the user picks between (a popup under the panel on
