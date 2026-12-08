@@ -12,11 +12,15 @@ const ndk = @import("ndk.zig");
 const types = @import("../ui/types.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
+const handles = @import("../ui/handles.zig");
+const clock = @import("../ui/clock.zig");
 const Motion = @import("event.zig").Motion;
 
 /// How far a finger moves before it scrolls rather than presses, points
 /// (Android's touch slop).
 const slop: f32 = 8;
+const hold_seconds: f64 = 0.45;
+const hold_slop: f32 = 10;
 /// The fling's deceleration, as iOS's scroll views: speed kept per millisecond.
 const deceleration: f64 = 0.998;
 /// Slower than this, points per second, a fling ends.
@@ -42,6 +46,9 @@ pub const State = struct {
     velocity: f32 = 0,
     /// The touch stopped a fling, or was a pinch's: it presses nothing.
     stopper: bool = false,
+    hold_until: ?f64 = null,
+    held: bool = false,
+    handle_drag: ?handles.Drag = null,
     fling: f32 = 0,
     fling_at: types.Point = .{},
     fling_time: f64 = 0,
@@ -70,7 +77,12 @@ pub fn handle(s: *Surface, m: *const Motion) void {
     _ = s.enter();
     defer s.leave();
     keys.setModifiers(s, m.meta);
-    if (m.tool == ndk.MOTION_EVENT_TOOL_TYPE_MOUSE) return mouse(s, m);
+    if (m.tool == ndk.MOTION_EVENT_TOOL_TYPE_MOUSE) {
+        if (s.touch.finger != null) return;
+        if (m.action == ndk.MOTION_EVENT_ACTION_DOWN) s.ctx.selection.touch = false;
+        return mouse(s, m);
+    }
+    if (m.action == ndk.MOTION_EVENT_ACTION_DOWN) s.ctx.selection.touch = true;
     if (m.count == 0) return;
     switch (m.action) {
         ndk.MOTION_EVENT_ACTION_DOWN => began(s, m, m.index),
@@ -129,11 +141,72 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     };
     // A touch on a fling stops it, and presses nothing.
     if (st.stopper) return;
+    if (takeHandle(s, p)) return;
+    st.hold_until = clock.now() + hold_seconds;
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
     s.ctx.pointerDown();
     s.frame();
+}
+
+/// On a frame at or after the one-shot hold deadline, select under the finger.
+pub fn hold(s: *Surface, now: f64) void {
+    const st = &s.touch;
+    const until = st.hold_until orelse return;
+    if (until > now) {
+        s.app.wantFrameIn(@floatCast(until - now));
+        return;
+    }
+    st.hold_until = null;
+    const c = &s.ctx;
+    c.input.mouse = st.last;
+    c.updateHot();
+    if (!c.input.down or !handles.overText(c)) return;
+    st.held = true;
+    st.taps = 0;
+    c.input.click_count = 2;
+    c.input.pressed = true;
+    c.selection.moved = true;
+}
+
+fn takeHandle(s: *Surface, p: types.Point) bool {
+    const c = &s.ctx;
+    const e = handles.ends(c) orelse return false;
+    const drag = handles.Drag.begin(e, p) orelse return false;
+    const grip = drag.position(p);
+    s.touch.handle_drag = drag;
+    c.selection.moved = true;
+    if (c.focused_text) |f| if (f.ends != null) {
+        const ops = [_]@import("../ui/input.zig").TextOp{drag.range(f)};
+        c.input.ops = &ops;
+        s.frame();
+        if (s.dead) return true;
+        c.input.ops = &.{};
+        if (c.focused_text == null or c.focused_text.?.id != f.id) {
+            s.touch.handle_drag = null;
+            s.touch.stopper = true;
+            return true;
+        }
+        c.input.mouse = grip;
+        c.updateHot();
+        const shift = c.input.shift;
+        c.input.shift = true;
+        c.input.click_count = 1;
+        c.pointerDown();
+        s.frame();
+        if (!s.dead) c.input.shift = shift;
+        return true;
+    };
+    const sel = &c.selection;
+    const ordered = sel.ordered() orelse return true;
+    sel.anchor = if (drag.which == .start) ordered[1] else ordered[0];
+    sel.focus = if (drag.which == .start) ordered[0] else ordered[1];
+    sel.dragging = true;
+    c.input.down = true;
+    c.input.mouse = grip;
+    s.frame();
+    return true;
 }
 
 fn spreadOf(a: types.Point, b: types.Point) f32 {
@@ -145,6 +218,9 @@ fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     const st = &s.touch;
     const a = at(s, m, first);
     const b = at(s, m, second);
+    st.hold_until = null;
+    st.handle_drag = null;
+    st.held = false;
     if (!st.scrolling and !st.stopper) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
@@ -185,17 +261,25 @@ fn moved(s: *Surface, m: *const Motion) void {
         return pinchMove(s, m, fi, si);
     }
     const p = at(s, m, fi);
+    if (st.handle_drag) |drag| {
+        s.ctx.input.mouse = drag.position(p);
+        s.ctx.updateHot();
+        s.frame();
+        return;
+    }
+    if (@abs(p.x - st.start.x) > hold_slop or @abs(p.y - st.start.y) > hold_slop) st.hold_until = null;
     const now = m.time;
     const dt: f32 = @floatCast(now - st.last_time);
     if (dt > 0) st.velocity = 0.8 * ((p.y - st.last.y) / dt) + 0.2 * st.velocity;
     var dy = p.y - st.last.y;
     st.last = p;
     st.last_time = now;
-    if (!st.scrolling) {
+    if (!st.scrolling and !st.held) {
         const ty = p.y - st.start.y;
         const tx = p.x - st.start.x;
         if (@abs(ty) > slop and @abs(ty) > @abs(tx) and scrollerAt(s, st.start) != null) {
             st.scrolling = true;
+            st.hold_until = null;
             // The press becomes a scroll: let go away from what it pressed.
             if (!st.stopper) {
                 s.ctx.input.mouse = away;
@@ -234,6 +318,7 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     }
     if (st.finger != up) return;
     st.finger = null;
+    st.hold_until = null;
     if (st.scrolling) {
         st.scrolling = false;
         // Let go moving: a fling. Held still first: none.
@@ -249,6 +334,14 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     }
     if (st.stopper) return;
     const p = at(s, m, index);
+    if (st.handle_drag != null or st.held) {
+        st.handle_drag = null;
+        st.held = false;
+        s.ctx.selection.moved = true;
+        s.ctx.pointerUp();
+        lift(s);
+        return;
+    }
     st.tap_at = p;
     st.tap_time = m.time;
     s.ctx.input.mouse = p;
@@ -257,6 +350,7 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     s.frame();
     // The tap may have closed the window.
     if (s.dead) return;
+    if (st.taps == 1 and s.ctx.selection.anchor != null) s.ctx.selection.clear();
     lift(s);
     if (!s.dead) keys.tapped(s);
 }
