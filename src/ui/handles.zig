@@ -90,6 +90,16 @@ pub const Drag = struct {
     }
 };
 
+/// Whether a finger landing (on `c.hot`) may take a handle: one over
+/// nothing interactive, or over the focused field or its hit target. A
+/// button within a handle's reach is pressed, not the handle.
+pub fn takeable(c: *const Context) bool {
+    const hot = c.hot;
+    if (hot == 0 or hot == c.focus) return true;
+    const f = c.focused_text orelse return false;
+    return hot == f.id or (f.selection_hit != null and hot == f.selection_hit.?);
+}
+
 /// A hold becomes a double press only over a field or selectable text.
 pub fn overText(c: *const Context) bool {
     if (c.focused_text) |f| {

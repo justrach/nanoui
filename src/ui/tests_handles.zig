@@ -301,3 +301,22 @@ test "a tap beside a selection over lines presses what is there" {
     try testing.expect(tap_menu.landedOn(&tap, &t.ctx, middle, false));
     try testing.expect(tap.on_selection);
 }
+
+test "a finger takes a handle only over nothing or its own field" {
+    var s: AreaBeside = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try areaBeside(&t, &s);
+    defer t.deinit();
+    const f = t.ctx.focused_text.?;
+    t.ctx.hot = f.id;
+    try testing.expect(handles.takeable(&t.ctx));
+    t.ctx.hot = 0;
+    try testing.expect(handles.takeable(&t.ctx));
+    // A button within a handle's reach is pressed, not the handle.
+    t.ctx.hot = s.button;
+    try testing.expect(!handles.takeable(&t.ctx));
+    // A custom editor's own hit target is the field's.
+    t.ctx.focused_text.?.selection_hit = s.button;
+    try testing.expect(handles.takeable(&t.ctx));
+}

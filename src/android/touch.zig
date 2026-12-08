@@ -178,8 +178,11 @@ pub fn hold(s: *Surface, now: f64) void {
     c.selection.moved = true;
 }
 
+/// A finger landed (`edit_menu.landed` has put the pointer there): takes it
+/// if it's on a handle, and not on a button within the handle's reach.
 fn takeHandle(s: *Surface, p: types.Point) bool {
     const c = &s.ctx;
+    if (!handles.takeable(c)) return false;
     const e = handles.ends(c) orelse return false;
     const drag = handles.Drag.begin(e, p) orelse return false;
     const grip = drag.position(p);

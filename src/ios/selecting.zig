@@ -138,8 +138,7 @@ fn select(s: *Surface, p: types.Point) void {
 
 /// A finger landed: takes it if it's on a handle.
 pub fn takeHandle(s: *Surface, p: types.Point) bool {
-    const hot = s.ctx.hot;
-    if (hot != 0 and hot != s.ctx.focus and (s.ctx.focused_text == null or hot != s.ctx.focused_text.?.id)) return false;
+    if (!handles.takeable(&s.ctx)) return false;
     const e = handles.ends(&s.ctx) orelse return false;
     const drag = handles.Drag.begin(e, p) orelse return false;
     const which = drag.which;
