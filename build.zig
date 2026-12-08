@@ -240,19 +240,7 @@ pub fn build(b: *std.Build) void {
             signal_tests.dependOn(&run_signal.step);
         }
         test_step.dependOn(signal_tests);
-        const alert = b.addExecutable(.{
-            .name = "startup-alert",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/fixtures/startup_alert.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{.{ .name = "nanoui", .module = nanoui }},
-            }),
-            .use_llvm = use_llvm,
-        });
-        alert.use_new_linker = new_linker;
-        test_step.dependOn(&alert.step);
-        b.step("startup-alert", "Build the interactive macOS startup alert fixture").dependOn(&b.addInstallArtifact(alert, .{}).step);
+        test_step.dependOn(@import("tools/fixtures/startup_alert_build.zig").compile(b, nanoui, use_llvm, new_linker));
     }
 
     // The accessibility demo, as VoiceOver reads it.
