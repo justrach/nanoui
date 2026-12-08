@@ -405,3 +405,47 @@ test "Dock reopen policy restores minimized windows and ignores spurious visible
     const ret_default = objc.msg(objc.BOOL, app.delegate, "applicationShouldHandleReopen:hasVisibleWindows:", .{ app.nsapp, objc.YES });
     try testing.expectEqual(objc.YES, ret_default);
 }
+
+test "stock dialog buttons keep natural widths in a narrow native row" {
+    const Actions = struct {
+        cancel: ?ui.Rect = null,
+        remove: ?ui.Rect = null,
+
+        fn view(a: *@This(), c: *ui.Context) void {
+            const row = ui.div(c).row().wFull().justifyEnd().gap(8).p(8);
+            defer row.end();
+            a.cancel = ui.button(c, "Cancel", .{}).rect;
+            a.remove = ui.button(c, "Remove", .{ .variant = .primary }).rect;
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+
+    var native: Actions = .{};
+    const window = try app.newWindow(.{
+        .title = "Confirmation",
+        .width = 210,
+        .height = 180,
+        .visible = false,
+        .content = .{ .view = .init(&native, Actions.view) },
+    });
+    const surface = window.surface.?;
+    surface.frame();
+    surface.frame();
+
+    var offscreen: Actions = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&offscreen, Actions.view), .{
+        .width = surface.size.w,
+        .height = surface.size.h,
+        .scale = surface.scale,
+    });
+    defer t.deinit();
+    t.frame();
+    try testing.expectApproxEqAbs(native.cancel.?.h, native.remove.?.h, 0.01);
+    try testing.expect(native.remove.?.w < surface.size.w / 2);
+    try testing.expectApproxEqAbs(native.cancel.?.w, offscreen.cancel.?.w, 0.01);
+    try testing.expectApproxEqAbs(native.remove.?.w, offscreen.remove.?.w, 0.01);
+}
