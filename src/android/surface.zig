@@ -173,6 +173,7 @@ pub const Surface = struct {
         }
         self.pending = false;
         self.in_frame = true;
+        const a11y_action = @import("access.zig").apply(self);
         const c = &self.ctx;
         const now = clock.now();
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
@@ -185,6 +186,10 @@ pub const Surface = struct {
         }
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
+        if (a11y_action) {
+            c.input.a11y_press = 0;
+            c.input.a11y_step = null;
+        }
         if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
             self.theme_chosen = c.theme_chosen;
             // Rebuild on the next frame without delivering this frame's input twice.
@@ -200,7 +205,10 @@ pub const Surface = struct {
         // this one since: the frame waits for it to show again.
         const app = self.app;
         if (self.canDraw()) {
-            if (self.present()) app.barsFor(!c.theme.dark);
+            if (self.present()) {
+                app.barsFor(!c.theme.dark);
+                @import("access.zig").publish(self);
+            }
         } else self.pending = true;
         self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
