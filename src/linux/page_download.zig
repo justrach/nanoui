@@ -18,9 +18,14 @@ const Staging = @import("../page_download_staging.zig").Staging;
 const Page = @import("../page_webkitgtk.zig").Page;
 
 const GError = extern struct { domain: u32, code: c_int, message: ?[*:0]const u8 };
-/// `WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER`, and `WEBKIT_NETWORK_ERROR_CANCELLED`.
-const error_cancelled_by_user = 400;
-const error_network_cancelled = 302;
+/// `WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER`, and `WEBKIT_NETWORK_ERROR_CANCELLED`,
+/// each only in its own domain.
+const cancelled_errors = [_]struct { domain: [*:0]const u8, code: c_int }{
+    .{ .domain = "WebKitDownloadError", .code = 400 },
+    .{ .domain = "WebKitNetworkError", .code = 302 },
+};
+/// Subframe attachments remembered until their downloads are asked about.
+const max_subframe_urls = 16;
 
 var next_pending_id: u64 = 0;
 var pending_head: ?*Item = null;
@@ -30,6 +35,24 @@ pub const Tracker = struct {
     items: std.ArrayList(*Item) = .empty,
     source: ?*anyopaque = null,
     signal: c_ulong = 0,
+    /// Attachments a subframe's response policy let WebKit download: the
+    /// download itself doesn't say which frame it came from.
+    subframe_urls: std.ArrayList([]u8) = .empty,
+
+    fn rememberSubframe(self: *Tracker, gpa: std.mem.Allocator, url: []const u8) void {
+        if (self.subframe_urls.items.len == max_subframe_urls) gpa.free(self.subframe_urls.orderedRemove(0));
+        const copy = gpa.dupe(u8, url) catch return;
+        self.subframe_urls.append(gpa, copy) catch gpa.free(copy);
+    }
+
+    /// Whether `url` was a subframe's attachment, forgotten once asked.
+    fn takeSubframe(self: *Tracker, gpa: std.mem.Allocator, url: []const u8) bool {
+        for (self.subframe_urls.items, 0..) |u, i| if (std.mem.eql(u8, u, url)) {
+            gpa.free(self.subframe_urls.orderedRemove(i));
+            return true;
+        };
+        return false;
+    }
 
     fn remove(self: *Tracker, target: *Item) void {
         for (self.items.items, 0..) |it, i| if (it == target) {
@@ -57,7 +80,6 @@ const Item = struct {
     settled: bool = false,
     /// In the app's callbacks from `decide-destination`, which free it on return.
     in_callback: bool = false,
-    cancelled_by_app: bool = false,
 
     /// Nothing more from WebKit reaches the item.
     fn detach(self: *Item) void {
@@ -95,16 +117,37 @@ pub fn close(p: *Page) void {
         settle(item, .cancelled, "");
     }
     p.downloads.items.deinit(p.queue.gpa);
+    for (p.downloads.subframe_urls.items) |u| p.queue.gpa.free(u);
+    p.downloads.subframe_urls.deinit(p.queue.gpa);
 }
 
-/// A response the view can't show: WebKit's default ignores it, but a page
-/// that takes downloads saves it, as WKWebView's does. Attachments are
-/// downloads by default already.
+/// A response the main frame can't show: WebKit's default ignores it, but a
+/// page that takes downloads saves it, as WKWebView's does. A subframe's is
+/// still ignored, so a third-party frame can't start one. Attachments are
+/// downloads by default, in any frame; a subframe's is remembered so its
+/// download is reported as not the main frame's.
 pub fn responsePolicy(p: *Page, decision: *anyopaque) c_int {
     if (p.queue.dead or p.queue.options.download == null) return 0;
-    if (wk.dl_api.webkit_response_policy_decision_is_mime_type_supported(decision) != 0) return 0;
+    const response = wk.dl_api.webkit_response_policy_decision_get_response(decision) orelse return 0;
+    const attachment = if (wk.dl_api.webkit_uri_response_get_http_headers(response)) |headers|
+        isAttachment(span(wk.dl_api.soup_message_headers_get_one(headers, "Content-Disposition")))
+    else
+        false;
+    if (wk.dl_api.webkit_response_policy_decision_is_main_frame_main_resource(decision) == 0) {
+        if (attachment) p.downloads.rememberSubframe(p.queue.gpa, span(wk.dl_api.webkit_uri_response_get_uri(response)));
+        return 0;
+    }
+    if (attachment or wk.dl_api.webkit_response_policy_decision_is_mime_type_supported(decision) != 0) return 0;
     wk.dl_api.webkit_policy_decision_download(decision);
     return 1;
+}
+
+/// `Content-Disposition: attachment`, as WebKit's `ResourceResponse::isAttachment` reads it.
+pub fn isAttachment(disposition: []const u8) bool {
+    const trimmed = std.mem.trim(u8, disposition, " \t");
+    const n = "attachment".len;
+    if (trimmed.len < n or !std.ascii.eqlIgnoreCase(trimmed[0..n], "attachment")) return false;
+    return trimmed.len == n or trimmed[n] == ';' or trimmed[n] == ' ' or trimmed[n] == '\t';
 }
 
 fn onStarted(_: *anyopaque, download: *anyopaque, data: ?*anyopaque) callconv(.c) void {
@@ -153,8 +196,10 @@ fn onDecideDestination(download: *anyopaque, suggested: ?[*:0]const u8, data: ?*
     var mime: []const u8 = "";
     var expected: i64 = -1;
     var name = span(suggested);
+    var main_frame = !p.downloads.takeSubframe(item.gpa, item.url);
     if (wk.dl_api.webkit_download_get_response(download)) |r| {
         replace(item, &item.url, span(wk.dl_api.webkit_uri_response_get_uri(r)));
+        if (main_frame) main_frame = !p.downloads.takeSubframe(item.gpa, item.url);
         if (name.len == 0) name = span(wk.dl_api.webkit_uri_response_get_suggested_filename(r));
         mime = span(wk.dl_api.webkit_uri_response_get_mime_type(r));
         // 0 when the server didn't say.
@@ -167,6 +212,7 @@ fn onDecideDestination(download: *anyopaque, suggested: ?[*:0]const u8, data: ?*
         .suggested_filename = item.suggested_filename,
         .mime_type = mime,
         .expected_bytes = expected,
+        .is_main_frame = main_frame,
     };
 
     // The app's callbacks may answer, settle, or close the window: the item
@@ -194,10 +240,7 @@ fn onDecideDestination(download: *anyopaque, suggested: ?[*:0]const u8, data: ?*
 fn resolveById(id: u64, path_opt: ?[]const u8) void {
     const item = takePendingById(id) orelse return;
     const raw = path_opt orelse "";
-    if (raw.len == 0) {
-        item.cancelled_by_app = true;
-        return reject(item, .cancelled, "");
-    }
+    if (raw.len == 0) return reject(item, .cancelled, "");
     item.chosen_path = item.gpa.dupe(u8, raw) catch return reject(item, .failed, "Out of memory");
     item.staging = Staging.create(item.gpa, item.io, raw) catch
         return reject(item, .failed, "Could not prepare the download destination");
@@ -223,27 +266,37 @@ fn onFinished(download: *anyopaque, data: ?*anyopaque) callconv(.c) void {
 }
 
 /// WebKitGTK (libsoup) reports a body cut short of its `Content-Length` as
-/// finished: it must not replace the destination. An encoded body's length
-/// is not the file's, so it is not checked.
+/// finished: it must not replace the destination.
 fn endedEarly(download: *anyopaque, stage: Staging, io: std.Io) bool {
     const r = wk.dl_api.webkit_download_get_response(download) orelse return false;
-    const length = wk.dl_api.webkit_uri_response_get_content_length(r);
-    if (length == 0) return false;
-    if (wk.dl_api.webkit_uri_response_get_http_headers(r)) |headers| {
-        const encoding = span(wk.dl_api.soup_message_headers_get_one(headers, "Content-Encoding"));
-        if (encoding.len > 0 and !std.ascii.eqlIgnoreCase(encoding, "identity")) return false;
-    }
-    const st = stage.dir.statFile(io, Staging.payload, .{ .follow_symlinks = false }) catch return true;
-    return st.size < length;
+    var encoding: []const u8 = "";
+    if (wk.dl_api.webkit_uri_response_get_http_headers(r)) |headers|
+        encoding = span(wk.dl_api.soup_message_headers_get_one(headers, "Content-Encoding"));
+    const size = if (stage.dir.statFile(io, Staging.payload, .{ .follow_symlinks = false })) |st| st.size else |_| null;
+    return endsShort(wk.dl_api.webkit_uri_response_get_content_length(r), encoding, size);
+}
+
+/// The decision itself. No length (0, or -1 as a guint64) and an encoded
+/// body (whose length is not the file's) are not checked; a payload that
+/// isn't there is short.
+pub fn endsShort(length: u64, encoding: []const u8, size: ?u64) bool {
+    if (length == 0 or length > std.math.maxInt(i64)) return false;
+    if (encoding.len > 0 and !std.ascii.eqlIgnoreCase(encoding, "identity")) return false;
+    return (size orelse return true) < length;
 }
 
 fn onFailed(_: *anyopaque, err: ?*const GError, data: ?*anyopaque) callconv(.c) void {
     const item: *Item = @ptrCast(@alignCast(data));
-    const code = if (err) |e| e.code else 0;
-    if (item.cancelled_by_app or code == error_cancelled_by_user or code == error_network_cancelled)
-        return settle(item, .cancelled, "");
+    if (err) |e| if (isCancellation(e)) return settle(item, .cancelled, "");
     const message = if (err) |e| span(e.message) else "";
     settle(item, .failed, if (message.len > 0) message else "Download failed");
+}
+
+fn isCancellation(e: *const GError) bool {
+    for (cancelled_errors) |c| {
+        if (e.code == c.code and e.domain != 0 and e.domain == wk.dl_api.g_quark_try_string(c.domain)) return true;
+    }
+    return false;
 }
 
 /// Once per download: its staging is removed, the app told (if it accepted

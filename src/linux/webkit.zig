@@ -96,7 +96,10 @@ pub const DownloadApi = struct {
     webkit_uri_response_get_content_length: *const fn (response: Obj) callconv(.c) u64,
     webkit_uri_response_get_http_headers: *const fn (response: Obj) callconv(.c) ?Obj,
     soup_message_headers_get_one: *const fn (headers: Obj, name: Str) callconv(.c) OptStr,
+    g_quark_try_string: *const fn (name: Str) callconv(.c) u32,
+    webkit_response_policy_decision_get_response: *const fn (decision: Obj) callconv(.c) ?Obj,
     webkit_response_policy_decision_is_mime_type_supported: *const fn (decision: Obj) callconv(.c) c_int,
+    webkit_response_policy_decision_is_main_frame_main_resource: *const fn (decision: Obj) callconv(.c) c_int,
     webkit_policy_decision_download: *const fn (decision: Obj) callconv(.c) void,
 };
 

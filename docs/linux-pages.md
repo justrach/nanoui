@@ -88,11 +88,19 @@ replaced only when the transfer has finished. A body that ends short of its
 replaces nothing.
 
 On WebKitGTK the policy is asked once the response has arrived (so it has
-the suggested filename, MIME type and length), and `is_main_frame` is always
-true. Like WKWebView, a page that takes downloads saves a response the view
-can't show, where WebKitGTK alone ignores it. Without `PageOptions.download`
-nanoui connects nothing, and WebKitGTK saves downloads to the user's
-Downloads folder itself.
+the suggested filename, MIME type and length). `is_main_frame` is false for
+an attachment a subframe loaded; a download a subframe starts with
+`<a download>` reports true, since WebKitGTK doesn't say which frame it came
+from. Like WKWebView, a page that takes downloads saves a response its main
+frame can't show, where WebKitGTK alone ignores it; a subframe's is still
+ignored, so a third-party frame can't start a download that way. Without
+`PageOptions.download` nanoui connects nothing, and WebKitGTK saves downloads
+to the user's Downloads folder itself.
+
+One known limit: a download whose `download-started` arrives just after its
+window closed (a navigation that became a download as the page went, while
+WebKit still holds the view) reaches no page's handler, so WebKitGTK may save
+it to the Downloads folder itself.
 
 ## What is not there yet
 

@@ -9,6 +9,8 @@ pub const AttachmentServer = struct {
     port: u16,
     stop: std.atomic.Value(bool) = .init(false),
     saw_auth_header: std.atomic.Value(bool) = .init(false),
+    raw_hits: std.atomic.Value(u32) = .init(0),
+    dl_hits: std.atomic.Value(u32) = .init(0),
     finish_truncated: std.Io.Event = .unset,
     mu: std.Io.Mutex = .init,
     conns: std.ArrayList(std.Io.net.Stream) = .empty,
@@ -17,6 +19,8 @@ pub const AttachmentServer = struct {
 
     pub const truncated_route = "/truncated";
     pub const raw_route = "/raw.bin";
+    /// A page whose two iframes load `raw_route` and `/dl`.
+    pub const frames_route = "/frames";
     const truncated_body = 1024;
 
     pub fn init(gpa: std.mem.Allocator, payload: []const u8) !*AttachmentServer {
@@ -108,14 +112,17 @@ pub const AttachmentServer = struct {
         const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
         // Bytes no engine shows, without an attachment header.
         const raw = std.mem.startsWith(u8, req, "GET " ++ raw_route ++ " ");
-        if (truncated or raw or std.mem.startsWith(u8, req, "GET /dl ")) {
+        const dl = std.mem.startsWith(u8, req, "GET /dl ");
+        if (raw) _ = self.raw_hits.fetchAdd(1, .acq_rel);
+        if (dl) _ = self.dl_hits.fetchAdd(1, .acq_rel);
+        if (truncated or raw or dl) {
             var wbuf: [1024]u8 = undefined;
             var wr = st.writer(testing.io, &wbuf);
             const disposition = if (raw) "" else "Content-Disposition: attachment; filename=\"server-export.bin\"\r\n";
             // A truncated body is long enough to be sniffed (libsoup reads 512
             // bytes, or to the end, before WebKitGTK sees the response), then
             // stops one byte short of its length.
-            const pad = if (truncated) truncated_body - self.payload.len else 0;
+            const pad = if (truncated and self.payload.len < truncated_body) truncated_body - self.payload.len else 0;
             wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n{s}Content-Length: {d}\r\nConnection: close\r\n\r\n", .{ disposition, self.payload.len + pad + @as(usize, @intFromBool(truncated)) }) catch return;
             wr.interface.writeAll(self.payload) catch return;
             wr.interface.splatByteAll(0, pad) catch return;
@@ -123,7 +130,11 @@ pub const AttachmentServer = struct {
             if (truncated) self.finish_truncated.waitUncancelable(testing.io);
         } else {
             if (std.mem.indexOf(u8, req, "X-Nano-Test: ok") != null) self.saw_auth_header.store(true, .release);
-            const body = "<!doctype html><p>ok</p>";
+            const frames = std.mem.startsWith(u8, req, "GET " ++ frames_route ++ " ");
+            const body = if (frames)
+                "<!doctype html><iframe src=\"" ++ raw_route ++ "\"></iframe><iframe src=\"/dl\"></iframe>"
+            else
+                "<!doctype html><p>ok</p>";
             var wbuf: [1024]u8 = undefined;
             var wr = st.writer(testing.io, &wbuf);
             wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;

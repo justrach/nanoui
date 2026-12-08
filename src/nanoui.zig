@@ -308,6 +308,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
         // `PageOptions.download` in WebKitGTK, end to end.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
         return;
     }

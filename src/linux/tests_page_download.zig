@@ -18,7 +18,7 @@ const AttachmentServer = @import("../tests_page_download_server.zig").Attachment
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
 /// An app with GTK and a WebKitGTK that has the download APIs, or a skip.
-fn makeApp(gpa: std.mem.Allocator) !*App {
+pub fn makeApp(gpa: std.mem.Allocator) !*App {
     // A test's page is its own, and not every machine can start the sandbox.
     _ = setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
     if (!gtk.ready()) return error.SkipZigTest;
@@ -40,7 +40,7 @@ fn makeApp(gpa: std.mem.Allocator) !*App {
 }
 
 /// Runs the loop until `done`, 60 seconds at most, as `tests_page.zig` does.
-fn until(ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) !void {
+pub fn until(ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) !void {
     const end = clock.now() + 60;
     while (!done(ctx)) {
         if (clock.now() > end) return error.Timeout;
@@ -48,7 +48,7 @@ fn until(ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) !void {
     }
 }
 
-fn waitCompletions(cap: *Capture, n: usize) !void {
+pub fn waitCompletions(cap: *Capture, n: usize) !void {
     cap.want = n;
     try until(cap, struct {
         fn done(c: *Capture) bool {
@@ -57,7 +57,7 @@ fn waitCompletions(cap: *Capture, n: usize) !void {
     }.done);
 }
 
-fn waitPending(cap: *Capture) !void {
+pub fn waitPending(cap: *Capture) !void {
     try until(cap, struct {
         fn done(c: *Capture) bool {
             return c.pending != null;
@@ -65,7 +65,7 @@ fn waitPending(cap: *Capture) !void {
     }.done);
 }
 
-fn waitReady(win: *Window) !void {
+pub fn waitReady(win: *Window) !void {
     try until(win, struct {
         fn done(w: *Window) bool {
             return w.page.?.queue.dom_ready;
@@ -73,7 +73,7 @@ fn waitReady(win: *Window) !void {
     }.done);
 }
 
-const Capture = struct {
+pub const Capture = struct {
     gpa: std.mem.Allocator,
     allow_next: bool = true,
     defer_decision: bool = false,
@@ -88,9 +88,12 @@ const Capture = struct {
     last_filename: []u8 = &.{},
     last_path: []u8 = &.{},
     last_expected: i64 = 0,
+    last_main_frame: ?bool = null,
+    /// Closed from `on_complete`, once.
+    close_in_complete: ?*Window = null,
     pending: ?wt.PageDownloadDestination = null,
 
-    fn deinit(self: *Capture) void {
+    pub fn deinit(self: *Capture) void {
         self.gpa.free(self.last_filename);
         self.gpa.free(self.last_path);
     }
@@ -100,9 +103,10 @@ const Capture = struct {
         field.* = self.gpa.dupe(u8, value) catch &.{};
     }
 
-    fn onShould(ctx: ?*anyopaque, _: wt.PageDownloadRequest) bool {
+    fn onShould(ctx: ?*anyopaque, req: wt.PageDownloadRequest) bool {
         const self: *Capture = @ptrCast(@alignCast(ctx));
         self.should_calls += 1;
+        self.last_main_frame = req.is_main_frame;
         return self.allow_next;
     }
 
@@ -110,6 +114,7 @@ const Capture = struct {
         const self: *Capture = @ptrCast(@alignCast(ctx));
         self.decide_calls += 1;
         self.last_expected = req.expected_bytes;
+        self.last_main_frame = req.is_main_frame;
         self.keep(&self.last_filename, req.suggested_filename);
         if (self.close_in_decide) |w| {
             self.close_in_decide = null;
@@ -131,16 +136,20 @@ const Capture = struct {
         self.last_status = res.status;
         self.keep(&self.last_filename, res.suggested_filename);
         self.keep(&self.last_path, res.path);
+        if (self.close_in_complete) |w| {
+            self.close_in_complete = null;
+            w.close();
+        }
     }
 
     /// The destination asked for, answered as a prompt would be later.
-    fn answer(self: *Capture, path: ?[]const u8) void {
+    pub fn answer(self: *Capture, path: ?[]const u8) void {
         const dest = self.pending orelse return;
         self.pending = null;
         if (path) |p| dest.choose(p) else dest.cancel();
     }
 
-    fn options(self: *Capture) wt.PageDownload {
+    pub fn options(self: *Capture) wt.PageDownload {
         return .{
             .ctx = self,
             .should_download = onShould,
@@ -165,11 +174,11 @@ const export_html =
     \\</script>
 ;
 
-const expected_bytes = [_]u8{ 0x4e, 0x41, 0x4e, 0x4f, 0x00, 0x55, 0x49, 0xff, 0x0a };
+pub const expected_bytes = [_]u8{ 0x4e, 0x41, 0x4e, 0x4f, 0x00, 0x55, 0x49, 0xff, 0x0a };
 
-const export_assets = [_]wt.Asset{.{ .path = "/index.html", .data = export_html }};
+pub const export_assets = [_]wt.Asset{.{ .path = "/index.html", .data = export_html }};
 
-fn exportPage(app: *App, cap: *Capture) !*Window {
+pub fn exportPage(app: *App, cap: *Capture) !*Window {
     const win = try app.newWindow(.{ .title = "export", .content = .{ .page = .{
         .url = "/index.html",
         .assets = &export_assets,
@@ -181,20 +190,20 @@ fn exportPage(app: *App, cap: *Capture) !*Window {
 }
 
 /// The page's export button, pressed by script.
-fn trigger(win: *Window) void {
+pub fn trigger(win: *Window) void {
     const js = "trigger()";
     wk.api.webkit_web_view_evaluate_javascript(win.page.?.view, js.ptr, js.len, null, null, null, null, null);
 }
 
-fn tempBase(tmp: testing.TmpDir) ![:0]u8 {
+pub fn tempBase(tmp: testing.TmpDir) ![:0]u8 {
     return tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
 }
 
-fn join(base: []const u8, name: []const u8) ![]u8 {
+pub fn join(base: []const u8, name: []const u8) ![]u8 {
     return std.fs.path.join(testing.allocator, &.{ base, name });
 }
 
-fn expectOnlyFile(tmp: testing.TmpDir, name: ?[]const u8) !void {
+pub fn expectOnlyFile(tmp: testing.TmpDir, name: ?[]const u8) !void {
     var dir = try tmp.dir.openDir(testing.io, ".", .{ .iterate = true });
     defer dir.close(testing.io);
     var entries = dir.iterate();
@@ -245,16 +254,14 @@ test "a blob export respects the policy, waits for its destination, and replaces
     try testing.expectEqual(@as(usize, 0), cap.decide_calls);
     try testing.expectEqual(@as(usize, 0), cap.completions);
 
-    // Allowed, answered later: the old file stays until the transfer is done.
+    // Allowed, answered later. (The old file surviving a transfer that fails
+    // or is closed on is the HTTP and close tests'.)
     cap.allow_next = true;
     cap.defer_decision = true;
     trigger(win);
     try waitPending(&cap);
     try testing.expectEqualStrings("report.bin", cap.last_filename);
     cap.answer(dest_path);
-    const before = try tmp.dir.readFileAlloc(testing.io, "report.bin", gpa, .limited(4096));
-    defer gpa.free(before);
-    try testing.expectEqualStrings(stale, before);
     try waitCompletions(&cap, 1);
     try testing.expectEqual(@as(usize, 2), cap.should_calls);
     try testing.expectEqual(@as(usize, 1), cap.decide_calls);
@@ -350,7 +357,7 @@ test "closing the window settles a pending choice, and one closed from inside th
     try expectOnlyFile(tmp, "never-written.bin");
 }
 
-fn serverUrl(buf: []u8, srv: *AttachmentServer, route: []const u8) ![]const u8 {
+pub fn serverUrl(buf: []u8, srv: *AttachmentServer, route: []const u8) ![]const u8 {
     return std.fmt.bufPrint(buf, "http://127.0.0.1:{d}{s}", .{ srv.port, route });
 }
 
