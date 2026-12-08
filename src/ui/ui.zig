@@ -456,6 +456,7 @@ test {
     _ = @import("frame_pace.zig");
     _ = keys;
     _ = @import("tests_textedit.zig");
+    _ = @import("tests_textedit_history.zig");
     _ = @import("tests_field.zig");
     _ = @import("text_selection.zig");
     _ = @import("tests_text_selection.zig");
