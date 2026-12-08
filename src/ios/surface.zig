@@ -144,7 +144,7 @@ pub const Surface = struct {
         objc.msg(void, link, "addToRunLoop:forMode:", .{ loop, NSRunLoopCommonModes });
         self.display_link = link;
         // Pictures go straight to the GPU: no copy of their atlas in memory.
-        self.text.images.sink = .{ .ctx = &self.renderer, .upload = metal.Renderer.uploadImage };
+        self.text.images.sink = .{ .ctx = &self.renderer, .upload = metal.Renderer.uploadImage, .reuse = metal.Renderer.reuseImages };
         return self;
     }
 

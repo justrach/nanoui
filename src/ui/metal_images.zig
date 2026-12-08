@@ -24,6 +24,13 @@ pub fn uploadImage(ctx: *anyopaque, x: u32, y: u32, w: u32, h: u32, bgra: []cons
     });
 }
 
+/// Before a picture goes where another was (`Images.Sink.reuse`): frames in
+/// flight may still sample the old one, and `replaceRegion` doesn't wait.
+pub fn reuseImages(ctx: *anyopaque) void {
+    const self: *Renderer = @ptrCast(@alignCast(ctx));
+    self.waitIdle();
+}
+
 /// The picture atlas's texture at a side, frames using an older one done.
 fn makeImagesTexture(self: *Renderer, atlas_side: u32) void {
     if (self.images_texture) |t| {

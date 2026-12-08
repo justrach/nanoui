@@ -165,7 +165,7 @@ pub const Surface = struct {
         // `keyUp:` reaches the view (surface_keys.zig).
         self.ctx.key_up_supported = true;
         // Pictures go straight to the GPU before any view callback can run a frame.
-        self.text.images.sink = .{ .ctx = &self.renderer, .upload = @import("metal.zig").Renderer.uploadImage };
+        self.text.images.sink = .{ .ctx = &self.renderer, .upload = @import("metal.zig").Renderer.uploadImage, .reuse = @import("metal.zig").Renderer.reuseImages };
         self.refreshAppearance();
         if (getenv("NANOUI_FRAMES")) |raw| {
             const p = std.mem.span(raw);

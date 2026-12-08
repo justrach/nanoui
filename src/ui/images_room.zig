@@ -57,17 +57,35 @@ fn evictable(im: *const Images, ke: KeptEntry, ev: Evict) bool {
 pub fn allocate(im: *Images, w: u32, h: u32, need: Need) ?[2]u32 {
     if (place(im, w, h)) |at| return at;
     if (reclaim(im, w, h, if (need == .sync) .stale else .unused)) |at| return at;
+    // A skirt's picture never grows the atlas or moves others.
+    if (need == .optional) return null;
     if (need == .visible) if (reclaim(im, w, h, .hidden)) |at| return at;
     while (grow(im, w, h)) if (place(im, w, h)) |at| return at;
-    // A skirt's picture never moves others; nor does a frame move them twice.
-    if (need == .optional or im.reset_during_frame) return null;
+    // Nor does a frame move them twice: the next frame may (`refused`).
+    if (im.reset_during_frame) {
+        im.refused = true;
+        return null;
+    }
     compact(im);
-    return place(im, w, h);
+    if (place(im, w, h)) |at| return at;
+    // What it shows doesn't fit: more frames won't help.
+    im.stuck = true;
+    return null;
 }
+
+/// Whether a skirt's `w` × `h` picture would find room (`allocate` with
+/// `.optional`), before it is decoded.
+pub fn roomFor(im: *Images, w: u32, h: u32) bool {
+    if (spot(im, w, h) != null) return true;
+    const run = findRun(im, w, h, .unused) catch return false;
+    return run != null;
+}
+
+const Spot = union(enum) { shelf: usize, new };
 
 /// A shelf with room: one near the picture's height, else a new one, else
 /// any tall enough.
-fn place(im: *Images, w: u32, h: u32) ?[2]u32 {
+fn spot(im: *const Images, w: u32, h: u32) ?Spot {
     if (w > im.side or h > im.side) return null;
     const shelves = im.shelves.items;
     var good: ?usize = null;
@@ -81,8 +99,26 @@ fn place(im: *Images, w: u32, h: u32) ?[2]u32 {
         if (any == null or tall < @max(shelves[any.?].h, h)) any = i;
         if (tall <= h + h / 2 and (good == null or tall < @max(shelves[good.?].h, h))) good = i;
     }
-    const i = good orelse newShelf(im, h) orelse any orelse return null;
+    if (good) |i| return .{ .shelf = i };
+    if (bottom(im) + h <= im.side) return .new;
+    if (any) |i| return .{ .shelf = i };
+    return null;
+}
+
+fn place(im: *Images, w: u32, h: u32) ?[2]u32 {
+    const i = switch (spot(im, w, h) orelse return null) {
+        .shelf => |i| i,
+        .new => blk: {
+            im.shelves.append(im.gpa, .{ .y = bottom(im), .h = h }) catch return null;
+            break :blk im.shelves.items.len - 1;
+        },
+    };
     return put(im, i, w, h);
+}
+
+fn bottom(im: *const Images) u32 {
+    const shelves = im.shelves.items;
+    return if (shelves.len == 0) 0 else shelves[shelves.len - 1].y + shelves[shelves.len - 1].h + pad;
 }
 
 fn put(im: *Images, i: usize, w: u32, h: u32) [2]u32 {
@@ -91,14 +127,6 @@ fn put(im: *Images, i: usize, w: u32, h: u32) [2]u32 {
     const at: [2]u32 = .{ s.x, s.y };
     s.x += w + pad;
     return at;
-}
-
-fn newShelf(im: *Images, h: u32) ?usize {
-    const shelves = im.shelves.items;
-    const y = if (shelves.len == 0) 0 else shelves[shelves.len - 1].y + shelves[shelves.len - 1].h + pad;
-    if (y + h > im.side) return null;
-    im.shelves.append(im.gpa, .{ .y = y, .h = h }) catch return null;
-    return im.shelves.items.len - 1;
 }
 
 /// The shelf a picture at row `y` is on.
@@ -112,12 +140,11 @@ fn shelfOf(shelves: []const Shelf, y: u32) usize {
     return lo;
 }
 
-/// Empties the shortest run of shelves, tall enough, whose pictures all may
-/// leave (`ev`), makes it one shelf and puts the picture there.
-fn reclaim(im: *Images, w: u32, h: u32, ev: Evict) ?[2]u32 {
+/// The shortest run of shelves, tall enough, whose pictures all may leave (`ev`).
+fn findRun(im: *const Images, w: u32, h: u32, ev: Evict) !?[2]usize {
     const n = im.shelves.items.len;
     if (n == 0 or w > im.side or h > im.side) return null;
-    const free = im.gpa.alloc(bool, n) catch return null;
+    const free = try im.gpa.alloc(bool, n);
     defer im.gpa.free(free);
     @memset(free, true);
     var it = im.entries.iterator();
@@ -142,22 +169,30 @@ fn reclaim(im: *Images, w: u32, h: u32, ev: Evict) ?[2]u32 {
             break;
         }
     }
-    const run = best orelse return null;
+    return best;
+}
+
+/// Empties such a run of shelves, makes it one shelf and puts the picture there.
+fn reclaim(im: *Images, w: u32, h: u32, ev: Evict) ?[2]u32 {
+    const run = (findRun(im, w, h, ev) catch return null) orelse return null;
+    const shelves = im.shelves.items;
     const top = shelves[run[0]].y;
-    const bottom = shelves[run[1]].y + shelves[run[1]].h;
+    const end = shelves[run[1]].y + shelves[run[1]].h;
     var gone: std.ArrayList(SizedKey) = .empty;
     defer gone.deinit(im.gpa);
-    it = im.entries.iterator();
+    var it = im.entries.iterator();
     while (it.next()) |kv| {
         if (kv.value_ptr.entry == null) continue;
         const y = kv.value_ptr.at[1];
-        if (y >= top and y < bottom) gone.append(im.gpa, kv.key_ptr.*) catch return null;
+        if (y >= top and y < end) gone.append(im.gpa, kv.key_ptr.*) catch return null;
     }
     for (gone.items) |sk| _ = im.entries.remove(sk);
-    im.shelves.items[run[0]] = .{ .y = top, .h = bottom - top };
+    im.shelves.items[run[0]] = .{ .y = top, .h = end - top };
     for (run[0]..run[1]) |_| _ = im.shelves.orderedRemove(run[0] + 1);
-    // A picture may now be where another was.
+    // A picture may now be where another was: frames still drawing it
+    // finish before it is written over.
     im.resets +%= 1;
+    if (im.sink) |sk| if (sk.reuse) |reuse| reuse(sk.ctx);
     return put(im, run[0], w, h);
 }
 

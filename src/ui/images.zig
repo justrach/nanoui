@@ -60,6 +60,9 @@ pub const Source = union(enum) {
     };
 };
 
+/// Paints in a row that ask for another frame for a picture in view left out.
+const max_retries = 4;
+
 /// Decoded pictures kept at most (the oldest go first).
 const max_kept_bytes = 12 * 1024 * 1024;
 
@@ -82,6 +85,9 @@ pub const Limits = struct {
 pub const Sink = struct {
     ctx: *anyopaque,
     upload: *const fn (ctx: *anyopaque, x: u32, y: u32, w: u32, h: u32, bgra: []const u8, atlas_side: u32) void,
+    /// Called before a picture goes where another was (room made in place):
+    /// frames that may still sample the old one must finish first.
+    reuse: ?*const fn (ctx: *anyopaque) void = null,
 };
 
 pub const SizedKey = struct {
@@ -104,7 +110,7 @@ pub const KeptEntry = struct {
 };
 
 /// A picture instance this paint pushed: given its place when the paint ends.
-const Drawn = struct { index: u32, sk: SizedKey, part: [4]f32 };
+const Drawn = struct { index: u32, sk: SizedKey, part: [4]f32, shown: bool };
 /// A picture this paint draws that the atlas lacks.
 const Pending = struct { sk: SizedKey, src: Source, shown: bool };
 
@@ -143,6 +149,17 @@ pub const Images = struct {
     /// This paint left out a picture it reached for (no room, or not yet
     /// decoded): its scene can't be shifted to show more (`retain.zig`).
     skipped: bool = false,
+    /// This paint couldn't make room for a picture in view because the frame
+    /// had already moved its pictures once; the next frame may.
+    refused: bool = false,
+    /// This paint's pictures in view don't fit even moved together.
+    stuck: bool = false,
+    /// Paints in a row that asked for another frame for a picture in view
+    /// left out: bounded, so pictures that never fit don't keep frames coming.
+    retries: u8 = 0,
+    /// The frame had moved its pictures when this paint began (`frame.zig`'s
+    /// paint again).
+    moved_before: bool = false,
     /// Changes whenever the pixels do, for the GPU's copy.
     generation: u64 = 0,
     /// Bumped when it starts over: a picture may now be where another was.
@@ -177,6 +194,10 @@ pub const Images = struct {
         im.decodes_left = 8;
         im.wants_frame = false;
         im.skipped = false;
+        im.refused = false;
+        // Stuck stays so for the frame's paint again: that paint has no more room.
+        if (!im.reset_during_frame) im.stuck = false;
+        im.moved_before = im.reset_during_frame;
         im.drawn.clearRetainingCapacity();
         im.pending.clearRetainingCapacity();
     }
@@ -281,7 +302,7 @@ pub const Images = struct {
             ke.last_frame = im.frame;
             if (shown) ke.last_shown = im.frame;
             // Untracked, it must not move this paint.
-            im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .part = part }) catch {
+            im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .part = part, .shown = shown }) catch {
                 ke.last_shown = im.frame;
             };
             return e;
@@ -291,7 +312,7 @@ pub const Images = struct {
             p.shown = p.shown or shown;
             break;
         } else im.pending.append(im.gpa, .{ .sk = sk, .src = src, .shown = shown }) catch return null;
-        im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .part = part }) catch return null;
+        im.drawn.append(im.gpa, .{ .index = @intCast(index), .sk = sk, .part = part, .shown = shown }) catch return null;
         return .{ .uv = .{ 0, 0, 0, 0 }, .width = 0, .height = 0 };
     }
 
@@ -299,9 +320,16 @@ pub const Images = struct {
     /// gives each picture instance in `out` its place, or hides it if its
     /// picture has none.
     pub fn endPaint(im: *Images, out: []gpu.Instance) void {
-        for ([_]bool{ true, false }) |shown| for (im.pending.items) |p| {
-            if (p.shown == shown) _ = im.add(p.sk, p.src, if (shown) .visible else .optional);
+        for (im.pending.items) |p| if (p.shown) {
+            _ = im.add(p.sk, p.src, .visible);
         };
+        // Moved this paint, the pictures are painted again (`frame.zig`):
+        // the skirt's wait for that paint, so what room is left goes first to
+        // those in view it has to add again.
+        if (!im.reset_during_frame or im.moved_before) for (im.pending.items) |p| if (!p.shown) {
+            _ = im.add(p.sk, p.src, .optional);
+        };
+        var missing_in_view = false;
         for (im.drawn.items) |d| {
             if (d.index >= out.len or out[d.index].kind != gpu.Kind.image) continue;
             const inst = &out[d.index];
@@ -314,16 +342,49 @@ pub const Images = struct {
             inst.color[3] = 0;
             inst.border_color[3] = 0;
             im.skipped = true;
+            if (d.shown) missing_in_view = true;
         }
         im.drawn.clearRetainingCapacity();
         im.pending.clearRetainingCapacity();
+        // A picture in view left out (this frame moved its pictures already,
+        // or that dropped one whose pixels weren't kept): the next frame may
+        // place it.
+        if (missing_in_view and !im.stuck and im.retries < max_retries) {
+            im.wants_frame = true;
+            im.retries += 1;
+        } else if (!missing_in_view) im.retries = 0;
+        if (im.stuck) im.wants_frame = false;
+    }
+
+    /// The size picture `sk` will have once decoded, if known without decoding.
+    fn expected(im: *const Images, sk: SizedKey, src: Source) ?[2]u32 {
+        if (im.decoded.get(sk)) |d| return if (d) |x| .{ x.w, x.h } else null;
+        const own: [2]u32 = switch (src) {
+            .apple_glyph => |r| if (portable) return null else return .{ r.width, r.height },
+            .encoded => if (im.svgs.get(sk.key)) |spec| return .{ spec.width, spec.height } else blk: {
+                const h = (im.headers.get(sk.key) orelse return null) orelse return null;
+                break :blk .{ h.width, h.height };
+            },
+            .pixels => |p| .{ p.width, p.height },
+        };
+        const longest: u64 = @max(own[0], own[1]);
+        if (longest <= sk.side) return own;
+        return .{
+            @intCast(@max(1, own[0] * @as(u64, sk.side) / longest)),
+            @intCast(@max(1, own[1] * @as(u64, sk.side) / longest)),
+        };
     }
 
     /// Decodes picture `sk` (within this paint's budget) and packs it.
     fn add(im: *Images, sk: SizedKey, src: Source, need: room.Need) ?Entry {
         if (!im.decoded.contains(sk)) {
+            // A skirt's picture is decoded only if it would find room, and
+            // waits for a later paint, not another frame, when this one's
+            // decodes are spent: else pictures that never fit would be
+            // decoded, dropped and asked for again every frame.
+            if (need == .optional) if (im.expected(sk, src)) |wh| if (!room.roomFor(im, wh[0], wh[1])) return null;
             if (im.decodes_left == 0) {
-                im.wants_frame = true;
+                if (need != .optional) im.wants_frame = true;
                 return null;
             }
             im.decodes_left -= 1;
