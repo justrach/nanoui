@@ -10,13 +10,19 @@ public API does not change: `content = .{ .page = ... }`, `app.bind`,
   does (Edge installs it). A machine without it opens the window with a
   native notice and a link to the download page instead of failing.
 - **`WebView2Loader.dll`**, beside the executable. `zig build` installs it
-  there from the WebView2 SDK (`-Dwebview2=sdk`, the default). To use a copy
-  of your own, `-Dwebview2=<folder>`; to build without pages,
+  there from the WebView2 SDK for the target's architecture (`-Dwebview2=sdk`,
+  the default). Left at the default, a build that finds no SDK installs
+  nothing and says nothing (an app without pages doesn't need it, and a page
+  then shows the notice); passed explicitly, `-Dwebview2=sdk` warns. To use
+  a copy of your own, `-Dwebview2=<folder>`; to build without it,
   `-Dwebview2=none`.
 
 The SDK is found in the NuGet cache (`%USERPROFILE%\.nuget\packages\
-microsoft.web.webview2\<version>\build\native\x64`) — installing the
-`Microsoft.Web.WebView2` package once with any NuGet client is enough.
+microsoft.web.webview2\<version>\build\native\x64`, or `~/.nuget/...` when
+cross-compiling from macOS or Linux) — installing the `Microsoft.Web.WebView2`
+package once with any NuGet client is enough. The folder is the target's:
+`x64` for `x86_64`, `arm64` for `aarch64`, `x86` for `x86`.
+`-Dwebview2-sdk=<build/native/<arch>>` names one directly.
 
 Nothing is linked at build time: `src/windows/webview2.zig` loads the loader
 with `LoadLibraryW` and calls every COM interface through its vtable, the way
