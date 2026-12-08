@@ -15,6 +15,8 @@ const scroll_x = @import("../ui/scroll_x.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
 const selecting = @import("selecting.zig");
+const tap_menu = @import("../ui/tap_menu.zig");
+const SelectionChange = @import("textinput.zig").SelectionChange;
 
 const Axis = scroll_x.Axis;
 const min_speed = scroll_x.min_fling_speed;
@@ -32,6 +34,7 @@ pub const State = struct {
     middle: types.Point = .{},
     start: types.Point = .{},
     last: types.Point = .{},
+    tap_distance: f32 = 0,
     last_time: f64 = 0,
     scrolling: bool = false,
     axis: Axis = .y,
@@ -94,6 +97,14 @@ fn lift(s: *Surface) void {
     s.frame();
 }
 
+fn pointerSelection(s: *Surface) ?SelectionChange {
+    const c = &s.ctx;
+    const field = c.focused_text orelse return null;
+    const dragging = if (c.edits.get(field.id)) |edit| edit.selecting else false;
+    if (c.hot != field.id and !dragging) return null;
+    return SelectionChange.begin(s);
+}
+
 fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Object) callconv(.c) void {
     const s = Surface.enter(obj) orelse return;
     defer s.leave();
@@ -111,16 +122,22 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     st.* = .{ .finger = t, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
     // A touch on a fling stops it, as on iOS, and presses nothing.
     if (st.stopper) return;
+    if (objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
+        return pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
+    // On the selection a finger presses nothing, so the selection stays: its
+    // tap shows the menu, and holding still selects a word as anywhere.
+    const keep = selecting.landed(s, p);
     if (selecting.takeHandle(s, p)) return;
     selecting.pressed(s);
+    if (keep) return;
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
+    const change = pointerSelection(s);
+    defer if (change) |f| f.end(s);
+    if (s.dead) return;
     s.ctx.pointerDown();
     s.frame();
-    // Two fingers at once: a pinch from the start.
-    if (objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
-        pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
 }
 
 /// A touch of `touches` other than `t`.
@@ -144,7 +161,8 @@ fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     const st = &s.touch;
     const a = location(s, first);
     const b = location(s, second);
-    if (!st.scrolling and !st.stopper) {
+    selecting.cancelled(s);
+    if (!st.scrolling and !st.stopper and s.ctx.input.down) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
         s.ctx.pointerUp();
@@ -196,6 +214,7 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     const p = location(s, t);
     const now = cf.CACurrentMediaTime();
     const dt: f32 = @floatCast(now - st.last_time);
+    st.tap_distance = @max(st.tap_distance, tap_menu.distance(st.start, p));
     const step_x = p.x - st.last.x;
     const step_y = p.y - st.last.y;
     st.last = p;
@@ -229,6 +248,9 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         s.frame();
     } else if (!st.stopper) {
         // A drag: a slider's thumb, a selection.
+        const change = pointerSelection(s);
+        defer if (change) |f| f.end(s);
+        if (s.dead) return;
         s.ctx.input.mouse = p;
         s.ctx.updateHot();
         s.frame();
@@ -254,11 +276,12 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     }
     const t = followed(s, touches) orelse return;
     st.finger = null;
+    const went = @max(st.tap_distance, tap_menu.distance(st.start, location(s, t)));
     if (selecting.released(s)) {
         s.frame();
         if (s.dead) return;
         lift(s);
-        if (!s.dead) selecting.settled(s, false);
+        if (!s.dead) selecting.handleSettled(s, went);
         return;
     }
     if (st.scrolling) {
@@ -278,16 +301,27 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         return;
     }
     if (st.stopper) return;
+    if (s.selecting.tap.on_selection and !s.selecting.held) {
+        // It pressed nothing: nothing to let go but the hover.
+        lift(s);
+        if (!s.dead) selecting.settled(s, true, went);
+        return;
+    }
     s.ctx.input.mouse = location(s, t);
     s.ctx.updateHot();
-    s.ctx.pointerUp();
-    s.frame();
+    {
+        const change = pointerSelection(s);
+        defer if (change) |f| f.end(s);
+        if (s.dead) return;
+        s.ctx.pointerUp();
+        s.frame();
+    }
     // The tap may have closed the window.
     if (s.dead) return;
     lift(s);
     if (s.dead) return;
     keys.tapped(s);
-    selecting.settled(s, true);
+    selecting.settled(s, true, went);
 }
 
 fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Object) callconv(.c) void {

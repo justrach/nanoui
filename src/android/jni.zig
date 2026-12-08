@@ -291,6 +291,26 @@ pub fn registerNatives(env: Env, cls: Object, methods: []const NativeMethod) boo
     return !failed(env) and r == 0;
 }
 
+/// Binds `methods` on the class named `name` ("dev.nanoui.android.NanoUIActivity")
+/// in `obj`'s class chain, which declares them `native`; false if `obj`
+/// doesn't extend it.
+pub fn registerOnAncestor(env: Env, obj: Object, name: []const u8, methods: []const NativeMethod) bool {
+    const frame = Frame.push(env, 32);
+    defer frame.pop();
+    var cls = classOf(env, obj);
+    while (cls != null) {
+        const name_object = call(env, cls, "getName", "()Ljava/lang/String;", &.{}) orelse null;
+        defer deleteLocal(env, name_object);
+        const found = fromString(env, std.heap.c_allocator, name_object) catch null;
+        defer if (found) |n| std.heap.c_allocator.free(n);
+        if (found != null and std.mem.eql(u8, found.?, name)) return registerNatives(env, cls, methods);
+        const parent = call(env, cls, "getSuperclass", "()Ljava/lang/Class;", &.{}) orelse null;
+        deleteLocal(env, cls);
+        cls = parent;
+    }
+    return false;
+}
+
 test "return types and call indices follow jni.h" {
     try std.testing.expectEqual(36, callIndex("()Ljava/lang/Object;", false));
     try std.testing.expectEqual(39, callIndex("()Z", false));
