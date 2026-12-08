@@ -7,6 +7,7 @@
 //! and springs back when let go. A second finger makes a pinch: the press
 //! is canceled, and the fingers' spread and movement come as `input.zoom`
 //! and `input.pan`.
+const drag_payload = @import("../ui/drag_payload.zig");
 const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("../ui/cf.zig");
@@ -162,7 +163,7 @@ fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     const a = location(s, first);
     const b = location(s, second);
     selecting.cancelled(s);
-    @import("../ui/drag_payload.zig").cancelTouchGrip(&s.ctx);
+    drag_payload.cancelTouchGrip(&s.ctx);
     if (!st.scrolling and !st.stopper and s.ctx.input.down) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
@@ -222,7 +223,7 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     st.last_time = now;
     if (selecting.moved(s, p)) return;
     var delta: f32 = if (st.axis == .x) step_x else step_y;
-    const on_handle = s.ctx.payload_drag.source != 0 and s.ctx.payload_drag.handle;
+    const on_handle = drag_payload.touchGripActive(&s.ctx);
     if (!st.scrolling and !on_handle) {
         const ty = p.y - st.start.y;
         const tx = p.x - st.start.x;
@@ -332,7 +333,7 @@ fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Objec
     const st = &s.touch;
     const second = st.second != null and objc.msg(objc.BOOL, touches, "containsObject:", .{st.second.?});
     if (followed(s, touches) == null and !second) return;
-    @import("../ui/drag_payload.zig").cancelTouchGrip(&s.ctx);
+    drag_payload.cancelTouchGrip(&s.ctx);
     const pressing = !st.scrolling and !st.stopper;
     st.* = .{};
     selecting.cancelled(s);

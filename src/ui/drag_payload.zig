@@ -141,9 +141,14 @@ pub fn cancel(c: *Context) void {
     st.* = .{};
 }
 
+/// A touch grip owns the press before the drag crosses its threshold.
+pub fn touchGripActive(c: *const Context) bool {
+    return c.payload_drag.source != 0 and c.payload_drag.handle;
+}
+
 /// A system gesture or pinch interrupts a touch-owned grip.
 pub fn cancelTouchGrip(c: *Context) void {
-    if (c.payload_drag.handle) cancel(c);
+    if (touchGripActive(c)) cancel(c);
 }
 
 /// The pointer came up: a drag ends this frame, a press that never

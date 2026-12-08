@@ -180,9 +180,11 @@ test "drag payload: touch grip cancellation never releases or drops" {
     try start(&t, &s);
     defer t.deinit();
     t.down(40, 50);
+    try testing.expect(payload.touchGripActive(&t.ctx));
+    try testing.expect(ui.dragging(&t.ctx) == null);
     const b = s.b.?;
     t.move(b.x + 20, b.y + 20);
-    try testing.expect(t.ctx.payload_drag.handle and ui.dragging(&t.ctx) != null);
+    try testing.expect(payload.touchGripActive(&t.ctx) and ui.dragging(&t.ctx) != null);
     payload.cancelTouchGrip(&t.ctx);
     t.up();
     try testing.expect(!s.released);

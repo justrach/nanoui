@@ -7,6 +7,7 @@
 //! and the fingers' spread and movement come as `input.zoom` and
 //! `input.pan`. A mouse (a Chromebook's, a tablet's) is a desktop's: it
 //! hovers, clicks and scrolls with its wheel.
+const drag_payload = @import("../ui/drag_payload.zig");
 const std = @import("std");
 const ndk = @import("ndk.zig");
 const types = @import("../ui/types.zig");
@@ -232,7 +233,7 @@ fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     st.hold_until = null;
     st.handle_drag = null;
     st.held = false;
-    @import("../ui/drag_payload.zig").cancelTouchGrip(&s.ctx);
+    drag_payload.cancelTouchGrip(&s.ctx);
     if (!st.scrolling and !st.stopper) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
@@ -287,7 +288,7 @@ fn moved(s: *Surface, m: *const Motion) void {
     var dy = p.y - st.last.y;
     st.last = p;
     st.last_time = now;
-    const on_handle = s.ctx.payload_drag.source != 0 and s.ctx.payload_drag.handle;
+    const on_handle = drag_payload.touchGripActive(&s.ctx);
     if (!st.scrolling and !st.held and !on_handle) {
         const ty = p.y - st.start.y;
         const tx = p.x - st.start.x;
@@ -385,7 +386,7 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
 fn cancelled(s: *Surface) void {
     const st = &s.touch;
     if (st.finger == null) return;
-    @import("../ui/drag_payload.zig").cancelTouchGrip(&s.ctx);
+    drag_payload.cancelTouchGrip(&s.ctx);
     const pressing = !st.scrolling and !st.stopper;
     st.* = .{};
     edit_menu.cancelled(s);
