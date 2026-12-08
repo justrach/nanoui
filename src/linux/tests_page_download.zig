@@ -186,7 +186,7 @@ fn trigger(win: *Window) void {
     wk.api.webkit_web_view_evaluate_javascript(win.page.?.view, js.ptr, js.len, null, null, null, null, null);
 }
 
-fn tempBase(tmp: testing.TmpDir) ![]u8 {
+fn tempBase(tmp: testing.TmpDir) ![:0]u8 {
     return tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
 }
 
