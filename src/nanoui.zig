@@ -321,6 +321,8 @@ test {
     _ = @import("app_extras.zig");
     // Windows opened while running and closed by the app, keys.
     _ = @import("tests_window_more.zig");
+    // The drawable with fewer pixels than the display (`Options.render_scale`).
+    _ = @import("tests_window_scale.zig");
     // The mouse buttons: the middle one, one press at a time.
     _ = @import("tests_window_mouse.zig");
     // Deferred page loading, custom headers, and cross-origin redirect stripping.

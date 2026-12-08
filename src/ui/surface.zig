@@ -35,6 +35,7 @@ const display = @import("surface_display.zig");
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 const pacing = @import("pacing.zig");
 const link_pace = @import("surface_pacing.zig");
+const geometry = @import("surface_geometry.zig");
 pub const Surface = struct {
     gpa: std.mem.Allocator,
     window: *Window,
@@ -52,6 +53,8 @@ pub const Surface = struct {
     text_queue: textinput.Queue,
     size: types.Size = .{},
     scale: f32 = 2,
+    /// Of the backing pixels, how many the drawable has each way (`surface_geometry.zig`).
+    render_scale: f32 = 1,
     last_frame_time: f64 = 0,
     start_time: f64 = 0,
     tick_scheduled: bool = false,
@@ -265,20 +268,10 @@ pub const Surface = struct {
         return &self.frame_log.?;
     }
 
-    pub fn updateGeometry(self: *Surface) void {
-        const b = objc.msg(objc.CGRect, self.nsview, "bounds", .{});
-        self.size = .{ .w = @floatCast(b.size.width), .h = @floatCast(b.size.height) };
-        self.scale = @floatCast(objc.msg(f64, self.window.nswindow, "backingScaleFactor", .{}));
-        self.text.setScale(self.scale);
-        self.renderer.resize(self.size, self.scale);
-        self.geometry_changed = true;
-        self.updateMaxFps();
-    }
-
-    pub fn screenChanged(self: *Surface) void {
-        self.updateMaxFps();
-    }
-
+    pub const updateGeometry = geometry.update;
+    pub const screenChanged = geometry.screenChanged;
+    /// The drawable's share of the display's pixels (`Options.render_scale`).
+    pub const setRenderScale = geometry.setRenderScale;
     const updateMaxFps = link_pace.updateMaxFps;
     /// Caps the display link's pace at `fps` (0 lifts the cap).
     pub const setFpsCap = link_pace.setFpsCap;
