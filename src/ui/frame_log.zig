@@ -68,7 +68,7 @@ pub const FrameLog = struct {
     gpa: std.mem.Allocator,
     records: std.ArrayList(Record) = .empty,
     path: ?[]u8 = null,
-    jsonl: std.ArrayList(u8) = .empty,
+    file_offset: u64 = 0,
     flushed: usize = 0,
     last_t: f64 = 0,
     prev_last_t: f64 = 0,
@@ -88,7 +88,6 @@ pub const FrameLog = struct {
     pub fn deinit(self: *FrameLog) void {
         self.flush();
         if (self.path) |p| self.gpa.free(p);
-        self.jsonl.deinit(self.gpa);
         self.records.deinit(self.gpa);
     }
 
@@ -176,7 +175,8 @@ pub const FrameLog = struct {
         self.acquire();
         defer self.release();
         if (self.flushed >= self.records.items.len) return;
-        var aw: std.Io.Writer.Allocating = .fromArrayList(self.gpa, &self.jsonl);
+        var aw: std.Io.Writer.Allocating = .init(self.gpa);
+        defer aw.deinit();
         for (self.records.items[self.flushed..]) |r| {
             aw.writer.print(
                 "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d}}}\n",
@@ -187,13 +187,26 @@ pub const FrameLog = struct {
                     r.gpu_ms,         r.presented_t,      r.nodes,       r.instances,
                     r.atlas_reset,    r.queued,
                 },
-            ) catch break;
+            ) catch return;
         }
-        self.jsonl = aw.toArrayList();
+
+        const io = std.Io.Threaded.global_single_threaded.io();
+        const dir = std.Io.Dir.cwd();
+        const file = if (self.file_offset == 0)
+            dir.createFile(io, p, .{}) catch return
+        else
+            dir.openFile(io, p, .{ .mode = .write_only }) catch return;
+        defer file.close(io);
+        const bytes = aw.written();
+        file.writePositionalAll(io, bytes, self.file_offset) catch {
+            // A short write can leave a partial record. Retry the batch
+            // from the last committed offset.
+            file.setLength(io, self.file_offset) catch {};
+            return;
+        };
+        self.file_offset += bytes.len;
         self.flushed = self.records.items.len;
         self.buffered_since_flush = 0;
-        const io = std.Io.Threaded.global_single_threaded.io();
-        std.Io.Dir.cwd().writeFile(io, .{ .sub_path = p, .data = self.jsonl.items }) catch {};
     }
 
     pub fn summary(records: []const Record) Summary {
@@ -342,4 +355,62 @@ test "FrameLog summary computes percentiles and missed vsyncs" {
     try std.testing.expectEqual(@as(usize, 1), s.missed_vsyncs);
     try std.testing.expectApproxEqAbs(@as(f64, 0.5), s.sync_share, 1e-6);
     try std.testing.expectApproxEqAbs(@as(f64, 1.1), s.cpu.steady_max, 1e-6);
+}
+
+test "FrameLog retries failed writes and appends subsequent records" {
+    const testing = std.testing;
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
+    defer gpa.free(root);
+    const path = try std.fs.path.join(gpa, &.{ root, "logs", "frames.jsonl" });
+    defer gpa.free(path);
+    var log = try FrameLog.init(gpa, path);
+    defer log.deinit();
+
+    var record: Record = .{
+        .t = 1,
+        .kind = .input,
+        .interval_ms = 0,
+        .duration = 0,
+        .dt = 0,
+        .build_ms = 0,
+        .layout_ms = 0,
+        .paint_ms = 0,
+        .after_frame_ms = 0,
+        .drawable_wait_ms = 0,
+        .encode_ms = 0,
+        .sync = false,
+        .nodes = 0,
+        .instances = 0,
+        .atlas_reset = false,
+    };
+    _ = log.append(record);
+    log.flush();
+    try tmp.dir.createDir(testing.io, "logs", .default_dir);
+    log.flush();
+
+    {
+        const first = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
+        defer gpa.free(first);
+        try testing.expect(std.mem.startsWith(u8, first, "{\"t\":1.000000,"));
+        // Mark already written bytes. A later flush must start at the
+        // saved offset, rather than rewriting the first record.
+        const file = try tmp.dir.openFile(testing.io, "logs/frames.jsonl", .{ .mode = .read_write });
+        defer file.close(testing.io);
+        try file.writePositionalAll(testing.io, "4", "{\"t\":".len);
+    }
+
+    record.t = 2;
+    _ = log.append(record);
+    log.flush();
+    log.flush();
+    const all = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
+    defer gpa.free(all);
+    var lines = std.mem.splitScalar(u8, all, '\n');
+    try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":4.000000,"));
+    try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":2.000000,"));
+    try testing.expectEqualStrings("", lines.next().?);
+    try testing.expect(lines.next() == null);
 }
