@@ -12,23 +12,8 @@ const utf8 = @import("utf8.zig");
 pub const Granularity = enum { char, word, line };
 pub const UndoOp = enum { none, undo, redo };
 
-pub fn isWordByte(b: u8) bool {
-    return std.ascii.isAlphanumeric(b) or b == '_' or b >= 0x80;
-}
-
-pub fn prevWord(s: []const u8, i: usize) usize {
-    var j = i;
-    while (j > 0 and !isWordByte(s[j - 1])) j -= 1;
-    while (j > 0 and isWordByte(s[j - 1])) j -= 1;
-    return j;
-}
-
-pub fn nextWord(s: []const u8, i: usize) usize {
-    var j = i;
-    while (j < s.len and !isWordByte(s[j])) j += 1;
-    while (j < s.len and isWordByte(s[j])) j += 1;
-    return j;
-}
+pub const prevWord = @import("text_selection.zig").previousWord;
+pub const nextWord = @import("text_selection.zig").nextWord;
 
 pub fn lineStart(s: []const u8, i: usize) usize {
     var j = @min(i, s.len);
