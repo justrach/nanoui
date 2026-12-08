@@ -4,8 +4,9 @@
 //! that never finished launching, so never active: the alert isn't key and
 //! Return goes to the app that was in front. `ensureLaunched` finishes the
 //! launch first. Its work is done once either way: `[NSApp run]` sends
-//! `finishLaunching` again later, and AppKit tells the delegate only when it
-//! next takes an event (`tests_app_launch.zig`).
+//! `finishLaunching` again later, though AppKit tells the delegate once
+//! (`tests_app_launch.zig`).
+const std = @import("std");
 const objc = @import("objc.zig");
 const App = @import("app.zig").App;
 
@@ -73,8 +74,15 @@ pub fn ensureLaunched() void {
     if (app.launch.finished or app.running) return;
     app.launch.finished = true;
     objc.msg(void, nsapp, "finishLaunching", .{});
-    // AppKit tells the delegate only when it next takes an event (inside
-    // the dialog's modal loop): the app comes forward now, before the
-    // dialog's window, and that later notice does nothing.
+    // AppKit completes the launch, and tells the delegate, when it next
+    // looks for an event: look now, taking none, in a mode where no
+    // main-queue block runs. The app then comes forward as in `run`,
+    // before the dialog's window is made.
+    const past = objc.msg(objc.Object, objc.class("NSDate"), "distantPast", .{});
+    _ = objc.msg(?objc.Object, nsapp, "nextEventMatchingMask:untilDate:inMode:dequeue:", .{ any_event, past, objc.nsString("NSModalPanelRunLoopMode"), objc.NO });
+    // Should it not have told the delegate yet, the work is done here.
     if (decide(app) == .activate) activate(nsapp);
 }
+
+/// NSEventMaskAny.
+const any_event: u64 = std.math.maxInt(u64);

@@ -46,8 +46,8 @@ const Loop = struct {
     fn turn(_: ?*anyopaque) callconv(.c) void {
         const a = app orelse return;
         turns += 1;
-        // AppKit tells the delegate once `run` takes its first event; wait
-        // for that (a few seconds at most), then stop.
+        // Should the notice not have come yet, `run` would bring it with
+        // its first event; wait for that (a few seconds at most), then stop.
         if (a.launch.notices == 0 and turns < 500) return objc.dispatchAfter(10 * std.time.ns_per_ms, null, turn);
         a.quit();
     }
@@ -81,20 +81,20 @@ test "a dialog before App.run finishes launching once; run still runs, and AppKi
     objc.msg(void, nsapp, "setDelegate:", .{app.delegate});
     defer objc.msg(void, nsapp, "setDelegate:", .{@as(?objc.Object, null)});
     launch.ensureLaunched();
+    // AppKit completed the launch and told the delegate, which did the work.
     try testing.expect(app.launch.finished and app.launch.handled);
+    try testing.expectEqual(@as(u32, 1), app.launch.notices);
+    try testing.expectEqual(launch.Step.again, launch.decide(app));
     // A second dialog sends nothing again.
     launch.ensureLaunched();
-    // AppKit tells the delegate when it next takes an event (in a dialog's
-    // modal loop, here `run`), not inside `finishLaunching`.
-    try testing.expectEqual(@as(u32, 0), app.launch.notices);
+    try testing.expectEqual(@as(u32, 1), app.launch.notices);
 
     Loop.app = app;
     Loop.turns = 0;
     defer Loop.app = null;
     objc.dispatchMain(null, Loop.turn);
     try app.run();
-    // The loop ran, and `run`'s own `finishLaunching` brought one notice,
-    // which found the launch's work done.
+    // The loop ran, and `run`'s own `finishLaunching` brought no second notice.
     try testing.expect(Loop.turns >= 1);
     try testing.expectEqual(@as(u32, 1), app.launch.notices);
     try testing.expectEqual(launch.Step.again, launch.decide(app));
