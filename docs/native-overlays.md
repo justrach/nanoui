@@ -3,15 +3,17 @@
 For a modal overlay drawn within a view, keep the active layer and the
 previous focus in the view's state. Save the opening control's stable ID
 before changing layers. Use `Context.focusNext(false)` immediately before
-building the first focusable control in the new layer.
+building the first focusable control in the new layer. If a background press
+clears focus, use the same call to restore keyboard focus to the first
+control of the active layer.
 
 There are three independent parts to making the background inactive:
 
-- Leave its controls out of the Tab order with
-  `Context.interact(index, .{ .focusable = false })`.
-- Guard pointer and accessibility action handlers against inactivity. A
-  non-focusable control can still receive a click. A scrim can also consume
-  pointer input before it reaches the background.
+- Build the background visually but omit `Context.interact` for inactive
+  controls. An interaction that only sets `.focusable = false` can still
+  handle pointer clicks and clear the active layer's keyboard focus.
+- Guard background action handlers and shortcuts, including accessibility
+  actions. A scrim can also consume pointer input above the background.
 - Hide background branches from the semantic tree with
   `ui.access.hide(c, index)`. Hiding them does not suppress input.
 
@@ -21,6 +23,6 @@ stable keys across frames. When overlays nest, save a focus ID per layer
 and dismiss only the top layer. The underlying layer becomes interactive
 and accessible again when the top layer closes.
 
-The offscreen overlay test checks Tab containment, semantic visibility and
+The offscreen overlay test checks background clicks, Tab containment, semantic visibility, and
 focus restoration for two layers. The collection picker shows the same
 pattern in an example with a focused query and a keyboard shortcut to close.

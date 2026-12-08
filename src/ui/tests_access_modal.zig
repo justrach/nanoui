@@ -8,17 +8,17 @@ const Dialogs = struct {
     focus_depth: ?usize = null,
     restore_focus: [2]u64 = @splat(0),
 
-    fn control(c: *ui.Context, label: []const u8, active: bool) ui.Interaction {
+    fn control(c: *ui.Context, label: []const u8, active: bool) ?ui.Interaction {
         ui.key(c, label);
         const box = ui.div(c).px(8).py(4).control();
         defer box.end();
-        if (active) {
-            ui.access.describe(c, box.index, .{ .role = .button, .label = label });
-        } else {
-            ui.access.hide(c, box.index);
-        }
         ui.label(c, label);
-        return c.interact(box.index, .{ .focusable = active });
+        if (!active) {
+            ui.access.hide(c, box.index);
+            return null;
+        }
+        ui.access.describe(c, box.index, .{ .role = .button, .label = label });
+        return c.interact(box.index, .{ .focusable = true });
     }
 
     fn open(s: *Dialogs, c: *ui.Context, owner: u64) void {
@@ -29,7 +29,7 @@ const Dialogs = struct {
     }
 
     fn focusAt(s: *Dialogs, c: *ui.Context, depth: usize, label: []const u8) void {
-        if (s.focus_depth == depth) {
+        if (s.focus_depth == depth or (s.depth == depth and c.focus == 0)) {
             ui.key(c, label);
             c.focusNext(false);
             s.focus_depth = null;
@@ -46,13 +46,13 @@ const Dialogs = struct {
         const layout = ui.div(c).column().p(8).gap(4);
         defer layout.end();
         const trigger = control(c, "Open", s.depth == 0);
-        if (s.depth == 0 and trigger.clicked) s.open(c, trigger.id);
+        if (trigger) |it| if (it.clicked) s.open(c, it.id);
         _ = control(c, "Background", s.depth == 0);
         if (s.depth == 0) return;
 
         s.focusAt(c, 1, "Nested");
         const nested = control(c, "Nested", s.depth == 1);
-        if (s.depth == 1 and nested.clicked) s.open(c, nested.id);
+        if (nested) |it| if (it.clicked) s.open(c, it.id);
         _ = control(c, "Parent action", s.depth == 1);
         if (s.depth == 2) {
             s.focusAt(c, 2, "Child action");
@@ -78,6 +78,8 @@ test "overlay modality isolates nested focus and returns it on Escape" {
     defer t.deinit();
 
     try t.clickText("Open");
+    try expectActive(&t, &.{ "Nested", "Parent action" }, 0);
+    try t.clickText("Background");
     try expectActive(&t, &.{ "Nested", "Parent action" }, 0);
     t.key(.tab);
     try expectActive(&t, &.{ "Nested", "Parent action" }, 1);
