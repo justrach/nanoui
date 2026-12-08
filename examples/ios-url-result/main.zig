@@ -24,7 +24,7 @@ const Probe = struct {
         self.calls += 1;
         self.opened = opened;
         self.asynchronous = self.returned;
-        self.on_main = objc.msg(objc.BOOL, objc.class("NSThread"), "isMainThread", .{});
+        self.on_main = objc.isMainThread();
     }
 
     fn report(ctx: ?*anyopaque) callconv(.c) void {
@@ -33,6 +33,7 @@ const Probe = struct {
         std.debug.print("URL result fixture: {s} (calls={d}, opened={}, main={}, asynchronous={})\n", .{
             if (pass) "PASS" else "FAIL", self.calls, self.opened, self.on_main, self.asynchronous,
         });
+        std.process.exit(if (pass) 0 else 1);
     }
 };
 
