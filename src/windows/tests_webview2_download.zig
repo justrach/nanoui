@@ -104,8 +104,8 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
     const payload: [8192]u8 = @splat('D');
     const server = try AttachmentServer.init(gpa, &payload);
     defer server.deinit();
-    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, locked_destination }{
-        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .locked_destination,
+    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, locked_destination, interrupted }{
+        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .locked_destination, .interrupted,
     };
     for (cases) |mode| {
         errdefer std.debug.print("WebView2 download case: {s}\n", .{@tagName(mode)});
@@ -123,7 +123,11 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         };
         var probe: Probe = .{ .allow = mode != .deny, .synchronous_cancel = mode == .sync_decline };
         var url_buf: [128]u8 = undefined;
-        const path = if (mode == .close_transfer) AttachmentServer.truncated_route else "/dl";
+        const path = switch (mode) {
+            .close_transfer => AttachmentServer.truncated_route,
+            .interrupted => AttachmentServer.interrupted_route,
+            else => "/dl",
+        };
         const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}{s}", .{ server.port, path });
         const window = try app.newWindowImpl(.{
             .title = "WebView2 download fixture",
@@ -162,6 +166,10 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
                     pending.choose(final);
                     window.close();
                 },
+                .interrupted => {
+                    pending.choose(final);
+                    server.releaseInterrupted();
+                },
                 .deny => unreachable,
             }
             try probe.wait(false);
@@ -171,7 +179,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         try testing.expectEqual(@as(usize, 1), probe.count);
         try testing.expectEqual(@as(?types.PageDownloadStatus, switch (mode) {
             .save => .finished,
-            .locked_destination => .failed,
+            .locked_destination, .interrupted => .failed,
             else => .cancelled,
         }), probe.status);
         const installed = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(payload.len + 1));
