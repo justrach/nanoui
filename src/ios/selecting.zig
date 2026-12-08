@@ -78,22 +78,8 @@ fn copyAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void 
 /// A finger landed at `p`, not on a handle. True when it is on the selection:
 /// it presses nothing, and its tap shows or hides the menu.
 pub fn landed(s: *Surface, p: types.Point) bool {
-    const c = &s.ctx;
     const st = &s.selecting;
-    c.input.mouse = p;
-    c.updateHot();
-    const menu_up = st.menu_at != null;
-    if (c.focused_text) |f| {
-        // Use the raw endpoints for hit testing, while the actual hit target
-        // keeps the tap inside the visible editor.
-        const in_field = c.hot != 0 and (c.hot == f.id or c.hot == c.focus);
-        const ends: ?handles.Ends = if (f.ends) |e| .{ .start = e[0], .end = e[1] } else null;
-        const caret = if (in_field and ends == null and tap_menu.nearCaret(f.caret_rect, p)) caretOf(s) else null;
-        return st.tap.landed(if (in_field) ends else null, p, menu_up, caret);
-    }
-    const on_selection = c.hot == 0 and tap_menu.within(c.selection.selected_lines.items, p);
-    st.tap = .{ .on_selection = on_selection, .menu_was_up = menu_up };
-    return on_selection;
+    return tap_menu.landedOn(&st.tap, &s.ctx, p, st.menu_at != null);
 }
 
 fn caretOf(s: *Surface) ?tap_menu.Caret {

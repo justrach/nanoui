@@ -3,9 +3,10 @@
 //! where the caret already is shows the menu for it (Paste, Select All), and
 //! a tap that selects words (a double tap's second) shows theirs.
 //! Any other tap presses as before. Platform-free; a host asks it as a finger
-//! lands and lifts (`ios/touch.zig`, `ios/selecting.zig`).
+//! lands and lifts (`ios/selecting.zig`, `android/edit_menu.zig`).
 const types = @import("types.zig");
 const handles = @import("handles.zig");
+const Context = @import("context.zig").Context;
 
 /// The focused field's caret: which field, and its two ends.
 pub const Caret = struct { id: u64, caret: usize, anchor: usize };
@@ -88,6 +89,30 @@ pub const Tap = struct {
         return if (moved <= drift and up) .none else .show;
     }
 };
+
+/// A finger landed at `p`, before it takes a handle: the pointer goes there
+/// and `t` learns what it landed on. True when it is on the selection and
+/// must not press. A field's selection and caret count only with the
+/// finger on the field (hot is the field or the focus): beside a selection
+/// over lines, a button is pressed, as is one under the caret's reach.
+/// Without a field, the page's selected spans, over nothing interactive.
+pub fn landedOn(t: *Tap, c: *Context, p: types.Point, menu_up: bool) bool {
+    c.input.mouse = p;
+    c.updateHot();
+    if (c.focused_text) |f| {
+        // The raw ends: the hit target keeps the tap inside the visible editor.
+        const in_field = c.hot != 0 and (c.hot == f.id or c.hot == c.focus);
+        const ends: ?handles.Ends = if (f.ends) |e| .{ .start = e[0], .end = e[1] } else null;
+        const caret: ?Caret = if (in_field and ends == null and nearCaret(f.caret_rect, p))
+            .{ .id = f.id, .caret = f.caret, .anchor = f.anchor }
+        else
+            null;
+        return t.landed(if (in_field) ends else null, p, menu_up, caret);
+    }
+    const on = c.hot == 0 and within(c.selection.selected_lines.items, p);
+    t.* = .{ .on_selection = on, .menu_was_up = menu_up };
+    return on;
+}
 
 /// Whether `p` is on the selection between its two ends: on the first line
 /// after its start, on the last before its end, any line between.

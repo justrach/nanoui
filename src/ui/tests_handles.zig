@@ -255,3 +255,49 @@ test "a hold on a text area's selection selects the word under the finger" {
     t.ctx.pointerUp();
     t.frame();
 }
+
+const tap_menu = @import("tap_menu.zig");
+
+/// A text area with a button beside it, for taps beside its selection.
+const AreaBeside = struct {
+    buf: ui.TextBuffer = .{},
+    button: u64 = 0,
+    fn view(s: *@This(), c: *ui.Context) void {
+        ui.row(c, .{ .padding = .all(10), .gap = 8 });
+        defer ui.end(c);
+        _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 160 } });
+        s.button = ui.button(c, "Go", .{}).id;
+    }
+};
+
+fn areaBeside(t: *ui.Tester, s: *AreaBeside) !void {
+    s.buf.set("one\ntwo\nthree");
+    try t.init(testing.allocator, .init(s, AreaBeside.view), .{ .width = 300, .height = 200 });
+    t.ctx.selection.touch = true;
+    s.buf.focus();
+    // From after "o" on the first line to after "thr" on the last.
+    s.buf.want_selection = .{ 1, 11 };
+    t.settle(0.1);
+}
+
+test "a tap beside a selection over lines presses what is there" {
+    var s: AreaBeside = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try areaBeside(&t, &s);
+    defer t.deinit();
+    const f = t.ctx.focused_text.?;
+    const e: handles.Ends = .{ .start = f.ends.?[0], .end = f.ends.?[1] };
+    const go = t.findText("Go").?;
+    const beside: @import("types.zig").Point = .{ .x = go.x + go.w / 2, .y = e.start.?.y + e.start.?.h * 1.5 };
+    // Between the selection's first and last lines, any x is on it.
+    try testing.expect(tap_menu.inside(e, beside));
+    var tap: tap_menu.Tap = .{};
+    try testing.expect(!tap_menu.landedOn(&tap, &t.ctx, beside, false));
+    try testing.expectEqual(s.button, t.ctx.hot);
+    try testing.expect(!tap.on_selection);
+    // On the field's middle line, the tap is the selection's.
+    const middle: @import("types.zig").Point = .{ .x = e.start.?.x, .y = beside.y };
+    try testing.expect(tap_menu.landedOn(&tap, &t.ctx, middle, false));
+    try testing.expect(tap.on_selection);
+}

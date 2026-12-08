@@ -32,11 +32,12 @@ const paste_bit: i32 = 4;
 const select_all_bit: i32 = 8;
 
 /// A finger landed at `p`, before it takes a handle. True when it is on the
-/// selection: it presses nothing, and its tap shows or hides the menu. The
-/// menu goes as it lands either way, as UIKit's does.
+/// selection: it presses nothing, and its tap shows or hides the menu
+/// (`tap_menu.landedOn`, as on iOS). The menu goes as it lands either way,
+/// as UIKit's does.
 pub fn landed(s: *Surface, p: types.Point) bool {
     const st = &s.edit_menu;
-    const on = st.tap.landed(handles.ends(&s.ctx), p, st.shown.up(), caretOf(s));
+    const on = tap_menu.landedOn(&st.tap, &s.ctx, p, st.shown.up());
     hide(s);
     return on;
 }
