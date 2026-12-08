@@ -156,6 +156,15 @@ JavaScript integrations can also use
 `runtime.host.pickFile({ accept, maxBytes, signal })` in a browser user gesture.
 It returns `{ name, type, bytes }` or null on cancellation.
 
+For large files in a JavaScript integration, call
+`runtime.host.pickFileBlob({ accept, maxBytes, signal })` from the same
+trusted gesture. It checks the selected size and returns the browser's
+`File` or null on cancellation without reading it into memory. Use
+`file.stream()` for incremental reads or `file.slice()` for ranges. Once
+the chooser returns the file, the caller owns the read, including
+cancellation. For example, pass a signal to `file.stream().pipeTo(writer,
+{ signal })`. The Zig semantic binding still uses bounded bytes.
+
 `start({ ..., cpuFallback: true })` uses the Zig CPU rasterizer if adapter or
 device acquisition fails. If a host-owned WebGPU device is lost, the host
 tries to recover WebGPU first. If recovery fails, an attached DOM canvas is
