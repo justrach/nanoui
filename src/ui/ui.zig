@@ -288,6 +288,8 @@ pub const scrollToEnd = @import("scroll_x.zig").scrollToEnd;
 pub const markdown = @import("markdown.zig");
 /// What a drop from another app brought (`Context.dropAt`).
 pub const Drop = @import("input.zig").Drop;
+/// A sideways swipe over a text page on a touch host (`Input.swipe`).
+pub const Swipe = @import("input.zig").Swipe;
 pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
 /// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).

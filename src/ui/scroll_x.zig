@@ -46,6 +46,38 @@ pub fn scrollerAtAxis(c: *const Context, p: types.Point, axis: Axis) ?u64 {
     return null;
 }
 
+/// The text page under `p` that scrolls itself by the wheel (`Style.wheel`
+/// on a box taking text input, a text editor's page), when it is the
+/// innermost scrolling box there: a finger scrolls it by wheel deltas
+/// rather than by its offset. Other wheel boxes (a canvas that pans by
+/// dragging) keep the finger's drag.
+pub fn wheelerAt(c: *const Context, p: types.Point) ?u64 {
+    const hits = c.hits.items;
+    var i = hits.len;
+    while (i > 0) {
+        i -= 1;
+        const h = hits[i];
+        if (!h.rect.contains(p)) continue;
+        if (h.occlude) return null;
+        if (h.wheel) return if (h.text) h.id else null;
+        if (h.scroll) return null;
+    }
+    return null;
+}
+
+/// Whether the topmost box under `p` is a text page that scrolls itself
+/// (`wheelerAt`), not a control drawn over it: a finger there may yet
+/// scroll it.
+pub fn wheelOnTop(c: *const Context, p: types.Point) bool {
+    const hits = c.hits.items;
+    var i = hits.len;
+    while (i > 0) {
+        i -= 1;
+        if (hits[i].rect.contains(p)) return hits[i].wheel and hits[i].text;
+    }
+    return false;
+}
+
 /// Chooses the scroll axis for a touch drag `(tx, ty)` starting at `start`.
 pub fn pickTouchAxis(c: *const Context, start: types.Point, tx: f32, ty: f32) ?Axis {
     const has_x = @abs(tx) > touch_slop and scrollerAtAxis(c, start, .x) != null;

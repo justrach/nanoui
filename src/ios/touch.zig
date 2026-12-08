@@ -21,6 +21,9 @@ const SelectionChange = @import("textinput.zig").SelectionChange;
 const Axis = scroll_x.Axis;
 const min_speed = scroll_x.min_fling_speed;
 
+/// Points a finger travels sideways over a text page to swipe.
+const swipe_min: f32 = 40;
+
 /// Nowhere: the pointer between touches.
 const away: types.Point = .{ .x = -1e6, .y = -1e6 };
 
@@ -37,6 +40,12 @@ pub const State = struct {
     tap_distance: f32 = 0,
     last_time: f64 = 0,
     scrolling: bool = false,
+    /// Scrolling a box that scrolls itself (`scroll_x.wheelerAt`), by
+    /// wheel deltas, as a text view scrolls under the finger.
+    wheel: bool = false,
+    /// Landed on a text page itself: its press waits to be a tap or a hold,
+    /// so a finger that scrolls neither moves the caret nor starts editing.
+    deferred: bool = false,
     axis: Axis = .y,
     /// The finger's speed along `axis`, points per second, smoothed.
     velocity: f32 = 0,
@@ -48,6 +57,8 @@ pub const State = struct {
     fling_at: types.Point = .{},
     fling_time: f64 = 0,
     fling_offset: ?f32 = null,
+    /// The fling scrolls a wheel box: it runs down with no offset to read.
+    fling_wheel: bool = false,
 
     pub fn flinging(st: State) bool {
         return st.fling != 0;
@@ -85,6 +96,15 @@ fn scrollBy(s: *Surface, at: types.Point, axis: Axis, delta: f32) void {
 
 /// The keys held with the touch (a hardware keyboard's Shift, Command):
 /// a key's own press set them last, and they may have been let go since.
+/// Scrolls the wheel box under `at` by `delta` points, the finger's way, as
+/// the wheel would: the box reads `input.scroll` in the next frame, with the
+/// pointer over it and no button down.
+fn wheelBy(s: *Surface, at: types.Point, delta: f32) void {
+    s.ctx.input.mouse = at;
+    s.ctx.updateHot();
+    s.ctx.input.scroll.y += delta;
+}
+
 fn modifiers(s: *Surface, event: ?objc.Object) void {
     const e = event orelse return;
     keys.setModifiers(s, objc.msg(objc.NSInteger, e, "modifierFlags", .{}));
@@ -133,6 +153,25 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
+    if (scroll_x.wheelOnTop(&s.ctx, p) and objc.msg(objc.NSUInteger, all, "count", .{}) == 1) {
+        st.deferred = true;
+        return;
+    }
+    const change = pointerSelection(s);
+    defer if (change) |f| f.end(s);
+    if (s.dead) return;
+    s.ctx.pointerDown();
+    s.frame();
+}
+
+/// The press a finger on a text page held back (`State.deferred`), made now:
+/// it is a tap or a hold after all.
+pub fn pressDeferred(s: *Surface) void {
+    const st = &s.touch;
+    if (!st.deferred) return;
+    st.deferred = false;
+    s.ctx.input.mouse = st.start;
+    s.ctx.updateHot();
     const change = pointerSelection(s);
     defer if (change) |f| f.end(s);
     if (s.dead) return;
@@ -162,7 +201,9 @@ fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     const a = location(s, first);
     const b = location(s, second);
     selecting.cancelled(s);
-    if (!st.scrolling and !st.stopper and s.ctx.input.down) {
+    if (st.deferred) {
+        st.deferred = false;
+    } else if (!st.scrolling and !st.stopper and s.ctx.input.down) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
         s.ctx.pointerUp();
@@ -221,15 +262,26 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     st.last_time = now;
     if (selecting.moved(s, p)) return;
     var delta: f32 = if (st.axis == .x) step_x else step_y;
-    if (!st.scrolling) {
+    // Over a box that scrolls itself (a text page), a finger scrolls it
+    // rather than dragging out a selection, which takes a hold as on iOS.
+    // A press on a drag source (a list item's handle) drags it instead.
+    const over_wheel = !st.scrolling and !st.stopper and s.ctx.payload_drag.source == 0 and
+        scroll_x.wheelerAt(&s.ctx, st.start) != null;
+    // A press on a drag handle drags it, whatever scrolls around it.
+    const on_handle = s.ctx.payload_drag.source != 0 and s.ctx.payload_drag.handle;
+    if (!st.scrolling and !on_handle) {
         const ty = p.y - st.start.y;
         const tx = p.x - st.start.x;
-        if (scroll_x.pickTouchAxis(&s.ctx, st.start, tx, ty)) |axis| {
+        const wheel_axis: ?Axis = if (over_wheel and @abs(ty) > scroll_x.touch_slop and @abs(ty) >= @abs(tx)) .y else null;
+        if (scroll_x.pickTouchAxis(&s.ctx, st.start, tx, ty) orelse wheel_axis) |axis| {
             st.scrolling = true;
+            st.wheel = wheel_axis != null and scroll_x.pickTouchAxis(&s.ctx, st.start, tx, ty) == null;
             st.axis = axis;
             st.velocity = 0;
             // The press becomes a scroll: released away from what it pressed.
-            if (!st.stopper) {
+            if (st.deferred) {
+                st.deferred = false;
+            } else if (!st.stopper) {
                 s.ctx.input.mouse = away;
                 s.ctx.updateHot();
                 s.ctx.pointerUp();
@@ -243,9 +295,12 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
             st.velocity = 0.8 * (step / dt) + 0.2 * st.velocity;
         }
         // Held: past an end a vertical box rubber-bands (and can be pulled to refresh).
-        s.ctx.scroll_holding = (st.axis == .y);
-        scrollBy(s, st.start, st.axis, delta);
+        s.ctx.scroll_holding = (st.axis == .y) and !st.wheel;
+        if (st.wheel) wheelBy(s, st.start, delta) else scrollBy(s, st.start, st.axis, delta);
         s.frame();
+    } else if (st.deferred or (over_wheel and @max(@abs(p.x - st.start.x), @abs(p.y - st.start.y)) <= scroll_x.touch_slop)) {
+        // Still deciding between a scroll and a tap: no drag yet. Sideways
+        // over a text page, nothing: selecting takes a hold.
     } else if (!st.stopper) {
         // A drag: a slider's thumb, a selection.
         const change = pointerSelection(s);
@@ -293,14 +348,39 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         if (recent and @abs(st.velocity) > 3 * min_speed) {
             st.fling = st.velocity;
             st.fling_axis = st.axis;
+            st.fling_wheel = st.wheel;
             st.fling_at = st.start;
             st.fling_time = cf.CACurrentMediaTime();
             st.fling_offset = null;
             s.requestFrame();
         }
+        // A wheel box was scrolled from under the finger: no hover stays.
+        if (st.wheel and st.fling == 0) lift(s);
         return;
     }
     if (st.stopper) return;
+    // A tap on a text page: its press, held back, then its release.
+    if (st.deferred) {
+        if (went > scroll_x.touch_slop) {
+            st.deferred = false;
+            // Sideways and far enough: a swipe for the app, pressing nothing.
+            const dx = st.last.x - st.start.x;
+            const dy = st.last.y - st.start.y;
+            if (@abs(dx) >= swipe_min and @abs(dx) > 2 * @abs(dy)) {
+                s.ctx.input.mouse = st.start;
+                s.ctx.updateHot();
+                s.ctx.input.swipe = .{ .at = st.start, .dx = dx };
+                s.frame();
+                if (s.dead) return;
+            }
+            lift(s);
+            // It pressed and held nothing: no menu, as after a scroll.
+            if (!s.dead) selecting.cancelled(s);
+            return;
+        }
+        pressDeferred(s);
+        if (s.dead) return;
+    }
     if (s.selecting.tap.on_selection and !s.selecting.held) {
         // It pressed nothing: nothing to let go but the hover.
         lift(s);
@@ -330,7 +410,7 @@ fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Objec
     const st = &s.touch;
     const second = st.second != null and objc.msg(objc.BOOL, touches, "containsObject:", .{st.second.?});
     if (followed(s, touches) == null and !second) return;
-    const pressing = !st.scrolling and !st.stopper;
+    const pressing = !st.scrolling and !st.stopper and !st.deferred;
     st.* = .{};
     selecting.cancelled(s);
     s.ctx.scroll_holding = false;
@@ -348,6 +428,13 @@ pub fn fling(s: *Surface) void {
     const now = cf.CACurrentMediaTime();
     const dt = @min(now - st.fling_time, 0.05);
     st.fling_time = now;
+    if (st.fling_wheel) {
+        // The box keeps its own offset in bounds; the fling just runs down.
+        wheelBy(s, st.fling_at, st.fling * @as(f32, @floatCast(dt)));
+        st.fling = scroll_x.stepFlingSpeed(st.fling, dt);
+        if (st.fling == 0) st.stop();
+        return;
+    }
     // At an end, layout kept the offset where the last step left it.
     const id = scroll_x.scrollerAtAxis(&s.ctx, st.fling_at, st.fling_axis) orelse return st.stop();
     const offset = scroll_x.scrollOffset(&s.ctx, id, st.fling_axis);

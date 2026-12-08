@@ -242,6 +242,9 @@ pub const Drop = struct {
     text: []const u8 = "",
 };
 
+/// A sideways swipe over a text page (`Input.swipe`).
+pub const Swipe = struct { at: types.Point, dx: f32 };
+
 pub const Input = struct {
     /// Persistent host activation, not an event edge. Inactive windows sleep.
     window_active: bool = true,
@@ -289,6 +292,11 @@ pub const Input = struct {
     zoom: f32 = 1,
     /// How far two fingers moved together in this event.
     pan: types.Point = .{},
+    /// A finger's sideways swipe over a text page, let go in this event
+    /// (touch hosts): where it landed and how far it went along x. The
+    /// page pressed nothing, so the app may give it a meaning (a list line
+    /// indented).
+    swipe: ?Swipe = null,
     key: ?Key = null,
     /// Text typed or pasted in this event.
     chars: []const u8 = "",
@@ -380,6 +388,7 @@ pub const Input = struct {
         i.a11y_press = 0;
         i.zoom = 1;
         i.pan = .{};
+        i.swipe = null;
         i.key = null;
         i.chars = "";
         i.ops = &.{};

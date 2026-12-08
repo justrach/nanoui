@@ -28,6 +28,10 @@ pub const State = struct {
     /// Holding selected: the finger's release shows the menu, and clicks nothing.
     held: bool = false,
     handle: ?handles.Which = null,
+    /// Held still on the focused text's selection, the finger carries it: a
+    /// press there the text takes as the start of a drag (an editor's drag
+    /// move), followed to the release.
+    carry: bool = false,
     /// From the finger to the handle's grip, kept as it drags.
     offset: types.Point = .{},
     loupe: ?objc.Object = null,
@@ -113,7 +117,31 @@ fn waited(ctx: ?*anyopaque) callconv(.c) void {
     const t = &s.touch;
     if (t.finger == null or t.second != null or t.scrolling or t.stopper) return;
     if (@abs(t.last.x - t.start.x) > drift or @abs(t.last.y - t.start.y) > drift) return;
+    // A press on a text page waits for this: it is a hold.
+    @import("touch.zig").pressDeferred(s);
+    if (s.dead) return;
+    if (s.selecting.tap.on_selection and carry(s, t.last)) return;
     select(s, t.last);
+}
+
+/// The finger held still on the focused text's selection: it presses there,
+/// once, and `moved` and `released` follow it. False when there is no
+/// selection of the focused text under it.
+fn carry(s: *Surface, p: types.Point) bool {
+    const c = &s.ctx;
+    const f = c.focused_text orelse return false;
+    if (f.ends == null) return false;
+    c.input.mouse = p;
+    c.updateHot();
+    if (!handles.overText(c)) return false;
+    dismissMenu(&s.selecting);
+    s.selecting.carry = true;
+    s.selecting.offset = .{};
+    c.input.click_count = 1;
+    c.pointerDown();
+    s.frame();
+    if (!s.dead) haptics.selection();
+    return true;
 }
 
 /// The finger held still: its word, as two clicks select it.
@@ -192,7 +220,7 @@ pub fn takeHandle(s: *Surface, p: types.Point) bool {
 pub fn moved(s: *Surface, p: types.Point) bool {
     const st = &s.selecting;
     moveLoupe(s, p);
-    if (st.handle == null) return false;
+    if (st.handle == null and !st.carry) return false;
     const change = SelectionChange.begin(s);
     defer if (change) |f| f.end(s);
     if (s.dead) return true;
@@ -208,8 +236,9 @@ pub fn released(s: *Surface) bool {
     const st = &s.selecting;
     endLoupe(st);
     st.serial +%= 1;
-    const on_handle = st.handle != null;
+    const on_handle = st.handle != null or st.carry;
     st.handle = null;
+    st.carry = false;
     if (on_handle) s.ctx.pointerUp();
     return on_handle;
 }
@@ -250,6 +279,7 @@ pub fn cancelled(s: *Surface) void {
     st.serial +%= 1;
     st.held = false;
     st.handle = null;
+    st.carry = false;
 }
 
 fn beginLoupe(s: *Surface, p: types.Point) void {
