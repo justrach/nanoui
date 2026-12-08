@@ -17,6 +17,7 @@ pub const AttachmentServer = struct {
 
     pub const truncated_route = "/truncated";
     pub const raw_route = "/raw.bin";
+    const truncated_body = 1024;
 
     pub fn init(gpa: std.mem.Allocator, payload: []const u8) !*AttachmentServer {
         const s = try gpa.create(AttachmentServer);
@@ -111,8 +112,13 @@ pub const AttachmentServer = struct {
             var wbuf: [1024]u8 = undefined;
             var wr = st.writer(testing.io, &wbuf);
             const disposition = if (raw) "" else "Content-Disposition: attachment; filename=\"server-export.bin\"\r\n";
-            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n{s}Content-Length: {d}\r\nConnection: close\r\n\r\n", .{ disposition, self.payload.len + @as(usize, @intFromBool(truncated)) }) catch return;
+            // A truncated body is long enough to be sniffed (libsoup reads 512
+            // bytes, or to the end, before WebKitGTK sees the response), then
+            // stops one byte short of its length.
+            const pad = if (truncated) truncated_body - self.payload.len else 0;
+            wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n{s}Content-Length: {d}\r\nConnection: close\r\n\r\n", .{ disposition, self.payload.len + pad + @as(usize, @intFromBool(truncated)) }) catch return;
             wr.interface.writeAll(self.payload) catch return;
+            wr.interface.splatByteAll(0, pad) catch return;
             wr.interface.flush() catch return;
             if (truncated) self.finish_truncated.waitUncancelable(testing.io);
         } else {
