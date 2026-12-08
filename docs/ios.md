@@ -70,6 +70,26 @@ own scene goes on the stack like any other, so the same code runs on both.
 Closing the window in the system's UI closes it in the app, through `on_close`.
 Dialogs present on the active scene and `⌘W` closes the focused scene's window (or the topmost stacked window on the first scene).
 
+## Sharing text
+
+Call `nanoui.shell.shareTextForWindow(window, text, ctx, done)` on the main
+thread outside a view frame. The visible window presents a system share sheet
+and UIKit owns a copy of the UTF-8 text. Only one sheet can be outstanding
+per window. The call returns an error if it cannot start and calls `done`
+once on the main thread after a successful start.
+
+The result is `.completed` when UIKit reports the activity completed,
+`.dismissed` when it reports no completion, `.failed` when it reports an
+error, or `.owner_closed` when NanoUI closes the presenting window. Keep
+the callback context valid until that result, including across the window's
+`on_close` callback.
+
+In an iPhone or iPad simulator, use a test window to share a short UTF-8
+string, dismiss the sheet, then repeat and select a share action. Check
+the callback for both actions. On iPad the sheet should anchor to the
+presenting view. Close the owner while a share is pending and verify
+that the sheet dismisses with one owner-close result.
+
 ## Opening URLs
 
 `nanoui.shell.openUrl` hands a URL to the system and returns before iOS has

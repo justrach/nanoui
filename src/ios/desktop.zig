@@ -80,6 +80,10 @@ pub const clipboard = struct {
 };
 
 pub const shell = struct {
+    const share = @import("share_text.zig");
+    pub const ShareTextResult = share.Result;
+    pub const shareTextForWindow = share.show;
+
     /// Opens `url` (https:, mailto:, tel:, an app's scheme) in its app.
     /// True once the URL is well formed and handed to the system, which
     /// answers later: whether an app took it is `openUrlResult`'s.
