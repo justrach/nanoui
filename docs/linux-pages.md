@@ -83,7 +83,9 @@ refuse a download, `decide_destination` chooses a path now or later, and
 each download the app accepted, including those cancelled when the window
 closes. Navigating the page does not cancel a download. WebKitGTK writes
 into a staging directory beside the destination, and an existing file is
-replaced only when the transfer has finished.
+replaced only when the transfer has finished. A body that ends short of its
+`Content-Length`, which WebKitGTK reports as finished, is reported failed and
+replaces nothing.
 
 On WebKitGTK the policy is asked once the response has arrived (so it has
 the suggested filename, MIME type and length), and `is_main_frame` is always

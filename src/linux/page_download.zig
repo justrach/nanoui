@@ -212,12 +212,29 @@ fn reject(item: *Item, status: window_types.PageDownloadStatus, message: []const
 }
 
 /// Also emitted after `failed`, which disconnects this first.
-fn onFinished(_: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+fn onFinished(download: *anyopaque, data: ?*anyopaque) callconv(.c) void {
     const item: *Item = @ptrCast(@alignCast(data));
     const stage = item.staging orelse return settle(item, .failed, "No download destination");
+    if (endedEarly(download, stage, item.io))
+        return settle(item, .failed, "The download ended before all its bytes arrived");
     stage.install(item.io, item.chosen_path.?) catch
         return settle(item, .failed, "Could not replace the download destination");
     settle(item, .finished, "");
+}
+
+/// WebKitGTK (libsoup) reports a body cut short of its `Content-Length` as
+/// finished: it must not replace the destination. An encoded body's length
+/// is not the file's, so it is not checked.
+fn endedEarly(download: *anyopaque, stage: Staging, io: std.Io) bool {
+    const r = wk.dl_api.webkit_download_get_response(download) orelse return false;
+    const length = wk.dl_api.webkit_uri_response_get_content_length(r);
+    if (length == 0) return false;
+    if (wk.dl_api.webkit_uri_response_get_http_headers(r)) |headers| {
+        const encoding = span(wk.dl_api.soup_message_headers_get_one(headers, "Content-Encoding"));
+        if (encoding.len > 0 and !std.ascii.eqlIgnoreCase(encoding, "identity")) return false;
+    }
+    const st = stage.dir.statFile(io, Staging.payload, .{ .follow_symlinks = false }) catch return true;
+    return st.size < length;
 }
 
 fn onFailed(_: *anyopaque, err: ?*const GError, data: ?*anyopaque) callconv(.c) void {
