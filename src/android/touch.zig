@@ -17,6 +17,7 @@ const edit_menu = @import("edit_menu.zig");
 const tap_menu = @import("../ui/tap_menu.zig");
 const clock = @import("../ui/clock.zig");
 const Motion = @import("event.zig").Motion;
+const haptics = @import("../basics/haptics.zig");
 
 /// How far a finger moves before it scrolls rather than presses, points
 /// (Android's touch slop).
@@ -53,6 +54,7 @@ pub const State = struct {
     hold_until: ?f64 = null,
     held: bool = false,
     handle_drag: ?handles.Drag = null,
+    carry: bool = false,
     fling: f32 = 0,
     fling_at: types.Point = .{},
     fling_time: f64 = 0,
@@ -150,8 +152,11 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     // tap shows or hides the edit menu.
     const keep = edit_menu.landed(s, p);
     if (takeHandle(s, p)) return;
-    if (keep) return;
     st.hold_until = clock.now() + hold_seconds;
+    if (keep) {
+        s.app.wantFrameIn(@floatCast(hold_seconds));
+        return;
+    }
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
@@ -168,6 +173,7 @@ pub fn hold(s: *Surface, now: f64) void {
         return;
     }
     st.hold_until = null;
+    if (s.edit_menu.tap.on_selection) return carry(s);
     const c = &s.ctx;
     c.input.mouse = st.last;
     c.updateHot();
@@ -176,6 +182,23 @@ pub fn hold(s: *Surface, now: f64) void {
     st.taps = 0;
     handles.holdPress(c);
     c.selection.moved = true;
+}
+
+/// A finger held still on the focused text's selection: one press there,
+/// followed until the finger lets go, so the text can move what it selects.
+fn carry(s: *Surface) void {
+    const st = &s.touch;
+    const c = &s.ctx;
+    const f = c.focused_text orelse return;
+    if (f.ends == null) return;
+    c.input.mouse = st.last;
+    c.updateHot();
+    if (!handles.overText(c)) return;
+    edit_menu.cancelled(s);
+    st.carry = true;
+    c.input.click_count = 1;
+    c.pointerDown();
+    haptics.selection();
 }
 
 /// A finger landed (`edit_menu.landed` has put the pointer there): takes it
@@ -232,6 +255,7 @@ fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     st.hold_until = null;
     st.handle_drag = null;
     st.held = false;
+    st.carry = false;
     if (!st.scrolling and !st.stopper) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
@@ -275,6 +299,12 @@ fn moved(s: *Surface, m: *const Motion) void {
     st.travel.to(p);
     if (st.handle_drag) |drag| {
         s.ctx.input.mouse = drag.position(p);
+        s.ctx.updateHot();
+        s.frame();
+        return;
+    }
+    if (st.carry) {
+        s.ctx.input.mouse = p;
         s.ctx.updateHot();
         s.frame();
         return;
@@ -348,6 +378,16 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     const p = at(s, m, index);
     st.travel.to(p);
     const went = st.travel.far;
+    if (st.carry) {
+        st.carry = false;
+        s.ctx.input.mouse = p;
+        s.ctx.updateHot();
+        s.ctx.selection.moved = true;
+        s.ctx.pointerUp();
+        s.frame();
+        if (!s.dead) lift(s);
+        return;
+    }
     if (st.handle_drag != null or st.held) {
         const dragged = st.handle_drag != null;
         st.handle_drag = null;

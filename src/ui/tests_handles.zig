@@ -64,9 +64,13 @@ test "a multiline field's ends are on their own lines" {
 
 test "a finger takes the handle it's nearest, within Apple's target" {
     const e: handles.Ends = .{ .start = .{ .x = 100, .y = 50, .w = 0, .h = 20 }, .end = .{ .x = 130, .y = 50, .w = 0, .h = 20 } };
-    try testing.expectEqual(handles.Which.start, handles.at(e, .{ .x = 110, .y = 60 }).?);
-    try testing.expectEqual(handles.Which.end, handles.at(e, .{ .x = 120, .y = 60 }).?);
+    try testing.expectEqual(handles.Which.start, handles.at(e, .{ .x = 106, .y = 60 }).?);
+    try testing.expectEqual(handles.Which.end, handles.at(e, .{ .x = 124, .y = 60 }).?);
     try testing.expectEqual(handles.Which.start, handles.at(e, .{ .x = 80, .y = 40 }).?);
+    try testing.expectEqual(handles.Which.end, handles.at(e, .{ .x = 150, .y = 60 }).?);
+    // Inside the selection, past a handle's own reach, a finger is on the
+    // words: holding there picks them up to move them.
+    try testing.expect(handles.at(e, .{ .x = 112, .y = 60 }) == null);
     try testing.expect(handles.at(e, .{ .x = 170, .y = 60 }) == null);
     try testing.expect(handles.at(e, .{ .x = 100, .y = 100 }) == null);
     // The grip is the line's middle, wherever the finger landed on it.
