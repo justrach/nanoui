@@ -84,11 +84,16 @@ error, or `.owner_closed` when NanoUI closes the presenting window. Keep
 the callback context valid until that result, including across the window's
 `on_close` callback.
 
-In an iPhone or iPad simulator, use a test window to share a short UTF-8
-string, dismiss the sheet, then repeat and select a share action. Check
-the callback for both actions. On iPad the sheet should anchor to the
-presenting view. Close the owner while a share is pending and verify
-that the sheet dismisses with one owner-close result.
+Use the share acceptance fixture in a disposable Simulator:
+
+```sh
+zig build $(sh tools/ios/zig-lib.sh) run-ios-share-acceptance -Dtarget=aarch64-ios-simulator -- --owner-close
+```
+
+The automated run observes a native share sheet, closes its owner, and
+expects one `.owner_closed` completion on the main thread. Run it without
+`--owner-close` to dismiss the sheet and repeat with a share action. On
+iPad, verify the sheet anchors to the presenting view.
 
 ## Opening URLs
 

@@ -188,6 +188,8 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    if (os == .ios) addIosExample(b, "ios-share-acceptance", target, optimize, nanoui);
+
     // The 30-second reel of ui.motion (tools/reel.sh adds the sound).
     const reel = b.addExecutable(.{
         .name = "nanoui-reel",
