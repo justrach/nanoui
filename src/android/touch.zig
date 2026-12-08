@@ -177,6 +177,7 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     if (st.stopper) return;
     // On the selection a finger presses nothing, so the selection stays: its
     // tap shows or hides the edit menu.
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     const keep = edit_menu.landed(s, p);
     if (takeHandle(s, p)) return;
     st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
