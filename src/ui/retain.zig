@@ -52,7 +52,8 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme)
     rs.scroll_offsets.clearRetainingCapacity();
     // A loader's later tick (`frame_in`) is not a scene change. Treating it
     // as one rebuilds the window on every wheel event.
-    if (rs.virtual_list or c.animating or c.changed) return;
+    // A picture left out (no room in the atlas) would show missing when shifted in.
+    if (rs.virtual_list or c.animating or c.changed or c.text.images.skipped) return;
     if (cannotRetain(c, 0)) return;
     rs.scroll_scene.clearRetainingCapacity();
     rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;

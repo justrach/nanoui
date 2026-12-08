@@ -431,7 +431,11 @@ test {
     _ = @import("jpeg_decode.zig");
     _ = @import("gif_decode.zig");
     _ = @import("images.zig");
+    _ = @import("images_decode.zig");
+    _ = @import("images_room.zig");
     _ = @import("tests_images.zig");
+    _ = @import("tests_images_scroll.zig");
+    _ = @import("tests_images_room.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
     _ = @import("pacing.zig");
     _ = @import("svg.zig");

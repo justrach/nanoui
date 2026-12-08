@@ -35,6 +35,7 @@ pub fn paint(c: *Context, out: *std.ArrayList(metal.Instance)) void {
         paintNode(c, out, idx, types.Rect.infinite, 1, false, 0);
     }
     c.layer_root = std.math.maxInt(u32);
+    c.text.images.endPaint(out.items);
 }
 
 fn snap(v: f32, scale: f32) f32 {
@@ -86,12 +87,7 @@ fn imageSide(im: ctx_mod.Content.Image, rect: [4]f32, scale: f32) u32 {
     return @intFromFloat(@max(1, @min(1e6, @ceil(@max(w, h) * scale))));
 }
 
-/// The part `p` (0 to 1) of a picture at `uv` in the atlas.
-fn partOf(uv: [4]f32, p: [4]f32) [4]f32 {
-    const w = uv[2] - uv[0];
-    const h = uv[3] - uv[1];
-    return .{ uv[0] + w * p[0], uv[1] + h * p[1], uv[0] + w * p[2], uv[1] + h * p[3] };
-}
+const partOf = @import("images.zig").partOf;
 
 /// `scrolled`: how far the scrolling boxes it's in have scrolled it up.
 fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_in: types.Rect, opacity_in: f32, selectable_in: bool, scrolled: f32) void {
@@ -197,7 +193,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
                     .clip = clip4,
                 });
             },
-            .image => |im| if (c.text.images.get(im.key, im.source, imageSide(im, rect4, c.scale))) |e| push(c, out, .{
+            // Packed when the paint ends, those in view before the skirt's.
+            .image => |im| if (c.text.images.use(im.key, im.source, imageSide(im, rect4, c.scale), visible.w > 0 and visible.h > 0, out.items.len, im.part)) |e| push(c, out, .{
                 .rect = if (im.snap) .{ snap(r.x, c.scale), snap(r.y, c.scale), r.w, r.h } else rect4,
                 .color = .{ 1, 1, 1, im.opacity * opacity },
                 // A tint (alpha above 0) fills the picture's shape instead.
