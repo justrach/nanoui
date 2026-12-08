@@ -110,3 +110,36 @@ current visible tree before delivery. A snapshot with window ID zero
 clears the previously published nodes. Discard actions from older window
 IDs. The bridge supports activation and increment/decrement. Native text
 editing actions are outside this contract.
+
+## Edit menu
+
+On a touch screen nanoui decides when the edit menu shows, as UIKit's text
+views do (`src/ui/tap_menu.zig`): after a hold selects a word, after a
+handle is let go, on a tap on the selection (a second tap hides it), on a
+tap where the caret already is, and after Select All. The menu itself is
+the app's: NativeActivity has no view to start an `ActionMode` from. An
+app-supplied `dev.nanoui.android.NanoUIActivity` (see above) shows it by
+implementing:
+
+```java
+public void nanouiShowEditMenu(int serial, int left, int top, int right, int bottom, int items);
+public void nanouiHideEditMenu();
+private static native void nanouiEditMenuAction(int serial, int item);
+private static native void nanouiEditMenuGone(int serial);
+```
+
+nanoui calls `nanouiShowEditMenu` and `nanouiHideEditMenu` on the app
+thread; the activity moves them to Android's UI thread. The rect is what
+the menu points at, in window pixels: the selection, or the caret. `items`
+is a bit set: 1 Cut, 2 Copy, 4 Paste, 8 Select All. A floating
+`ActionMode` (`ActionMode.TYPE_FLOATING`, with `onGetContentRect` giving
+the rect) sits beside the selection rather than over it. The activity may
+leave Paste out when the clipboard is empty.
+
+A chosen item calls `nanouiEditMenuAction` with the menu's serial and the
+item: 1 Cut, 2 Copy, 3 Paste, 4 Select All. nanoui runs it as the text
+command of that name. Each menu's end, chosen, dismissed or replaced, calls
+`nanouiEditMenuGone` with its serial, so an older menu going leaves a newer
+one up. Both may be called on any thread. nanoui binds them the first time
+it shows a menu; an activity without these methods shows none, and touch
+selection works as before.

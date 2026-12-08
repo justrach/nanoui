@@ -25,6 +25,7 @@ const ui = @import("../ui/ui.zig");
 const Window = @import("window.zig").Window;
 const App = @import("app.zig").App;
 const touch = @import("touch.zig");
+const edit_menu = @import("edit_menu.zig");
 const keys = @import("keys.zig");
 
 pub const Surface = struct {
@@ -53,6 +54,8 @@ pub const Surface = struct {
     theme_chosen: ?Theme = null,
     full_bleed: bool,
     touch: touch.State = .{},
+    /// The edit menu over the selection or the caret (`edit_menu.zig`).
+    edit_menu: edit_menu.State = .{},
     keys: keys.State,
     /// A frame was wanted while none could run (no screen, covered, or
     /// during another frame: a dialog waits inside it). It runs when it can.
@@ -217,6 +220,8 @@ pub const Surface = struct {
         if (self.window.shown) {
             keys.syncFocus(self);
             keys.syncText(self);
+            // The edit menu goes when what it points at moved.
+            edit_menu.afterFrame(self);
         }
     }
 
