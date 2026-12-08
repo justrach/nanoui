@@ -58,6 +58,33 @@ feedback from the Activity's view. Android honors the system touch-feedback
 setting and needs no vibration permission for these calls. The platform
 provides the effect and may play nothing on devices without haptics.
 
+## Sharing text
+
+Call `nanoui.shell.shareTextForWindow(window, text, ctx, done)` from the app
+thread when a window is shown. Keep the callback context alive until the
+completion, including across `on_close`. The app-supplied Activity implements
+these hooks:
+
+```java
+public boolean nanouiShareText(String text, int serial);
+public void nanouiCancelShare(int serial);
+private static native void nanouiShareAnswered(int serial, int result);
+```
+
+The Activity queues the share on its UI thread and returns true if accepted.
+Use an `ACTION_SEND` intent with MIME type `text/plain` and `EXTRA_TEXT`,
+wrapped with `Intent.createChooser`. Keep the request code and its serial
+until the chooser returns. Report 1 when Android confirms target selection,
+0 when the chooser returns without a confirmed selection, and 2 when
+presentation fails. Deliver one answer per serial. A choice callback alone
+does not cover Back or dismissal. Report selection only when the platform
+supplies that result.
+
+`nanouiCancelShare` withdraws a queued request or finishes the chooser
+activity for its matching request code. The Zig side reports owner closure
+and ignores late results. Test with a visible owner, non-ASCII text, Back,
+a selected target, and closing the owner while a chooser is pending.
+
 ## Document picker
 
 The stock NativeActivity cannot receive a document picker's result. An app can

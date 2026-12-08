@@ -62,6 +62,10 @@ pub const clipboard = struct {
 };
 
 pub const shell = struct {
+    const share = @import("share_text.zig");
+    pub const ShareTextResult = share.Result;
+    pub const shareTextForWindow = share.show;
+
     /// Opens `url` in the app that takes it (the browser, mail); false if none does.
     pub fn openUrl(url: []const u8) bool {
         const j = java() orelse return false;
