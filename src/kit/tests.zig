@@ -269,3 +269,29 @@ test "glass pill buttons: circular SDF, press_scale, Reduce Motion and Reduce Tr
     try testing.expect(fallback.style.background != null);
     try testing.expect(fallback.style.border != null);
 }
+
+test "kit progress fill uses the track width on the first frame and on resize" {
+    const Meter = struct {
+        width: ui.Length = .{ .px = 120 },
+        track: u32 = 0,
+        fn view(s: *@This(), c: *ui.Context) void {
+            s.track = @intCast(c.nodes.items.len);
+            const row = ui.div(c).row();
+            defer row.end();
+            s.track += 1;
+            kit.progress(c, 0.25, .{ .width = s.width });
+        }
+    };
+    var meter: Meter = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&meter, Meter.view), .{});
+    defer t.deinit();
+    try testing.expectApproxEqAbs(@as(f32, 30), t.ctx.node(meter.track + 1).rect.w, 0.01);
+    meter.width = .{ .px = 280 };
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 70), t.ctx.node(meter.track + 1).rect.w, 0.01);
+    meter.width = .auto;
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 200), t.ctx.node(meter.track).rect.w, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 50), t.ctx.node(meter.track + 1).rect.w, 0.01);
+}
