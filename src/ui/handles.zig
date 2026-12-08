@@ -100,6 +100,17 @@ pub fn overText(c: *const Context) bool {
     return false;
 }
 
+/// A finger held still on text: its word, as a double press selects it. A
+/// real press, held down with the primary button, even when the finger's
+/// landing pressed nothing (it landed on the selection), so a widget that
+/// asks whether it is pressed (`Interaction.pressed`) sees one.
+pub fn holdPress(c: *Context) void {
+    c.input.click_count = 2;
+    c.input.button = .left;
+    c.input.down = true;
+    c.input.pressed = true;
+}
+
 /// The handles, over everything else in the frame.
 pub fn paint(gpa: std.mem.Allocator, out: *std.ArrayList(gpu.Instance), c: *const Context) void {
     const e = ends(c) orelse return;

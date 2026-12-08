@@ -221,3 +221,37 @@ test "secondary clicks in an area preserve a selected word and select another" {
         try testing.expectEqual(ctrl.anchor, ctrl.caret);
     }
 }
+
+test "a hold on a text area's selection selects the word under the finger" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("alpha beta gamma");
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.ctx.selection.touch = true;
+    s.buf.focus();
+    s.buf.want_selection = .{ 0, 16 };
+    t.settle(0.1);
+    try testing.expectEqual(s.buf.last_id, t.ctx.focus);
+    const line = t.findText(s.buf.text()).?;
+    const style: @import("types.zig").TextStyle = .{ .size = 13 };
+    const x = line.x + t.text.width("alpha beta ga", style);
+    // The finger landed on the selection, so it pressed nothing (iOS keeps
+    // the selection); then it held still, and the hold presses twice.
+    t.moveTo(x, line.y + line.h / 2);
+    try testing.expect(!t.ctx.input.down);
+    handles.holdPress(&t.ctx);
+    t.frame();
+    const word = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 11), word.anchor);
+    try testing.expectEqual(@as(usize, 16), word.caret);
+    t.ctx.pointerUp();
+    t.frame();
+}

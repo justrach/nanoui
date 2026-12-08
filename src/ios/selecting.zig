@@ -140,7 +140,7 @@ fn select(s: *Surface, p: types.Point) void {
     const change = SelectionChange.begin(s);
     defer if (change) |f| f.end(s);
     if (s.dead) return;
-    c.input.pressed = true;
+    handles.holdPress(c);
     s.frame();
     if (s.dead) return;
     // Its release isn't a click on whatever the text is in.

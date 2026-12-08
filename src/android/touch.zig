@@ -170,8 +170,7 @@ pub fn hold(s: *Surface, now: f64) void {
     if (!c.input.down or !handles.overText(c)) return;
     st.held = true;
     st.taps = 0;
-    c.input.click_count = 2;
-    c.input.pressed = true;
+    handles.holdPress(c);
     c.selection.moved = true;
 }
 
