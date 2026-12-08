@@ -277,11 +277,16 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     const t = followed(s, touches) orelse return;
     st.finger = null;
     const went = @max(st.tap_distance, tap_menu.distance(st.start, location(s, t)));
+    const carrying = s.selecting.carry;
+    if (carrying) {
+        s.ctx.input.mouse = location(s, t);
+        s.ctx.updateHot();
+    }
     if (selecting.released(s)) {
         s.frame();
         if (s.dead) return;
         lift(s);
-        if (!s.dead) selecting.handleSettled(s, went);
+        if (!s.dead and !carrying) selecting.handleSettled(s, went);
         return;
     }
     if (st.scrolling) {
