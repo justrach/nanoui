@@ -136,7 +136,8 @@ fn pick(ctx: ?*anyopaque) callconv(.c) void {
     defer objc.release(controller);
     const pool = objc.Pool.push();
     defer pool.pop();
-    request.url = dialog.pickScopedDocument(controller, request) orelse {
+    request.url = (dialog.pickScopedDocument(controller, request) catch
+        return Request.complete(request)) orelse {
         request.result = .cancelled;
         return Request.complete(request);
     };

@@ -116,7 +116,9 @@ The existing path-based `dialog.open` still supports copied documents.
 Chunks are borrowed during the worker-thread callback. Return false to
 stop reading. Closing the owner requests cancellation, and completion
 runs after any provider I/O already in progress has returned. The reader copies the extension list. Keep the callback context valid
-until completion, including after owner close. The byte limit applies to the complete document.
+until completion, including after owner close. The byte limit applies to the complete document. If an accepted request
+cannot present the picker, completion reports `.failed`. Dismissing an
+open picker or closing its owner reports `.cancelled`.
 
 Use the provider acceptance fixture in a disposable Simulator:
 

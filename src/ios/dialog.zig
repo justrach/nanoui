@@ -202,7 +202,7 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     defer objc.release(picker);
     objc.msg(void, picker, "setAllowsMultipleSelection:", .{opts.multiple});
     if (opts.directory.len > 0) objc.msg(void, picker, "setDirectoryURL:", .{objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{objc.nsString(opts.directory)})});
-    const urls = chooseDocument(picker, null, null) orelse return null;
+    const urls = (chooseDocument(picker, null, null) catch return null) orelse return null;
     defer objc.release(urls);
     const out = try copyPaths(gpa, urls);
     if (!copy) {
@@ -229,8 +229,13 @@ pub const ActiveDocumentPicker = struct {
 
 const ReadRequest = @import("document_read.zig").Request;
 
-pub fn pickScopedDocument(controller: objc.Object, request: *ReadRequest) ?objc.Object {
-    if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null) return null;
+pub fn pickScopedDocument(controller: objc.Object, request: *ReadRequest) !?objc.Object {
+    if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null)
+        return error.DocumentPickerUnavailable;
+    const view = objc.msg(?objc.Object, controller, "viewIfLoaded", .{}) orelse
+        return error.DocumentPickerUnavailable;
+    if (objc.msg(?objc.Object, view, "window", .{}) == null)
+        return error.DocumentPickerUnavailable;
     const types = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
     const ut = objc.class("UTType");
     for (request.options.extensions) |ext| {
@@ -241,13 +246,14 @@ pub fn pickScopedDocument(controller: objc.Object, request: *ReadRequest) ?objc.
         objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString("public.data")})});
     const picker = objc.msg(objc.Object, objc.alloc("UIDocumentPickerViewController"), "initForOpeningContentTypes:asCopy:", .{ types, objc.NO });
     defer objc.release(picker);
-    const urls = chooseDocument(picker, controller, request) orelse return null;
+    const urls = (try chooseDocument(picker, controller, request)) orelse return null;
     defer objc.release(urls);
-    if (request.owner == null or objc.msg(objc.NSUInteger, urls, "count", .{}) != 1) return null;
+    if (request.owner == null) return null;
+    if (objc.msg(objc.NSUInteger, urls, "count", .{}) != 1) return error.InvalidDocumentSelection;
     return objc.retain(objc.msg(objc.Object, urls, "objectAtIndex:", .{@as(objc.NSUInteger, 0)}));
 }
 
-fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadRequest) ?objc.Object {
+fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadRequest) !?objc.Object {
     const cls = objc.defineClass(.{
         .name = "NanoUIDocumentPickerDelegate",
         .protocols = &.{"UIDocumentPickerDelegate"},
@@ -271,7 +277,7 @@ fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadR
     objc.setZig(delegate, null);
     if (shown != .answered) {
         if (w.urls) |urls| objc.release(urls);
-        return null;
+        return error.DocumentPickerUnavailable;
     }
     return w.urls;
 }
@@ -288,6 +294,28 @@ fn copyPaths(gpa: std.mem.Allocator, urls: objc.Object) ![][]u8 {
         filled += 1;
     }
     return out;
+}
+
+test "iOS scoped document picker rejects an unattached presenter" {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const controller = objc.msg(objc.Object, objc.class("UIViewController"), "new", .{});
+    defer objc.release(controller);
+    const Callback = struct {
+        fn chunk(_: ?*anyopaque, _: []const u8) bool {
+            unreachable;
+        }
+        fn done(_: ?*anyopaque, _: ReadDocumentResult) void {
+            unreachable;
+        }
+    };
+    var request: ReadRequest = .{
+        .owner = null,
+        .options = .{ .max_bytes = 1, .on_chunk = Callback.chunk, .on_complete = Callback.done },
+        .extensions = .init(std.testing.allocator),
+    };
+    defer request.extensions.deinit();
+    try std.testing.expectError(error.DocumentPickerUnavailable, pickScopedDocument(controller, &request));
 }
 
 test "iOS picker frees partially copied path lists on allocation failure" {
