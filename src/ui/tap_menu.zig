@@ -20,6 +20,21 @@ pub fn distance(a: types.Point, b: types.Point) f32 {
     return @max(@abs(a.x - b.x), @abs(a.y - b.y));
 }
 
+/// How far a finger went from where it landed: the furthest any point of
+/// its path took it, a handle's drag and the point it lifted at included.
+pub const Travel = struct {
+    from: types.Point = .{},
+    far: f32 = 0,
+
+    pub fn begin(p: types.Point) Travel {
+        return .{ .from = p };
+    }
+
+    pub fn to(t: *Travel, p: types.Point) void {
+        t.far = @max(t.far, distance(t.from, p));
+    }
+};
+
 pub fn within(rects: []const types.Rect, p: types.Point) bool {
     for (rects) |r| if (r.contains(p)) return true;
     return false;
@@ -268,6 +283,26 @@ test "tap menu: a handle dragged shows the menu; tapped, it shows or hides it" {
     try testing.expectEqual(Menu.show, t.handleLifted(0));
     _ = t.landed(word, .{ .x = 70, .y = 110 }, true, null);
     try testing.expectEqual(Menu.show, t.handleLifted(drift + 1));
+}
+
+test "tap menu: a handle dragged away and back still shows the menu" {
+    var t: Tap = .{};
+    var went = Travel.begin(.{ .x = 50, .y = 110 });
+    _ = t.landed(word, .{ .x = 50, .y = 110 }, true, null);
+    went.to(.{ .x = 90, .y = 150 });
+    went.to(.{ .x = 52, .y = 111 });
+    try testing.expectEqual(@as(f32, 40), went.far);
+    try testing.expectEqual(Menu.show, t.handleLifted(went.far));
+    // Lifted far from where it landed, with no move heard between.
+    var lift = Travel.begin(.{ .x = 50, .y = 110 });
+    lift.to(.{ .x = 50, .y = 140 });
+    _ = t.landed(word, .{ .x = 50, .y = 110 }, true, null);
+    try testing.expectEqual(Menu.show, t.handleLifted(lift.far));
+    // A handle only tapped with the menu up: the menu stays hidden.
+    var still = Travel.begin(.{ .x = 50, .y = 110 });
+    still.to(.{ .x = 53, .y = 112 });
+    _ = t.landed(word, .{ .x = 50, .y = 110 }, true, null);
+    try testing.expectEqual(Menu.none, t.handleLifted(still.far));
 }
 
 test "tap menu: under a selection over paragraphs the field's own caret is no caret" {

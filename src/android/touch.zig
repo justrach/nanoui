@@ -14,6 +14,7 @@ const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
 const handles = @import("../ui/handles.zig");
 const edit_menu = @import("edit_menu.zig");
+const tap_menu = @import("../ui/tap_menu.zig");
 const clock = @import("../ui/clock.zig");
 const Motion = @import("event.zig").Motion;
 
@@ -42,6 +43,8 @@ pub const State = struct {
     start: types.Point = .{},
     last: types.Point = .{},
     last_time: f64 = 0,
+    /// How far the finger went from where it landed, a handle's drag included.
+    travel: tap_menu.Travel = .{},
     scrolling: bool = false,
     /// The finger's vertical speed, points per second, smoothed.
     velocity: f32 = 0,
@@ -135,6 +138,7 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
         .start = p,
         .last = p,
         .last_time = now,
+        .travel = .begin(p),
         .stopper = was_flinging,
         .tap_at = st.tap_at,
         .tap_time = st.tap_time,
@@ -265,6 +269,7 @@ fn moved(s: *Surface, m: *const Motion) void {
         return pinchMove(s, m, fi, si);
     }
     const p = at(s, m, fi);
+    st.travel.to(p);
     if (st.handle_drag) |drag| {
         s.ctx.input.mouse = drag.position(p);
         s.ctx.updateHot();
@@ -338,7 +343,8 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     }
     if (st.stopper) return;
     const p = at(s, m, index);
-    const went = @max(@abs(st.last.x - st.start.x), @abs(st.last.y - st.start.y));
+    st.travel.to(p);
+    const went = st.travel.far;
     if (st.handle_drag != null or st.held) {
         const dragged = st.handle_drag != null;
         st.handle_drag = null;
