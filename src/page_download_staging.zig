@@ -47,6 +47,10 @@ pub const Staging = struct {
         gpa.free(stage.path);
     }
 
+    pub fn size(stage: Staging, io: std.Io) !u64 {
+        return (try stage.dir.statFile(io, payload, .{})).size;
+    }
+
     pub fn install(stage: Staging, io: std.Io, final: []const u8) !void {
         try stage.dir.rename(payload, stage.parent, std.fs.path.basename(final), io);
     }
