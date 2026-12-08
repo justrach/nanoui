@@ -344,30 +344,35 @@ const WrappedField = struct {
     }
 };
 
-test "focused textField keeps focus, caret, and undo when wrapped in a row" {
+test "focused textField keeps focus, caret, and long-text undo when wrapped in a row" {
     var s: WrappedField = .{};
     defer s.buf.deinit();
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, WrappedField.view), .{});
     defer t.deinit();
     try t.clickText("Name");
+    const units: [600][2]u8 = @splat(.{ 0xc3, 0xa9 });
+    const prefix = std.mem.asBytes(&units);
+    t.typeText(prefix);
     t.typeText("hello");
     t.key(.left);
     t.key(.left);
-    try testing.expectEqual(@as(usize, 3), t.ctx.focused_text.?.caret);
+    try testing.expectEqual(prefix.len + 3, t.ctx.focused_text.?.caret);
 
     // Wrap the field in an extra ui.row on the next frame.
     s.wrapped = true;
     t.frame();
     try testing.expect(t.ctx.focused_text != null);
-    try testing.expectEqual(@as(usize, 3), t.ctx.focused_text.?.caret);
+    try testing.expectEqual(prefix.len + 3, t.ctx.focused_text.?.caret);
 
     // Typing continues at the preserved caret position, and undo still works.
     t.typeText("X");
-    try testing.expectEqualStrings("helXlo", s.buf.text());
-    try testing.expectEqual(@as(usize, 4), t.ctx.focused_text.?.caret);
+    try testing.expectEqualStrings(&(prefix.* ++ "helXlo".*), s.buf.text());
+    try testing.expectEqual(prefix.len + 4, t.ctx.focused_text.?.caret);
     try testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
-    try testing.expectEqualStrings("hello", s.buf.text());
+    try testing.expectEqualStrings(&(prefix.* ++ "hello".*), s.buf.text());
+    try testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
+    try testing.expectEqualStrings(&(prefix.* ++ "helXlo".*), s.buf.text());
 }
 
 test "composition survives a field rebuild and commits as one undo step" {
