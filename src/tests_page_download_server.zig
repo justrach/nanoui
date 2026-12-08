@@ -1,4 +1,4 @@
-//! Loopback HTTP attachment fixture for the hidden WKWebView and WebKitGTK tests.
+//! Loopback HTTP attachments for the hidden native webview tests.
 const std = @import("std");
 const testing = std.testing;
 
@@ -12,12 +12,16 @@ pub const AttachmentServer = struct {
     raw_hits: std.atomic.Value(u32) = .init(0),
     dl_hits: std.atomic.Value(u32) = .init(0),
     finish_truncated: std.Io.Event = .unset,
+    interrupted_hits: std.atomic.Value(u32) = .init(0),
+    interrupted_sent: std.atomic.Value(bool) = .init(false),
+    finish_interrupted: std.Io.Event = .unset,
     mu: std.Io.Mutex = .init,
     conns: std.ArrayList(std.Io.net.Stream) = .empty,
     workers: std.ArrayList(std.Thread) = .empty,
     thread: ?std.Thread = null,
 
     pub const truncated_route = "/truncated";
+    pub const interrupted_route = "/interrupted";
     pub const raw_route = "/raw.bin";
     /// A page whose two iframes load `raw_route` and `/dl`.
     pub const frames_route = "/frames";
@@ -37,6 +41,7 @@ pub const AttachmentServer = struct {
     pub fn deinit(self: *AttachmentServer) void {
         self.stop.store(true, .release);
         self.releaseTruncated();
+        self.releaseInterrupted();
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
         if (addr.connect(testing.io, .{ .mode = .stream })) |st| st.close(testing.io) else |_| {}
         if (self.thread) |t| t.join();
@@ -52,6 +57,10 @@ pub const AttachmentServer = struct {
 
     pub fn releaseTruncated(self: *AttachmentServer) void {
         self.finish_truncated.set(testing.io);
+    }
+
+    pub fn releaseInterrupted(self: *AttachmentServer) void {
+        self.finish_interrupted.set(testing.io);
     }
 
     fn removeConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
@@ -109,6 +118,10 @@ pub const AttachmentServer = struct {
         }
         const req = rbuf[0..used];
         if (req.len == 0 or self.stop.load(.acquire)) return;
+        if (std.mem.startsWith(u8, req, "GET " ++ interrupted_route ++ " ")) {
+            self.interruptAttachment(st);
+            return;
+        }
         const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
         // Bytes no engine shows, without an attachment header.
         const raw = std.mem.startsWith(u8, req, "GET " ++ raw_route ++ " ");
@@ -140,5 +153,26 @@ pub const AttachmentServer = struct {
             wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
             wr.interface.flush() catch {};
         }
+    }
+
+    /// Give the engine a real attachment to intercept and hold the origin
+    /// until the host has chosen a destination. Refuse every resume so the
+    /// engine cannot get stuck retrying the same truncated response.
+    fn interruptAttachment(self: *AttachmentServer, st: std.Io.net.Stream) void {
+        var buffer: [1024]u8 = undefined;
+        var writer = st.writer(testing.io, &buffer);
+        const out = &writer.interface;
+        if (self.interrupted_hits.fetchAdd(1, .acq_rel) != 0) {
+            out.writeAll("HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+            out.flush() catch {};
+            return;
+        }
+        out.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"interrupted.bin\"\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{self.payload.len * 2}) catch return;
+        out.writeAll(self.payload) catch return;
+        out.flush() catch return;
+        self.finish_interrupted.waitUncancelable(testing.io);
+        if (self.stop.load(.acquire)) return;
+        st.shutdown(testing.io, .both) catch return;
+        self.interrupted_sent.store(true, .release);
     }
 };

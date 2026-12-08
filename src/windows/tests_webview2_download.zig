@@ -76,6 +76,7 @@ const Probe = struct {
 
 test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
     if (w.GetEnvironmentVariableW(wv.utf8LitZ("NANOUI_TEST_WEBVIEW2_DOWNLOAD"), null, 0) == 0) return error.SkipZigTest;
+    const test_network = w.GetEnvironmentVariableW(wv.utf8LitZ("NANOUI_TEST_WEBVIEW2_NETWORK_INTERRUPTION"), null, 0) != 0;
     const gpa = testing.allocator;
     const io = testing.io;
     const loader = wv.Loader.get() orelse return error.WebView2LoaderMissing;
@@ -107,10 +108,11 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
     const payload: [8192]u8 = @splat('D');
     const server = try AttachmentServer.init(gpa, &payload);
     defer server.deinit();
-    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, locked_destination, interrupted }{
-        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .locked_destination, .interrupted,
+    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, locked_destination, interrupted, network_interruption }{
+        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .locked_destination, .interrupted, .network_interruption,
     };
     for (cases) |mode| {
+        if (mode == .network_interruption and !test_network) continue;
         errdefer std.debug.print("WebView2 download case: {s}\n", .{@tagName(mode)});
         try tmp.dir.writeFile(io, .{ .sub_path = "export ü.bin", .data = previous });
         const locked = if (mode == .locked_destination) blk: {
@@ -128,6 +130,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         var url_buf: [128]u8 = undefined;
         const path = switch (mode) {
             .close_transfer, .interrupted => AttachmentServer.truncated_route,
+            .network_interruption => AttachmentServer.interrupted_route,
             else => "/dl",
         };
         const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}{s}", .{ server.port, path });
@@ -168,7 +171,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
                     pending.choose(final);
                     window.close();
                 },
-                .interrupted => {
+                .interrupted, .network_interruption => {
                     pending.choose(final);
                     try testing.expect(probe.status == null);
                     const items = window.page.?.downloads.items.items;
@@ -176,10 +179,14 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
                     const operation = items[0].operation;
                     _ = operation.addRef();
                     defer operation.release();
-                    // The loopback server is holding the body open. Pause
-                    // moves the real engine to Interrupted without waiting
-                    // for Chromium's network retry policy.
-                    try testing.expect(download_api.Operation.pause(operation) >= 0);
+                    if (mode == .network_interruption) {
+                        try interruptAtOrigin(server, operation, &probe);
+                    } else {
+                        // The loopback server is holding the body open. Pause
+                        // moves the real engine to Interrupted without waiting
+                        // for Chromium's network retry policy.
+                        try testing.expect(download_api.Operation.pause(operation) >= 0);
+                    }
                 },
                 .deny => unreachable,
             }
@@ -188,14 +195,37 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         } else try probe.wait(false);
         runFor(0.05);
         try testing.expectEqual(@as(usize, 1), probe.count);
-        if (mode == .interrupted) try testing.expect(probe.engine_interrupted);
+        if (mode == .interrupted or mode == .network_interruption) try testing.expect(probe.engine_interrupted);
         try testing.expectEqual(@as(?types.PageDownloadStatus, switch (mode) {
             .save => .finished,
-            .locked_destination, .interrupted => .failed,
+            .locked_destination, .interrupted, .network_interruption => .failed,
             else => .cancelled,
         }), probe.status);
         const installed = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(payload.len + 1));
         defer gpa.free(installed);
         try testing.expectEqualStrings(if (mode == .save) &payload else previous, installed);
     }
+}
+
+fn interruptAtOrigin(server: *AttachmentServer, operation: *wv.Com, probe: *Probe) !void {
+    const deadline = clock.now() + 10;
+    var received: i64 = 0;
+    while (received <= 0 and probe.status == null and clock.now() < deadline) {
+        runFor(0.01);
+        try testing.expect(download_api.Operation.bytesReceived(operation, &received) >= 0);
+    }
+    try testing.expect(received > 0);
+    try testing.expect(probe.status == null);
+    server.releaseInterrupted();
+    defer {
+        var state: download_api.Operation.State = .in_progress;
+        var reason: i32 = 0;
+        _ = download_api.Operation.state(operation, &state);
+        _ = download_api.Operation.interruptReason(operation, &reason);
+        std.debug.print("WebView2 origin interruption: bytes={d}, origin_closed={}, requests={d}, state={s}, reason={d}\n", .{
+            received, server.interrupted_sent.load(.acquire), server.interrupted_hits.load(.acquire), @tagName(state), reason,
+        });
+    }
+    try probe.wait(false);
+    try testing.expect(server.interrupted_sent.load(.acquire));
 }
