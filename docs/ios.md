@@ -103,3 +103,16 @@ Keep debug info enabled on the program module when requesting a dSYM. The
 build collects symbols from the linked program before stripping it.
 `test-ios-symbols` checks the dSYM has debug information and the same UUID
 as the bundled executable. Use a release optimize mode for that check.
+
+## Accessible text editing
+
+On iOS 18.1 and later, a focused NanoUI text field or text area exposes
+its keyboard responder through UIKit's `accessibilityTextInputResponder`.
+Assistive clients can use the same `UITextInput` implementation as the
+software keyboard. Double-tap activation moves focus before the responder
+is exposed. Secure fields retain the editing action and omit the value
+and text input responder from the accessibility element.
+
+XCTest may still describe a rendered control as an `Other` element.
+Use its accessibility label to locate it. UIKit owns the automation type
+reported for its own `UITextField` and `UITextView` instances.
