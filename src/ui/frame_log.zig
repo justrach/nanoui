@@ -212,6 +212,10 @@ pub const FrameLog = struct {
         else
             dir.openFile(io, p, .{ .mode = .write_only }) catch return;
         defer file.close(io);
+        // The committed offset belongs to this log. If another writer
+        // shortened or extended the file, leave its bytes untouched.
+        const actual_offset = file.length(io) catch return;
+        if (actual_offset != self.file_offset) return;
         const bytes = aw.written();
         file.writePositionalAll(io, bytes, self.file_offset) catch {
             // A short write can leave a partial record. Retry the batch
@@ -427,6 +431,16 @@ test "FrameLog retries failed writes and appends subsequent records" {
 
     record.t = 2;
     _ = log.append(record);
+    {
+        const saved = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
+        defer gpa.free(saved);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "logs/frames.jsonl", .data = "replacement\n" });
+        log.flush();
+        const unchanged = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
+        defer gpa.free(unchanged);
+        try testing.expectEqualStrings("replacement\n", unchanged);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "logs/frames.jsonl", .data = saved });
+    }
     log.flush();
     log.flush();
     const all = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
