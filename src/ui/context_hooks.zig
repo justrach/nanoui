@@ -269,6 +269,7 @@ pub fn interact(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Interact
 pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Interaction {
     const n = c.node(index);
     n.interactive = true;
+    if (opts.text) n.text_input = true;
     const id = n.id;
     if (opts.focusable) c.focusable_ids.append(c.gpa, id) catch {};
     const key_press = opts.focusable and !opts.text and c.focus == id and keyActivate(c);

@@ -3,7 +3,9 @@
 //! behind. A finger that moves mostly up or down over something that
 //! scrolls scrolls it instead, and the press it began is let go; let go
 //! moving, it keeps going and slows (a fling), until a touch stops it or
-//! it meets an end. A second finger makes a pinch: the press is let go,
+//! it meets an end. Over an editable wheel box the press waits for a
+//! tap or hold. A vertical drag scrolls it without changing selection.
+//! A second finger makes a pinch: the press is let go,
 //! and the fingers' spread and movement come as `input.zoom` and
 //! `input.pan`. A mouse (a Chromebook's, a tablet's) is a desktop's: it
 //! hovers, clicks and scrolls with its wheel.
@@ -17,6 +19,7 @@ const edit_menu = @import("edit_menu.zig");
 const tap_menu = @import("../ui/tap_menu.zig");
 const clock = @import("../ui/clock.zig");
 const Motion = @import("event.zig").Motion;
+const scroll_x = @import("../ui/scroll_x.zig");
 
 /// How far a finger moves before it scrolls rather than presses, points
 /// (Android's touch slop).
@@ -46,6 +49,15 @@ pub const State = struct {
     /// How far the finger went from where it landed, a handle's drag included.
     travel: tap_menu.Travel = .{},
     scrolling: bool = false,
+    /// Scrolling a text page (a box that scrolls itself by the wheel) by
+    /// wheel deltas, as iOS's host does.
+    wheel: bool = false,
+    wheel_owner: ?u64 = null,
+    /// On a text page the press waits: a scroll presses nothing, a tap
+    /// presses then releases, a hold presses then selects.
+    deferred: bool = false,
+    /// The fling runs a text page by wheel deltas.
+    fling_wheel: bool = false,
     /// The finger's vertical speed, points per second, smoothed.
     velocity: f32 = 0,
     /// The touch stopped a fling, or was a pinch's: it presses nothing.
@@ -119,6 +131,25 @@ fn scrollBy(s: *Surface, p: types.Point, dy: f32) void {
     s.ctx.input.mouse = away;
 }
 
+/// Scrolls the text page under `p` by `delta` points, as its wheel would.
+fn wheelBy(s: *Surface, p: types.Point, delta: f32) void {
+    s.ctx.input.mouse = p;
+    s.ctx.updateHot();
+    s.ctx.input.scroll.y += delta;
+}
+
+/// The press held back on a text page, now: a tap or a hold.
+fn pressDeferred(s: *Surface) void {
+    const st = &s.touch;
+    if (!st.deferred) return;
+    st.deferred = false;
+    s.ctx.input.mouse = st.start;
+    s.ctx.updateHot();
+    s.ctx.input.click_count = st.taps;
+    s.ctx.pointerDown();
+    s.frame();
+}
+
 /// The finger is up: no hover stays where it was.
 fn lift(s: *Surface) void {
     s.ctx.input.mouse = away;
@@ -155,6 +186,13 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
+    // A text page: wait to see whether the finger scrolls, taps or holds.
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
+    if (scroll_x.wheelOnTop(&s.ctx, p)) {
+        st.deferred = true;
+        s.app.wantFrameIn(@floatCast(hold_seconds));
+        return;
+    }
     s.ctx.pointerDown();
     s.frame();
 }
@@ -169,9 +207,13 @@ pub fn hold(s: *Surface, now: f64) void {
     }
     st.hold_until = null;
     const c = &s.ctx;
-    c.input.mouse = st.last;
+    c.input.mouse = if (st.deferred) st.start else st.last;
     c.updateHot();
-    if (!c.input.down or !handles.overText(c)) return;
+    if (st.deferred) {
+        st.deferred = false;
+        if (!scroll_x.wheelOnTop(c, st.start) or !scroll_x.sameWheeler(c, st.start, st.wheel_owner)) return;
+        c.pointerDown();
+    } else if (!c.input.down or !handles.overText(c)) return;
     st.held = true;
     st.taps = 0;
     handles.holdPress(c);
@@ -232,7 +274,9 @@ fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     st.hold_until = null;
     st.handle_drag = null;
     st.held = false;
-    if (!st.scrolling and !st.stopper) {
+    if (st.deferred) {
+        st.deferred = false;
+    } else if (!st.scrolling and !st.stopper) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
         s.ctx.pointerUp();
@@ -286,24 +330,34 @@ fn moved(s: *Surface, m: *const Motion) void {
     var dy = p.y - st.last.y;
     st.last = p;
     st.last_time = now;
+    const over_wheel = !st.scrolling and !st.stopper and
+        scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner);
     if (!st.scrolling and !st.held) {
         const ty = p.y - st.start.y;
         const tx = p.x - st.start.x;
-        if (@abs(ty) > slop and @abs(ty) > @abs(tx) and scrollerAt(s, st.start) != null) {
+        const box = scrollerAt(s, st.start) != null;
+        if (@abs(ty) > slop and @abs(ty) > @abs(tx) and (box or over_wheel)) {
             st.scrolling = true;
+            st.wheel = !box;
             st.hold_until = null;
             // The press becomes a scroll: let go away from what it pressed.
-            if (!st.stopper) {
+            if (st.deferred) {
+                st.deferred = false;
+            } else if (!st.stopper) {
                 s.ctx.input.mouse = away;
                 s.ctx.updateHot();
                 s.ctx.pointerUp();
             }
-            dy = ty;
+            dy = if (box) ty else if (ty > 0) ty - slop else ty + slop;
         }
     }
     if (st.scrolling) {
-        scrollBy(s, st.start, dy);
+        if (st.wheel and !scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) return;
+        if (st.wheel) wheelBy(s, st.start, dy) else scrollBy(s, st.start, dy);
         s.frame();
+    } else if (st.deferred or (over_wheel and @max(@abs(p.x - st.start.x), @abs(p.y - st.start.y)) <= slop)) {
+        // Still deciding between a scroll and a tap: no drag yet. Sideways
+        // over a text page, nothing: selecting takes a hold.
     } else if (!st.stopper) {
         // A drag: a slider's thumb, a selection.
         s.ctx.input.mouse = p;
@@ -337,17 +391,36 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
         const recent = m.time - st.last_time < 0.08;
         if (recent and @abs(st.velocity) > 3 * min_speed) {
             st.fling = st.velocity;
+            st.fling_wheel = st.wheel;
             st.fling_at = st.start;
             st.fling_time = @import("../ui/clock.zig").now();
             st.fling_offset = null;
             s.requestFrame();
         }
+        // A text page was scrolled from under the finger: no hover stays.
+        if (st.wheel and st.fling == 0) lift(s);
         return;
     }
     if (st.stopper) return;
     const p = at(s, m, index);
     st.travel.to(p);
     const went = st.travel.far;
+    // A touch on a text page: its press, held back, then its release.
+    if (st.deferred) {
+        if (!scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) {
+            st.deferred = false;
+            return lift(s);
+        }
+        if (went > slop) {
+            st.deferred = false;
+            lift(s);
+            // It pressed and held nothing: no menu, as after a scroll.
+            if (!s.dead) edit_menu.cancelled(s);
+            return;
+        }
+        pressDeferred(s);
+        if (s.dead) return;
+    }
     if (st.handle_drag != null or st.held) {
         const dragged = st.handle_drag != null;
         st.handle_drag = null;
@@ -383,7 +456,7 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
 fn cancelled(s: *Surface) void {
     const st = &s.touch;
     if (st.finger == null) return;
-    const pressing = !st.scrolling and !st.stopper;
+    const pressing = !st.scrolling and !st.stopper and !st.deferred;
     st.* = .{};
     edit_menu.cancelled(s);
     // The system took the touch (a gesture): nothing is clicked.
@@ -400,6 +473,14 @@ pub fn fling(s: *Surface) void {
     const now = @import("../ui/clock.zig").now();
     const dt = @min(now - st.fling_time, 0.05);
     st.fling_time = now;
+    if (st.fling_wheel) {
+        if (!scroll_x.sameWheeler(&s.ctx, st.fling_at, st.wheel_owner)) return st.stop();
+        // The page keeps its own offset in bounds; the fling just runs down.
+        wheelBy(s, st.fling_at, st.fling * @as(f32, @floatCast(dt)));
+        st.fling *= @floatCast(std.math.pow(f64, deceleration, dt * 1000));
+        if (@abs(st.fling) < min_speed) st.stop();
+        return;
+    }
     // At an end, layout kept the offset where the last step left it.
     const id = scrollerAt(s, st.fling_at) orelse return st.stop();
     const offset = s.ctx.scroll.get(id) orelse 0;
