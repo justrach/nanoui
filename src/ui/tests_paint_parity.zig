@@ -119,3 +119,24 @@ test "half-toward-zero text chooses the matching glyph atlas phase" {
     }
     return error.NoPaintedGlyph;
 }
+
+test "CoreText paints the grinning face in color" {
+    if (text.portable) return error.SkipZigTest;
+    const Sample = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            ui.text(c, "A😀Z", .{ .size = 40, .color = .hex(0x202020) });
+        }
+    };
+    var sample: Sample = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&sample, Sample.view), .{ .scale = 2 });
+    defer t.deinit();
+    const frame = try t.render(testing.allocator);
+    defer frame.deinit(testing.allocator);
+    var warm: usize = 0;
+    for (0..frame.bytes.len / 4) |i| {
+        const bgra = frame.bytes[i * 4 ..][0..4];
+        if (bgra[2] > 175 and bgra[1] > 100 and @as(i16, bgra[1]) - bgra[0] > 45) warm += 1;
+    }
+    try testing.expect(warm >= 40);
+}

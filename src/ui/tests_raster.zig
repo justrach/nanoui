@@ -499,3 +499,23 @@ test "circular clip radius survives encoding, painting and scaling" {
     }
     try testing.expect(found);
 }
+
+test "CPU color glyphs sample the picture atlas and preserve text fade" {
+    const gpu = @import("gpu.zig");
+    var bytes: [8]u8 = @splat(0);
+    const out: gpu.Pixels = .{ .bytes = &bytes, .width = 2, .height = 1 };
+    const glyph: gpu.Instance = .{
+        .kind = gpu.Kind.color_text,
+        .rect = .{ 0, 0, 2, 1 },
+        .uv = .{ 0, 0, 1, 1 },
+        .color = .{ 0, 0, 0, 1 },
+        .clip = .{ 0, 0, 2, 1 },
+        .radius = 2,
+        .border_width = 1,
+    };
+    raster.drawOne(out, &glyph, .{ .pixels = &.{}, .size = 0 }, .{
+        .pixels = &.{ 12, 96, 220, 255 },
+        .size = 1,
+    }, 1, .{ 0, 0, 2, 1 });
+    try testing.expectEqual([8]u8{ 12, 96, 220, 255, 6, 48, 110, 128 }, bytes);
+}

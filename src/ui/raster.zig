@@ -303,7 +303,7 @@ pub fn drawOne(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, pictures: Pi
     const b: [4]usize = .{ @max(all[0], region[0]), @max(all[1], region[1]), @min(all[2], region[2]), @min(all[3], region[3]) };
     if (b[2] <= b[0] or b[3] <= b[1]) return;
     if (i.kind == gpu.Kind.text) return @import("raster_glyph.zig").glyph(out, i, mask, scale, b);
-    if (i.kind == gpu.Kind.image) return pic.picture(out, i, .atlas(pictures), scale, b);
+    if (i.kind == gpu.Kind.image or i.kind == gpu.Kind.color_text) return pic.picture(out, i, .atlas(pictures), scale, b);
     if (i.kind == gpu.Kind.texture) {
         const slot: usize = @intFromFloat(i.border_width);
         if (slot < pictures.textures.len) pic.texture(out, i, pictures.textures[slot], scale, b);

@@ -13,7 +13,8 @@ const source = @embedFile("shader.wgsl") ++ "\n" ++ @embedFile("shader_shapes.wg
 comptime {
     std.debug.assert(@sizeOf(gpu.Instance) == 192);
     std.debug.assert(@offsetOf(gpu.Instance, "radius") == 80 and @offsetOf(gpu.Instance, "xf") == 96 and @offsetOf(gpu.Instance, "turn") == 144);
-    const kinds = [_][]const u8{ "quad", "text", "shadow", "image", "glass", "shadow_out", "segment", "triangle", "texture", "layer_begin", "layer_end", "layer_composite", "hole" };
+    // color_text reserves an instance ID for CoreText, which the browser never emits.
+    const kinds = [_][]const u8{ "quad", "text", "shadow", "image", "glass", "shadow_out", "segment", "triangle", "texture", "layer_begin", "layer_end", "layer_composite", "hole", "color_text" };
     std.debug.assert(@typeInfo(gpu.Kind).@"struct".decl_names.len == kinds.len);
     for (kinds, 0..) |name, index| std.debug.assert(@field(gpu.Kind, name) == @as(f32, @floatFromInt(index)));
 }

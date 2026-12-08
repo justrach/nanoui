@@ -14,6 +14,7 @@ const jpeg_decode = @import("jpeg_decode.zig");
 const gif_decode = @import("gif_decode.zig");
 
 const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
+const AppleGlyph = if (portable) void else @import("color_glyph_mac.zig").Raster;
 const imageio = if (portable) void else @import("image.zig");
 
 /// The atlas's side when nothing asks for more.
@@ -46,6 +47,8 @@ pub const Source = union(enum) {
     encoded: []const u8,
     /// Caller-held pixels, kept while the picture is shown.
     pixels: Pixels,
+    /// A CoreText glyph drawn while the font reference is live.
+    apple_glyph: AppleGlyph,
 
     /// BGRA8, premultiplied, top row first; 0 stride means `width * 4`.
     pub const Pixels = struct {
@@ -163,6 +166,7 @@ pub const Images = struct {
     /// Sizing a picture needs only this: it is decoded and packed when drawn.
     pub fn info(im: *Images, k: u64, src: Source) ?Info {
         switch (src) {
+            .apple_glyph => return null,
             .pixels => |p| return if (pixelsOk(p)) .{ .width = p.width, .height = p.height } else null,
             .encoded => |bytes| {
                 if (im.headers.get(k)) |h| return h;
@@ -177,6 +181,11 @@ pub const Images = struct {
     fn getDecoded(im: *Images, sk: SizedKey, src: Source) ?Decoded {
         if (im.decoded.get(sk)) |d| return d;
         const d: ?Decoded = switch (src) {
+            .apple_glyph => |r| if (!portable) blk: {
+                if (@max(r.width, r.height) > sk.side) break :blk null;
+                const bgra = r.draw(im.gpa) catch break :blk null;
+                break :blk .{ .width = r.width, .height = r.height, .w = r.width, .h = r.height, .bgra = bgra };
+            } else null,
             .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| drawSvg(im.gpa, bytes, spec) catch null else load(im.gpa, bytes, sk.side) catch null,
             .pixels => |p| if (pixelsOk(p)) loadPixels(im.gpa, p, sk.side) catch null else null,
         };
