@@ -3,6 +3,7 @@
 const std = @import("std");
 const appearance = @import("appearance.zig");
 const gtk = @import("gtk.zig");
+const open_url = @import("../open_url.zig");
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn posix_spawnp(pid: *c_int, file: [*:0]const u8, actions: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
@@ -89,6 +90,13 @@ fn xdgOpen(target: []const u8) bool {
 pub const shell = struct {
     pub fn openUrl(url: []const u8) bool {
         return xdgOpen(url);
+    }
+
+    /// Opens `url` as `openUrl` does and calls `done(ctx, opened)` with its
+    /// result before returning: the same call as on iOS, where the answer
+    /// comes later.
+    pub fn openUrlResult(url: []const u8, ctx: ?*anyopaque, done: open_url.Done) void {
+        done(ctx, openUrl(url));
     }
 
     pub fn openPath(file: []const u8) bool {

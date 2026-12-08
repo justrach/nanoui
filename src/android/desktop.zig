@@ -5,6 +5,7 @@
 //! thread only: from another, these do nothing.
 const std = @import("std");
 const jni = @import("jni.zig");
+const open_url = @import("../open_url.zig");
 const activity = @import("activity.zig");
 
 /// The app's thread's Java, with the activity; null elsewhere.
@@ -77,6 +78,13 @@ pub const shell = struct {
         const ctx = jni.call(j.env, j.act, "getApplicationContext", "()Landroid/content/Context;", &.{}) orelse return false;
         // Throws when no app takes it (logged, and cleared).
         return jni.call(j.env, ctx, "startActivity", "(Landroid/content/Intent;)V", &.{jni.ref(intent)}) != null;
+    }
+
+    /// Opens `url` as `openUrl` does and calls `done(ctx, opened)` with its
+    /// result before returning: the same call as on iOS, where the answer
+    /// comes later.
+    pub fn openUrlResult(url: []const u8, ctx: ?*anyopaque, done: open_url.Done) void {
+        done(ctx, openUrl(url));
     }
 
     /// A file of the app's can't be handed to another app without a

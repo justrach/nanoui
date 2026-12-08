@@ -2,6 +2,7 @@
 //! other apps, the app's directories, the system's appearance and accent.
 const std = @import("std");
 const objc = @import("objc.zig");
+const open_url = @import("open_url.zig");
 
 pub const clipboard = struct {
     /// The clipboard's text, or null when it holds none. Caller frees it.
@@ -82,6 +83,13 @@ pub const shell = struct {
         defer pool.pop();
         const u = objc.msg(?objc.Object, objc.class("NSURL"), "URLWithString:", .{objc.nsString(url)}) orelse return false;
         return objc.msg(objc.BOOL, workspace(), "openURL:", .{u});
+    }
+
+    /// Opens `url` as `openUrl` does and calls `done(ctx, opened)` with its
+    /// result before returning: the same call as on iOS, where the answer
+    /// comes later.
+    pub fn openUrlResult(url: []const u8, ctx: ?*anyopaque, done: open_url.Done) void {
+        done(ctx, openUrl(url));
     }
 
     /// Opens the file or folder at `path` in its default app.

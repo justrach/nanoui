@@ -4,6 +4,7 @@
 //! does nothing.
 const std = @import("std");
 const objc = @import("../objc.zig");
+const open_url = @import("../open_url.zig");
 
 extern "c" fn UIImagePNGRepresentation(image: objc.Object) ?objc.Object;
 extern "c" fn NSTemporaryDirectory() objc.Object;
@@ -80,14 +81,42 @@ pub const clipboard = struct {
 
 pub const shell = struct {
     /// Opens `url` (https:, mailto:, tel:, an app's scheme) in its app.
+    /// True once the URL is well formed and handed to the system, which
+    /// answers later: whether an app took it is `openUrlResult`'s.
     pub fn openUrl(url: []const u8) bool {
         const pool = objc.Pool.push();
         defer pool.pop();
         const u = objc.msg(?objc.Object, objc.class("NSURL"), "URLWithString:", .{objc.nsString(url)}) orelse return false;
-        const app = objc.msg(objc.Object, objc.class("UIApplication"), "sharedApplication", .{});
-        const opts = objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
-        objc.msg(void, app, "openURL:options:completionHandler:", .{ u, opts, @as(?*anyopaque, null) });
+        objc.msg(void, application(), "openURL:options:completionHandler:", .{ u, noOptions(), @as(?*anyopaque, null) });
         return true;
+    }
+
+    /// Opens `url` as `openUrl` does, then calls `done(ctx, opened)` once,
+    /// on the main thread, with whether the system opened it: false when
+    /// no app takes the scheme (mailto: without a mail app) or the URL is
+    /// malformed. The system answers after this returns; a malformed URL
+    /// is answered before.
+    pub fn openUrlResult(url: []const u8, ctx: ?*anyopaque, done: open_url.Done) void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const u = objc.msg(?objc.Object, objc.class("NSURL"), "URLWithString:", .{objc.nsString(url)}) orelse return done(ctx, false);
+        const p = open_url.Pending.create(std.heap.c_allocator, ctx, done) catch return done(ctx, false);
+        // UIKit copies the block (and with it `p`) and calls it once, on
+        // the main queue; `finish` frees `p`.
+        var block = objc.Block(open_url.Pending, &.{objc.BOOL}).init(p, opened);
+        objc.msg(void, application(), "openURL:options:completionHandler:", .{ u, noOptions(), @as(*anyopaque, @ptrCast(&block)) });
+    }
+
+    fn opened(p: *open_url.Pending, success: objc.BOOL) void {
+        p.finish(success);
+    }
+
+    fn application() objc.Object {
+        return objc.msg(objc.Object, objc.class("UIApplication"), "sharedApplication", .{});
+    }
+
+    fn noOptions() objc.Object {
+        return objc.msg(objc.Object, objc.class("NSDictionary"), "dictionary", .{});
     }
 
     /// Other apps can't open a file of this app's sandbox by its path.
