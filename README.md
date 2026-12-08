@@ -315,6 +315,8 @@ Methods may return error unions; an error rejects the page's promise with
 the error's name. Assets are served from the `nanoui://localhost/` scheme.
 Elements styled `--app-region: drag` move frameless windows.
 
+[macOS runtime startup options](docs/macos-runtime.md)
+
 ## Testing without a window
 
 ```zig

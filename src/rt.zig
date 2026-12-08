@@ -87,14 +87,19 @@ fn nanoui_rt_suspend_menu_key_equivalents(on: u8) callconv(.c) void {
     ui.suspendMenuKeyEquivalents(on != 0);
 }
 
+fn installSignalHandlers(options: nanoui.AppOptions) void {
+    if (options.runtime_segfault_handler and std.debug.default_enable_segfault_handler)
+        std.debug.attachSegfaultHandler();
+}
+
 fn nanoui_rt_app_create(init_ptr: *const std.process.Init, opts_ptr: *const nanoui.AppOptions, out: **nanoui.App) callconv(.c) u8 {
-    if (std.debug.default_enable_segfault_handler) std.debug.attachSegfaultHandler();
+    installSignalHandlers(opts_ptr.*);
     out.* = nanoui.App.createImpl(init_ptr.*, opts_ptr.*) catch return 1;
     return 0;
 }
 
 fn nanoui_rt_app_create_minimal(min_ptr: *const std.process.Init.Minimal, opts_ptr: *const nanoui.AppOptions, out: **nanoui.App) callconv(.c) u8 {
-    if (std.debug.default_enable_segfault_handler) std.debug.attachSegfaultHandler();
+    installSignalHandlers(opts_ptr.*);
     out.* = createFromMinimal(min_ptr.*, opts_ptr.*) catch return 1;
     return 0;
 }

@@ -11,6 +11,8 @@ const Window = window_mod.Window;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Allow the macOS runtime to install Zig's debug signal handlers.
+    runtime_segfault_handler: bool = true,
     /// Quit when the last window closes.
     quit_on_last_window_closed: bool = true,
     /// Given to the hooks below.
