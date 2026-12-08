@@ -103,6 +103,64 @@ fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *Edit
     if (!extend) e.anchor = e.caret;
 }
 
+const Command = @import("input.zig").Command;
+
+fn lineCommand(c: *Context, buffer: *tf.TextBuffer, e: *EditState, style: types.TextStyle, w: f32, cmd: Command, result: *tf.Result) void {
+    const s = buffer.text();
+    const lines = linesOf(c, s, style, w);
+    if (lines.len == 0) return;
+    const row = caretLine(lines, e);
+    const line = lines[row];
+    const wrapped = row + 1 < lines.len and lines[row + 1].start == line.end;
+    var end = line.end;
+    if (wrapped) while (end > line.start and (s[end - 1] == ' ' or s[end - 1] == '\t')) {
+        end -= 1;
+    };
+    const toward_end = cmd == .move_line_end or cmd == .select_line_end or cmd == .delete_to_line_end;
+    const target = if (toward_end) end else line.start;
+    const deleting = cmd == .delete_to_line_start or cmd == .delete_to_line_end;
+    if (deleting) {
+        if (e.caret == e.anchor) {
+            if ((toward_end and target > e.caret) or (!toward_end and target < e.caret)) {
+                tf.apply(buffer, e, .{ .select = .{ .anchor = e.caret, .caret = target } }, .{}, c.clipboard, result);
+            } else {
+                // At a hard break, delete its newline. A soft wrap has no
+                // separator of its own to remove at the shared byte.
+                const hard_break = if (toward_end)
+                    e.caret == line.end and e.caret < s.len and s[e.caret] == '\n'
+                else
+                    e.caret == line.start and e.caret > 0 and s[e.caret - 1] == '\n';
+                if (!hard_break) return;
+            }
+        }
+        resetNavigation(e);
+        tf.apply(buffer, e, .{ .command = if (toward_end) .delete_forward else .delete_backward }, .{}, c.clipboard, result);
+        return;
+    }
+    resetNavigation(e);
+    const selecting = cmd == .select_line_start or cmd == .select_line_end;
+    tf.apply(buffer, e, .{ .select = .{ .anchor = if (selecting) e.anchor else target, .caret = target } }, .{}, c.clipboard, result);
+    if (toward_end and wrapped and end == line.end) e.wrap_end = e.caret;
+}
+
+/// Apply an editing command whose target depends on the visual rows.
+pub fn visualCommand(c: *Context, buffer: *tf.TextBuffer, e: *EditState, style: types.TextStyle, width: f32, cmd: Command, result: *tf.Result) bool {
+    switch (cmd) {
+        .move_up, .move_down, .select_up, .select_down => {
+            vertical(c, buffer.text(), style, width, e, cmd == .move_down or cmd == .select_down, cmd == .select_up or cmd == .select_down);
+        },
+        .move_line_start, .move_line_end, .select_line_start, .select_line_end, .delete_to_line_start, .delete_to_line_end => {
+            lineCommand(c, buffer, e, style, width, cmd, result);
+        },
+        else => return false,
+    }
+    return true;
+}
+
+pub fn resetForOp(e: *EditState, op: @import("input.zig").TextOp) void {
+    if (op != .unmark and !(op == .command and op.command == .copy)) resetNavigation(e);
+}
+
 /// Fills bytes [lo, hi) line by line: the selection, the composition's underline.
 fn spanRects(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, lh: f32, scroll: f32, color: types.Color, under: bool) void {
     for (lines, 0..) |l, i| {
@@ -211,10 +269,6 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                     if (op.command == .insert_line_break or newline) tf.apply(buffer, e, .{ .insert = "\n" }, field, c.clipboard, &result) else result.submitted = true;
                     continue;
                 },
-                .move_up, .move_down, .select_up, .select_down => |m| {
-                    vertical(c, buffer.text(), style, w, e, m == .move_down or m == .select_down, m == .select_up or m == .select_down);
-                    continue;
-                },
                 // Tab and Shift-Tab move the focus, as in a text field
                 // (AppKit sends insertTab: here: the window's own Tab
                 // handling skips multiline fields).
@@ -222,9 +276,9 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                     c.focusCycle(c.input.shift);
                     continue;
                 },
-                else => {},
+                else => if (visualCommand(c, buffer, e, style, w, op.command, &result)) continue,
             };
-            if (op != .unmark and !(op == .command and op.command == .copy)) resetNavigation(e);
+            resetForOp(e, op);
             tf.apply(buffer, e, op, field, c.clipboard, &result);
         }
         // Without an input method (tests, synthetic input): keys and chars.
@@ -233,15 +287,27 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             tf.apply(buffer, e, .{ .insert = c.input.chars }, field, c.clipboard, &result);
         }
         if (!took_undo) if (c.input.key) |k| {
-            if (k != .up and k != .down) resetNavigation(e);
+            if (k != .up and k != .down and k != .home and k != .end) resetNavigation(e);
             // Control (Option, as on the Mac) with ←, →, Delete and
             // Backspace works a word at a time (`tf.commandOf`).
             if (tf.commandOf(k, c.input.shift, c.input.ctrl or c.input.alt)) |cmd| {
                 tf.apply(buffer, e, .{ .command = cmd }, field, c.clipboard, &result);
             } else switch (k) {
                 .up, .down => vertical(c, buffer.text(), style, w, e, k == .down, c.input.shift),
-                .home => tf.apply(buffer, e, .{ .command = .move_line_start }, field, c.clipboard, &result),
-                .end => tf.apply(buffer, e, .{ .command = .move_line_end }, field, c.clipboard, &result),
+                .home, .end => if (c.input.ctrl) {
+                    const cmd: Command = if (k == .home)
+                        (if (c.input.shift) .select_doc_start else .move_doc_start)
+                    else
+                        (if (c.input.shift) .select_doc_end else .move_doc_end);
+                    resetNavigation(e);
+                    tf.apply(buffer, e, .{ .command = cmd }, field, c.clipboard, &result);
+                } else {
+                    const cmd: Command = if (k == .home)
+                        (if (c.input.shift) .select_line_start else .move_line_start)
+                    else
+                        (if (c.input.shift) .select_line_end else .move_line_end);
+                    lineCommand(c, buffer, e, style, w, cmd, &result);
+                },
                 .enter => if (newline) tf.apply(buffer, e, .{ .insert = "\n" }, field, c.clipboard, &result) else {
                     result.submitted = true;
                 },
@@ -305,6 +371,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         const origin: types.Point = .{ .x = r.x + pad.left, .y = r.y + pad.top - e.scroll_y };
         c.focused_text = .{
             .id = it.id,
+            .area = .{ .style = style, .width = w },
             .text = s,
             .caret = e.caret,
             .anchor = e.anchor,

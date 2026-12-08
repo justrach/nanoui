@@ -46,6 +46,53 @@ test "system word commands handle contractions and Unicode punctuation" {
     try testing.expectEqualStrings("", s.buf.text());
 }
 
+test "text area line commands stay on a visual row" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 28 } });
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("01234567890123456789\nlast");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    s.buf.want_caret = 1;
+    t.settle(0.1);
+    const y = t.ctx.focused_text.?.caret_rect.y;
+    t.textOps(&.{.{ .command = .select_line_end }});
+    const end = t.ctx.focused_text.?;
+    try testing.expect(end.caret > 1 and end.caret < 20);
+    try testing.expectEqual(@as(usize, 1), end.anchor);
+    try testing.expectEqual(y, end.caret_rect.y);
+    t.key(.home);
+    try testing.expectEqual(@as(usize, 0), t.ctx.focused_text.?.caret);
+    try testing.expectEqual(y, t.ctx.focused_text.?.caret_rect.y);
+    t.textOps(&.{.{ .command = .move_paragraph_end }});
+    try testing.expectEqual(@as(usize, 20), t.ctx.focused_text.?.caret);
+    t.textOps(&.{.{ .command = .select_doc_end }});
+    try testing.expectEqual(@as(usize, 25), t.ctx.focused_text.?.caret);
+    try testing.expectEqual(@as(usize, 20), t.ctx.focused_text.?.anchor);
+    t.ctx.input.ctrl = true;
+    t.key(.home);
+    try testing.expectEqual(@as(usize, 0), t.ctx.focused_text.?.caret);
+    t.ctx.input.shift = true;
+    t.key(.end);
+    try testing.expectEqual(@as(usize, 25), t.ctx.focused_text.?.caret);
+    try testing.expectEqual(@as(usize, 0), t.ctx.focused_text.?.anchor);
+    t.ctx.input.ctrl = false;
+    t.ctx.input.shift = false;
+    s.buf.want_caret = 1;
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .move_line_end }});
+    t.textOps(&.{.{ .command = .delete_to_line_end }});
+    try testing.expectEqualStrings("01234567890123456789\nlast", s.buf.text());
+}
+
 const Field = struct {
     buf: ui.TextBuffer = .{},
     fn view(s: *Field, c: *ui.Context) void {

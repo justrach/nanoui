@@ -134,6 +134,15 @@ pub const Command = enum {
     cancel,
     copy,
     cut,
+    move_paragraph_start,
+    move_paragraph_end,
+    select_paragraph_start,
+    select_paragraph_end,
+    delete_to_paragraph_end,
+    move_doc_start,
+    move_doc_end,
+    select_doc_start,
+    select_doc_end,
 };
 
 /// The focused text field as the last frame left it, for the input
@@ -144,6 +153,8 @@ pub const FocusedText = struct {
     caret: usize,
     anchor: usize,
     marked: ?[2]usize,
+    /// The wrapping geometry used by the text area for visual commands.
+    area: ?struct { style: types.TextStyle, width: f32 } = null,
     /// Where the caret is drawn, in view points.
     caret_rect: types.Rect,
     /// While composing: where the input method's selected clause (or the
