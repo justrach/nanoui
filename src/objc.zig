@@ -150,6 +150,17 @@ pub fn fromNSString(str: ?Object) []const u8 {
     return std.mem.span(p);
 }
 
+/// The UTF-8 string of an NSURL (`absoluteString`), valid until the
+/// current `Pool` pops. A file URL is given as its path URL
+/// (`file:///Users/…/a.zip`): Finder puts file reference URLs
+/// (`file:///.file/id=…`) on the pasteboard, which name no file outside
+/// Foundation. One whose file is gone is kept as it is.
+pub fn fromNSURL(url: ?Object) []const u8 {
+    const u = url orelse return "";
+    const path_url = if (msg(BOOL, u, "isFileURL", .{})) msg(?Object, u, "filePathURL", .{}) orelse u else u;
+    return fromNSString(msg(?Object, path_url, "absoluteString", .{}));
+}
+
 /// A method of a class defined at run time.
 pub const Method = struct {
     name: [:0]const u8,
