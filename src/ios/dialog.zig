@@ -20,6 +20,8 @@ pub const MessageKind = dialog_types.MessageKind;
 pub const MessageOptions = dialog_types.MessageOptions;
 pub const MessageResult = dialog_types.MessageResult;
 pub const freePaths = dialog_types.freePaths;
+pub const ReadDocumentOptions = @import("document_read.zig").Options;
+pub const readDocumentForWindow = @import("document_read.zig").open;
 
 extern "c" fn CFRunLoopRunInMode(mode: *const anyopaque, seconds: f64, return_after: bool) i32;
 extern "c" const kCFRunLoopDefaultMode: *const anyopaque;
@@ -110,11 +112,16 @@ fn addButton(a: objc.Object, title: []const u8, style: objc.NSInteger, b: *Butto
 
 /// Shows `a` and waits for its answer.
 fn present(a: objc.Object, w: *Wait) Shown {
+    return presentFrom(a, w, null);
+}
+
+fn presentFrom(a: objc.Object, w: *Wait, fixed: ?objc.Object) Shown {
     // UIKit queues a presentation asked for during a transition: let it
     // end first. Not shown at all rather than queued for after this call,
     // its answer written into a wait gone by then.
-    var top = presenter() orelse return .unanswered;
+    var top = fixed orelse presenter() orelse return .unanswered;
     const until = cf.CACurrentMediaTime() + 2;
+    if (fixed != null and App.moving(top)) return .unanswered;
     while (App.moving(top)) {
         if (cf.CACurrentMediaTime() > until) return .unanswered;
         _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
@@ -191,6 +198,52 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     defer objc.release(picker);
     objc.msg(void, picker, "setAllowsMultipleSelection:", .{opts.multiple});
     if (opts.directory.len > 0) objc.msg(void, picker, "setDirectoryURL:", .{objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{objc.nsString(opts.directory)})});
+    const urls = chooseDocument(picker, null, null) orelse return null;
+    defer objc.release(urls);
+    const out = try copyPaths(gpa, urls);
+    if (!copy) {
+        // Preserve the existing lifetime of returned folder paths. Do not
+        // acquire any scope until the entire answer can be returned.
+        for (0..out.len) |i| {
+            const url = objc.msg(objc.Object, urls, "objectAtIndex:", .{i});
+            _ = objc.msg(objc.BOOL, url, "startAccessingSecurityScopedResource", .{});
+        }
+    }
+    return out;
+}
+
+pub const ActiveDocumentPicker = struct {
+    picker: objc.Object,
+    wait: *Wait,
+
+    pub fn cancel(self: ActiveDocumentPicker) void {
+        self.wait.done = true;
+        if (objc.msg(?objc.Object, self.picker, "presentingViewController", .{}) != null)
+            objc.msg(void, self.picker, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
+    }
+};
+
+const ReadRequest = @import("document_read.zig").Request;
+
+pub fn pickScopedDocument(controller: objc.Object, request: *ReadRequest) ?objc.Object {
+    if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null) return null;
+    const types = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
+    const ut = objc.class("UTType");
+    for (request.options.extensions) |ext| {
+        if (objc.msg(?objc.Object, ut, "typeWithFilenameExtension:", .{objc.nsString(ext)})) |t|
+            objc.msg(void, types, "addObject:", .{t});
+    }
+    if (objc.msg(objc.NSUInteger, types, "count", .{}) == 0)
+        objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString("public.data")})});
+    const picker = objc.msg(objc.Object, objc.alloc("UIDocumentPickerViewController"), "initForOpeningContentTypes:asCopy:", .{ types, objc.NO });
+    defer objc.release(picker);
+    const urls = chooseDocument(picker, controller, request) orelse return null;
+    defer objc.release(urls);
+    if (request.owner == null or objc.msg(objc.NSUInteger, urls, "count", .{}) != 1) return null;
+    return objc.retain(objc.msg(objc.Object, urls, "objectAtIndex:", .{@as(objc.NSUInteger, 0)}));
+}
+
+fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadRequest) ?objc.Object {
     const cls = objc.defineClass(.{
         .name = "NanoUIDocumentPickerDelegate",
         .protocols = &.{"UIDocumentPickerDelegate"},
@@ -205,22 +258,18 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     defer objc.release(delegate);
     objc.setZig(delegate, &w);
     objc.msg(void, picker, "setDelegate:", .{delegate});
-    const shown = present(picker, &w);
+    if (active) |request| request.picker = .{ .picker = picker, .wait = &w };
+    defer if (active) |request| {
+        request.picker = null;
+    };
+    const shown = presentFrom(picker, &w, controller);
     // Its callbacks find no wait from now on, even if it attaches late.
     objc.setZig(delegate, null);
-    if (shown != .answered) return null;
-    const urls = w.urls orelse return null;
-    defer objc.release(urls);
-    const out = try copyPaths(gpa, urls);
-    if (!copy) {
-        // Preserve the existing lifetime of returned folder paths. Do not
-        // acquire any scope until the entire answer can be returned.
-        for (0..out.len) |i| {
-            const url = objc.msg(objc.Object, urls, "objectAtIndex:", .{i});
-            _ = objc.msg(objc.BOOL, url, "startAccessingSecurityScopedResource", .{});
-        }
+    if (shown != .answered) {
+        if (w.urls) |urls| objc.release(urls);
+        return null;
     }
-    return out;
+    return w.urls;
 }
 
 fn copyPaths(gpa: std.mem.Allocator, urls: objc.Object) ![][]u8 {

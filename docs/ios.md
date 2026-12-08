@@ -103,3 +103,18 @@ Keep debug info enabled on the program module when requesting a dSYM. The
 build collects symbols from the linked program before stripping it.
 `test-ios-symbols` checks the dSYM has debug information and the same UUID
 as the bundled executable. Use a release optimize mode for that check.
+
+
+## Reading provider documents in place
+
+Call `dialog.readDocumentForWindow` from `App.soon` with a visible owner,
+a byte limit, and chunk and completion callbacks. The system picker
+selects one document. The reader holds the security scope during the
+coordinated read and releases it before calling the main-thread completion.
+The existing path-based `dialog.open` still supports copied documents.
+
+Chunks are borrowed during the worker-thread callback. Return false to
+stop reading. Closing the owner requests cancellation, and completion
+runs after any provider I/O already in progress has returned. Keep the
+callback context and extension list valid until completion, including
+after owner close. The byte limit applies to the complete document.
