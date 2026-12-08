@@ -442,6 +442,12 @@ pub const Renderer = struct {
         const cmd = objc.msg(objc.Object, self.queue, "commandBuffer", .{});
         // The app's own passes first: what they fill, the frame shows.
         if (self.before_encode) |hook| hook.func(hook.ctx, @ptrCast(cmd));
+        self.encodeIn(cmd, texture, instance_buffer, instances, atlas, size, clear, held);
+        return cmd;
+    }
+
+    /// Encodes the frame into `cmd`, which the caller commits.
+    pub fn encodeIn(self: *Renderer, cmd: objc.Object, texture: objc.Object, instance_buffer: ?objc.Object, instances: []const Instance, atlas: objc.Object, size: types.Size, clear: types.Color, held: *std.ArrayList(*anyopaque)) void {
         // A half-float target is an extended frame (the layer's drawable
         // after `setColour`, or an HDR capture); anything else draws as
         // every frame always has.
@@ -452,11 +458,11 @@ pub const Renderer = struct {
         self.frame_textures.prepare(self.device, cmd, self.textures, held);
         if (extended) {
             metal_hdr.encodeExtended(self, cmd, texture, instance_buffer, instances, atlas, size, clear);
-            return cmd;
+            return;
         }
         const buffer = instance_buffer orelse {
             objc.msg(void, pass(cmd, texture, clear), "endEncoding", .{});
-            return cmd;
+            return;
         };
         // What an opaque quad over the whole frame hides is never drawn:
         // the quad becomes the clear.
@@ -464,7 +470,6 @@ pub const Renderer = struct {
         const first: usize = if (cover) |k| k + 1 else 0;
         const frame_clear: types.Color = if (cover) |k| .{ .r = instances[k].color[0], .g = instances[k].color[1], .b = instances[k].color[2], .a = 1 } else clear;
         self.encodeRange(cmd, texture, buffer, instances, atlas, size, first, instances.len, 0, frame_clear, false);
-        return cmd;
     }
 
     pub fn encodeRange(self: *Renderer, cmd: objc.Object, texture: objc.Object, buffer: objc.Object, instances: []const Instance, atlas: objc.Object, size: types.Size, begin: usize, last: usize, depth: usize, frame_clear: types.Color, skip_glass: bool) void {
