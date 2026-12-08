@@ -51,7 +51,6 @@ const Fixture = struct {
     fn ask(f: *Fixture) void {
         f.asked += 1;
         f.phase = .loading;
-        f.active = null;
         f.count = 0;
         // The in-memory provider computes from the query as submitted. Tests
         // hold independent reply values and choose their delivery order.
@@ -125,7 +124,11 @@ const Fixture = struct {
             ui.access.describe(c, label.index, .{ .role = .static_text, .label = message });
             ui.label(c, message);
             label.end();
-            if (f.phase == .failed and ui.button(c, "Retry", .{}).clicked) f.ask();
+            if (f.phase == .failed and ui.button(c, "Retry", .{}).clicked) {
+                f.ask();
+                f.query.focus();
+                c.changed = true;
+            }
             return;
         }
         const list = ui.div(c).column().wFull();
@@ -252,6 +255,13 @@ test "provider picker reports empty and failed queries and ignores a reply after
     t.frame();
     try testing.expectEqual(ui.access.Role.static_text, (try accessible(&t, "Could not load collections")).role);
     try testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter }));
+    try testing.expect(f.pending.?.revision > failure.revision);
+    try testing.expectEqual(ui.access.Role.static_text, (try accessible(&t, "Loading")).role);
+    failure = f.pending.?;
+    failure.failed = true;
+    f.accept(failure);
+    t.frame();
+    try t.clickText("Retry");
     try testing.expect(f.pending.?.revision > failure.revision);
     try testing.expectEqual(ui.access.Role.static_text, (try accessible(&t, "Loading")).role);
     t.typeText("zzzz");

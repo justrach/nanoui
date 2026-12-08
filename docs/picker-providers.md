@@ -14,7 +14,9 @@ the UI thread. Accept the reply only if the picker is still open and the
 revision matches the current request. On acceptance, take ownership of
 its rows or copy any rows that the UI will keep. Release the previous
 list when replacing it, and release a stale reply immediately. Never
-retain a slice after returning its storage to the provider.
+retain a slice after returning its storage to the provider. After applying
+an accepted reply, request a frame with the host window’s `redraw()` so an
+idle view shows the new result.
 
 A successful reply can show matches or No results. A failed reply can
 show an error and offer Retry, which starts a new revision. Closing the
