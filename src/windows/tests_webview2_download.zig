@@ -12,6 +12,16 @@ const AttachmentServer = @import("../tests_page_download_server.zig").Attachment
 
 extern "ole32" fn CoInitializeEx(?*anyopaque, u32) callconv(.winapi) i32;
 extern "ole32" fn CoUninitialize() callconv(.winapi) void;
+extern "kernel32" fn CreateFileW(
+    name: [*:0]const u16,
+    access: u32,
+    share: u32,
+    security: ?*anyopaque,
+    disposition: u32,
+    flags: u32,
+    template: ?*anyopaque,
+) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn CloseHandle(?*anyopaque) callconv(.winapi) i32;
 
 const Probe = struct {
     allow: bool = true,
@@ -94,15 +104,26 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
     const payload: [8192]u8 = @splat('D');
     const server = try AttachmentServer.init(gpa, &payload);
     defer server.deinit();
-    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, truncated }{
-        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .truncated,
+    const cases = [_]enum { save, decline, sync_decline, deny, close, navigate, close_transfer, locked_destination }{
+        .save, .decline, .sync_decline, .deny, .close, .navigate, .close_transfer, .locked_destination,
     };
     for (cases) |mode| {
         errdefer std.debug.print("WebView2 download case: {s}\n", .{@tagName(mode)});
         try tmp.dir.writeFile(io, .{ .sub_path = "export ü.bin", .data = previous });
+        const locked = if (mode == .locked_destination) blk: {
+            const path_w = try std.unicode.utf8ToUtf16LeAllocZ(gpa, final);
+            defer gpa.free(path_w);
+            // Permit reads, but deny deletes and renames while replacing the file.
+            const handle = CreateFileW(path_w, 0x80000000, 1, null, 3, 0, null);
+            if (handle == null or @intFromPtr(handle) == std.math.maxInt(usize)) return error.FixtureLockFailed;
+            break :blk handle;
+        } else null;
+        defer if (locked) |handle| {
+            _ = CloseHandle(handle);
+        };
         var probe: Probe = .{ .allow = mode != .deny, .synchronous_cancel = mode == .sync_decline };
         var url_buf: [128]u8 = undefined;
-        const path = if (mode == .truncated or mode == .close_transfer) AttachmentServer.truncated_route else "/dl";
+        const path = if (mode == .close_transfer) AttachmentServer.truncated_route else "/dl";
         const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}{s}", .{ server.port, path });
         const window = try app.newWindowImpl(.{
             .title = "WebView2 download fixture",
@@ -128,7 +149,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
             try testing.expect(probe.metadata);
             const pending = probe.pending.?;
             switch (mode) {
-                .save, .truncated => pending.choose(final),
+                .save, .locked_destination => pending.choose(final),
                 .decline => pending.cancel(),
                 .sync_decline => {},
                 .close => window.close(),
@@ -143,12 +164,6 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
                 },
                 .deny => unreachable,
             }
-            if (mode == .truncated) {
-                const before = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(128));
-                defer gpa.free(before);
-                try testing.expectEqualStrings(previous, before);
-                server.releaseTruncated();
-            }
             try probe.wait(false);
             pending.choose(final);
         } else try probe.wait(false);
@@ -156,7 +171,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         try testing.expectEqual(@as(usize, 1), probe.count);
         try testing.expectEqual(@as(?types.PageDownloadStatus, switch (mode) {
             .save => .finished,
-            .truncated => .failed,
+            .locked_destination => .failed,
             else => .cancelled,
         }), probe.status);
         const installed = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(payload.len + 1));
