@@ -403,6 +403,38 @@ test "composition survives a field rebuild and commits as one undo step" {
     try testing.expectEqualStrings("", s.buf.text());
 }
 
+test "IME selection replacement crosses the old undo limit" {
+    const units: [510][2]u8 = @splat(.{ 0xc3, 0xa9 });
+    const prefix = std.mem.asBytes(&units).*;
+    const before = prefix ++ "ab";
+    const marked = "にほ";
+    const committed = "日本語";
+
+    var s: WrappedField = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, WrappedField.view), .{});
+    defer t.deinit();
+    try t.clickText("Name");
+    t.typeText(before);
+    t.ctx.input.shift = true;
+    t.key(.left);
+    t.key(.left);
+    t.ctx.input.shift = false;
+
+    t.textOps(&.{.{ .set_marked = .{ .text = marked, .sel_start = marked.len, .sel_len = 0 } }});
+    try testing.expectEqualStrings(prefix ++ marked, t.ctx.focused_text.?.text);
+    try testing.expectEqual([2]usize{ prefix.len, prefix.len + marked.len }, t.ctx.focused_text.?.marked.?);
+    t.textOps(&.{.{ .insert = committed }});
+    try testing.expectEqualStrings(prefix ++ committed, s.buf.text());
+    try testing.expect(t.ctx.focused_text.?.marked == null);
+
+    try testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
+    try testing.expectEqualStrings(before, s.buf.text());
+    try testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
+    try testing.expectEqualStrings(prefix ++ committed, s.buf.text());
+}
+
 test "moving focus during composition sends later text only to the new field" {
     var s: ThreeFields = .{};
     defer s.deinit();
