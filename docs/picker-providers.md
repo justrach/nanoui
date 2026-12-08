@@ -1,11 +1,9 @@
 # Use a provider with kit.picker
 
 Use [Collection Picker](../examples/collection-picker/main.zig) for the
-query field, focus return and result roles. The [in-memory provider fixture](../src/kit/picker.zig)
-covers a delayed answer, a disabled row, and IME input. Test frames
-advance the pending request deterministically. The fixture replaces an
-older pending request when a new one starts. A provider that can deliver
-replies out of order needs to apply the revision check below.
+query field, focus return and result roles. The [in-memory provider fixture](../src/kit/picker_tests.zig)
+delivers independent replies in the order chosen by the test. It exercises
+loading, empty and failed queries, Retry, disabled rows, and IME input.
 
 ## Own the query and its answers
 
