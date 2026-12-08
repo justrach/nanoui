@@ -405,3 +405,30 @@ test "Dock reopen policy restores minimized windows and ignores spurious visible
     const ret_default = objc.msg(objc.BOOL, app.delegate, "applicationShouldHandleReopen:hasVisibleWindows:", .{ app.nsapp, objc.YES });
     try testing.expectEqual(objc.YES, ret_default);
 }
+
+test "the macOS accessibility tree includes nested AppKit controls" {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: Keys = .{};
+    const w = try app.newWindow(.{ .title = "Mixed view", .width = 320, .height = 200, .visible = false, .content = .{ .view = .init(&state, Keys.view) } });
+    const view = w.surface.?.nsview;
+    const field = objc.msg(objc.Object, objc.class("NSTextField"), "textFieldWithString:", .{objc.nsString("Native text")});
+    const nested = objc.msg(objc.Object, objc.alloc("NSView"), "initWithFrame:", .{objc.CGRect{ .size = .{ .width = 200, .height = 44 } }});
+    defer objc.release(nested);
+    objc.msg(void, nested, "addSubview:", .{field});
+    objc.msg(void, view, "addSubview:", .{nested});
+
+    const children = objc.msg(objc.Object, view, "accessibilityChildren", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 2), objc.msg(objc.NSUInteger, children, "count", .{}));
+    const rendered = objc.msg(objc.Object, children, "firstObject", .{});
+    try testing.expectEqualStrings("keys", objc.fromNSString(objc.msg(?objc.Object, rendered, "accessibilityLabel", .{})));
+    const native = objc.msg(objc.Object, children, "lastObject", .{});
+    try testing.expectEqualStrings("AXTextField", objc.fromNSString(objc.msg(?objc.Object, native, "accessibilityRole", .{})));
+    try testing.expectEqualStrings("Native text", objc.fromNSString(objc.msg(?objc.Object, native, "accessibilityValue", .{})));
+
+    objc.msg(void, nested, "removeFromSuperview", .{});
+    const removed = objc.msg(objc.Object, view, "accessibilityChildren", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 1), objc.msg(objc.NSUInteger, removed, "count", .{}));
+}

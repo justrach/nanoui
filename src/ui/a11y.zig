@@ -178,9 +178,17 @@ pub fn afterFrame(s: *Surface) void {
     }
 }
 
+extern "c" fn NSAccessibilityUnignoredChildren(children: objc.Object) objc.Object;
+
 fn viewChildren(obj: objc.Object, _: objc.SEL) callconv(.c) objc.Object {
-    const s = objc.getZig(Surface, obj) orelse return objc.msg(objc.Object, objc.class("NSArray"), "array", .{});
-    return elements(s) orelse objc.msg(objc.Object, objc.class("NSArray"), "array", .{});
+    const subviews = objc.msg(objc.Object, obj, "subviews", .{});
+    const native = NSAccessibilityUnignoredChildren(subviews);
+    const s = objc.getZig(Surface, obj) orelse return native;
+    const rendered = elements(s) orelse return native;
+    if (objc.msg(objc.NSUInteger, native, "count", .{}) == 0) return rendered;
+    const children = objc.msg(objc.Object, objc.class("NSMutableArray"), "arrayWithArray:", .{rendered});
+    objc.msg(void, children, "addObjectsFromArray:", .{native});
+    return children;
 }
 
 // Cocoa controls (including embedded webviews) retain their own focus.
