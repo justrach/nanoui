@@ -11,6 +11,23 @@ The overview is in the [README](../README.md#ios).
 (`xcrun clang`) links it: an iPhone refuses a program Zig 0.17.0 links,
 before it runs and without a crash report.
 
+## Testing a document from Files
+
+Use a separate source app to check opening a document through the native Files picker. The helper copies the Simulator bundle you provide, enables its Documents folder in Files, and installs it under a fixture-specific bundle ID on the selected test Simulator.
+
+```sh
+zig build $(sh tools/ios/zig-lib.sh) -Dtarget=aarch64-ios-simulator
+sh tools/ios/seed-files-provider.sh "$SIMULATOR_UDID" zig-out/ios/Counter.app
+```
+
+In the app under test, choose **Browse → On My iPhone → NanoUI Files Fixture → provider-fixture.txt**. On iPad the location is **On My iPad**. The file contains 16 MiB of ASCII `Z` bytes and its CRC32 is `c99c9cf8`.
+
+Remove the source app and its fixture file when finished.
+
+```sh
+xcrun simctl uninstall "$SIMULATOR_UDID" dev.nanoui.fixture.files-source
+```
+
 ## Bundles
 
 An app bundles itself in its own build.zig:
@@ -45,23 +62,6 @@ zig build $(sh tools/ios/zig-lib.sh) test-bundle -Dtarget=aarch64-ios-simulator
 ```
 
 checks every option on the fixture in `tools/ios/fixture`.
-
-## Testing a document from Files
-
-Use a separate source app to check opening a document through the native Files picker. The helper copies the Simulator bundle you provide, enables its Documents folder in Files, and installs it under a fixture-specific bundle ID on the selected test Simulator.
-
-```sh
-zig build $(sh tools/ios/zig-lib.sh) -Dtarget=aarch64-ios-simulator
-sh tools/ios/seed-files-provider.sh "$SIMULATOR_UDID" zig-out/ios/Counter.app
-```
-
-In the app under test, choose **Browse → On My iPhone → NanoUI Files Fixture → provider-fixture.txt**. On iPad the location is **On My iPad**. The file contains 16 MiB of ASCII `Z` bytes and its CRC32 is `c99c9cf8`.
-
-Remove the source app and its fixture file when finished.
-
-```sh
-xcrun simctl uninstall "$SIMULATOR_UDID" dev.nanoui.fixture.files-source
-```
 
 ## iOS versions
 
