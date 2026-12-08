@@ -13,6 +13,7 @@ pub const Record = struct {
     t: f64,
     wall_t: f64 = 0,
     target_t: f64 = 0,
+    build_id: u64 = 0,
     passes: u32 = 0,
     held: bool = false,
     kind: Kind,
@@ -73,6 +74,7 @@ pub const FrameLog = struct {
     records: std.ArrayList(Record) = .empty,
     path: ?[]u8 = null,
     file_offset: u64 = 0,
+    file: ?std.Io.File = null,
     include_held: bool = false,
     flushed: usize = 0,
     last_t: f64 = 0,
@@ -92,6 +94,7 @@ pub const FrameLog = struct {
 
     pub fn deinit(self: *FrameLog) void {
         self.flush();
+        if (self.file) |file| file.close(std.Io.Threaded.global_single_threaded.io());
         if (self.path) |p| self.gpa.free(p);
         self.records.deinit(self.gpa);
     }
@@ -118,17 +121,17 @@ pub const FrameLog = struct {
             return idx;
         };
         self.buffered_since_flush += 1;
-        const need_flush = self.path != null and self.buffered_since_flush >= 4096;
         self.release();
-        if (need_flush) self.flush();
         return idx;
     }
 
-    pub fn appendHeld(self: *FrameLog, record: Record) void {
+    pub fn appendHeld(self: *FrameLog, record: Record, build_id: u64) void {
         if (!self.include_held) return;
         var held = record;
         held.held = true;
+        held.build_id = build_id;
         _ = self.append(held);
+        self.flushIfNeeded();
     }
 
     pub fn dropLast(self: *FrameLog) void {
@@ -159,14 +162,23 @@ pub const FrameLog = struct {
 
     pub fn setDraw(self: *FrameLog, idx: usize, drawable_wait_ms: f64, encode_ms: f64, sync: bool, queued: u8) void {
         self.acquire();
-        defer self.release();
         if (idx < self.records.items.len) {
             self.records.items[idx].drawable_wait_ms = drawable_wait_ms;
             self.records.items[idx].encode_ms = encode_ms;
             self.records.items[idx].sync = sync;
             self.records.items[idx].queued = queued;
         }
+        self.release();
+        self.flushIfNeeded();
     }
+
+    fn flushIfNeeded(self: *FrameLog) void {
+        self.acquire();
+        const need_flush = self.path != null and self.buffered_since_flush >= 4096;
+        self.release();
+        if (need_flush) self.flush();
+    }
+
     pub fn mark(self: *FrameLog) usize {
         self.acquire();
         defer self.release();
@@ -193,27 +205,25 @@ pub const FrameLog = struct {
         defer aw.deinit();
         for (self.records.items[self.flushed..]) |r| {
             aw.writer.print(
-                "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d},\"wall_t\":{d:.6},\"target_t\":{d:.6},\"passes\":{d},\"held\":{}}}\n",
+                "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d},\"wall_t\":{d:.6},\"target_t\":{d:.6},\"passes\":{d},\"held\":{},\"build_id\":{d}}}\n",
                 .{
                     r.t,              @tagName(r.kind),   r.interval_ms, r.duration,
                     r.dt,             r.build_ms,         r.layout_ms,   r.paint_ms,
                     r.after_frame_ms, r.drawable_wait_ms, r.encode_ms,   r.sync,
                     r.gpu_ms,         r.presented_t,      r.nodes,       r.instances,
                     r.atlas_reset,    r.queued,           r.wall_t,      r.target_t,
-                    r.passes,         r.held,
+                    r.passes,         r.held,             r.build_id,
                 },
             ) catch return;
         }
 
         const io = std.Io.Threaded.global_single_threaded.io();
-        const dir = std.Io.Dir.cwd();
-        const file = if (self.file_offset == 0)
-            dir.createFile(io, p, .{}) catch return
-        else
-            dir.openFile(io, p, .{ .mode = .write_only }) catch return;
-        defer file.close(io);
-        // The committed offset belongs to this log. If another writer
-        // shortened or extended the file, leave its bytes untouched.
+        // Keep writing the file we opened even if the path is replaced.
+        const file = self.file orelse blk: {
+            const created = std.Io.Dir.cwd().createFile(io, p, .{}) catch return;
+            self.file = created;
+            break :blk created;
+        };
         const actual_offset = file.length(io) catch return;
         if (actual_offset != self.file_offset) return;
         const bytes = aw.written();
@@ -440,6 +450,13 @@ test "FrameLog retries failed writes and appends subsequent records" {
         defer gpa.free(unchanged);
         try testing.expectEqualStrings("replacement\n", unchanged);
         try tmp.dir.writeFile(testing.io, .{ .sub_path = "logs/frames.jsonl", .data = saved });
+        try tmp.dir.rename("logs/frames.jsonl", tmp.dir, "logs/old.jsonl", testing.io);
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "logs/frames.jsonl", .data = saved });
+        log.flush();
+        const replacement = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
+        defer gpa.free(replacement);
+        try testing.expectEqualStrings(saved, replacement);
+        try tmp.dir.rename("logs/old.jsonl", tmp.dir, "logs/frames.jsonl", testing.io);
     }
     log.flush();
     log.flush();
@@ -450,6 +467,16 @@ test "FrameLog retries failed writes and appends subsequent records" {
     try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":2.000000,"));
     try testing.expectEqualStrings("", lines.next().?);
     try testing.expect(lines.next() == null);
+
+    for (0..4095) |_| log.setDraw(log.append(record), 0, 0, false, 0);
+    const pending = log.append(record);
+    const before = try tmp.dir.statFile(testing.io, "logs/frames.jsonl", .{});
+    try testing.expectEqual(all.len, before.size);
+    log.setDraw(pending, 0, 4, false, 0);
+    const batch = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4 * 1024 * 1024));
+    defer gpa.free(batch);
+    const last = std.mem.lastIndexOfScalar(u8, batch[0 .. batch.len - 1], '\n').?;
+    try testing.expect(std.mem.indexOf(u8, batch[last + 1 ..], "\"encode_ms\":4.000") != null);
 }
 
 test "FrameLog holds are opt-in and do not change presentation summaries" {
@@ -472,13 +499,14 @@ test "FrameLog holds are opt-in and do not change presentation summaries" {
         .instances = 0,
         .atlas_reset = false,
     };
-    log.appendHeld(record);
+    log.appendHeld(record, 7);
     try std.testing.expectEqual(@as(usize, 0), log.mark());
 
     log.include_held = true;
-    log.appendHeld(record);
+    log.appendHeld(record, 7);
     const held = log.spanFrom(0)[0];
     try std.testing.expect(held.held);
+    try std.testing.expectEqual(@as(u64, 7), held.build_id);
     try std.testing.expectEqual(@as(f64, 0), log.last_t);
 
     var displayed = record;

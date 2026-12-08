@@ -404,7 +404,7 @@ pub const Surface = struct {
             .animating = c.animating,
         };
         if (!vis or self.renderer.given_drawable == null) {
-            if (vis) if (self.frame_log) |*log| log.appendHeld(record);
+            if (vis) if (self.frame_log) |*log| log.appendHeld(record, c.frame);
             self.retained_ready = vis and !c.animating and !c.changed and !r.hot_changed;
             self.pending_sync = sync;
             self.updateCursor();
@@ -511,7 +511,7 @@ pub const Surface = struct {
             var rec = mut_rec;
             rec.target_t = present_at;
             rec.interval_ms = if (fl.last_t > 0) @max(0, (now - fl.last_t) * 1000) else 0;
-            rec.sync = sync;
+            rec.build_id = c.frame;
             rec.atlas_reset = atlas_reset;
             const idx = fl.append(rec);
             const ds = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, fl, idx);
