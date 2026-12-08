@@ -103,3 +103,14 @@ Keep debug info enabled on the program module when requesting a dSYM. The
 build collects symbols from the linked program before stripping it.
 `test-ios-symbols` checks the dSYM has debug information and the same UUID
 as the bundled executable. Use a release optimize mode for that check.
+
+## Window-owned timers
+
+On iOS and macOS, `try window.after(ms, context, callback)` schedules a
+one-shot callback on the main queue. Retain the returned `Window.Timer`
+to call `timer.cancel()` on the main thread. A successful cancellation
+releases the borrowed context immediately. The window also cancels all
+pending callbacks before calling its close handler. Hiding a window
+leaves its timers scheduled. A callback that has already started runs
+to completion. Use the existing app-level scheduler for work that
+belongs to the app's lifetime.

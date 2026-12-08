@@ -405,3 +405,39 @@ test "Dock reopen policy restores minimized windows and ignores spurious visible
     const ret_default = objc.msg(objc.BOOL, app.delegate, "applicationShouldHandleReopen:hasVisibleWindows:", .{ app.nsapp, objc.YES });
     try testing.expectEqual(objc.YES, ret_default);
 }
+
+test "window timers cancel, survive hiding and never fire after owner close" {
+    const Probe = struct {
+        done: std.atomic.Value(bool) = .init(false),
+        calls: usize = 0,
+        running: ?@import("apple_window_timer.zig").Timer = null,
+
+        fn run(ctx: ?*anyopaque) callconv(.c) void {
+            const p: *@This() = @ptrCast(@alignCast(ctx.?));
+            p.calls += 1;
+            if (p.running) |timer| std.debug.assert(!timer.cancel());
+            p.done.store(true, .release);
+            @import("platform.zig").wakeMain();
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: Keys = .{};
+    var probe: Probe = .{};
+    const keep = try app.newWindow(.{ .title = "Keep timer", .visible = false, .content = .{ .view = .init(&state, Keys.view) } });
+    const close = try app.newWindow(.{ .title = "Cancel timers", .visible = false, .content = .{ .view = .init(&state, Keys.view) } });
+
+    const cancelled = try keep.after(0, &probe, Probe.run);
+    try testing.expect(cancelled.cancel());
+    try testing.expect(!cancelled.cancel());
+    const owned = try close.after(0, &probe, Probe.run);
+    close.close();
+    try testing.expect(!owned.cancel());
+    probe.running = try keep.after(0, &probe, Probe.run);
+    keep.hide();
+    @import("platform.zig").runUntil(2, &probe.done);
+    try testing.expect(probe.done.load(.acquire));
+    try testing.expectEqual(@as(usize, 1), probe.calls);
+}

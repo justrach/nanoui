@@ -43,6 +43,9 @@ pub fn controllerClass() objc.Class {
 }
 
 pub const Window = struct {
+    pub const Timer = @import("../apple_window_timer.zig").Timer;
+    pub const after = @import("../apple_window_timer.zig").after;
+
     app: *App,
     /// Made once UIKit runs (`realize`): before, the window is its options.
     controller: ?objc.Object = null,
@@ -201,6 +204,7 @@ pub const Window = struct {
         // Closed before the screen changes: a frame UIKit runs meanwhile
         // (of the window under it, showing again) may close it too.
         self.closed = true;
+        @import("../apple_window_timer.zig").close(self);
         self.wanted = false;
         scenes.closeOwn(self);
         for (self.app.pending_scenes.items, 0..) |w, i| if (w == self) {
