@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const ios = builtin.os.tag == .ios;
 const android = builtin.abi.isAndroid();
 const feedback = if (android) @import("../android/haptics.zig") else struct {};
+const effects = @import("../android/haptics_model.zig");
 const objc = if (ios) @import("../objc.zig") else struct {};
 
 pub const Impact = enum(c_long) { light = 0, medium = 1, heavy = 2, soft = 3, rigid = 4 };
@@ -14,11 +15,7 @@ pub const Notice = enum(c_long) { success = 0, warning = 1, failure = 2 };
 
 /// A physical tap of `weight`.
 pub fn impact(weight: Impact) void {
-    if (android) return feedback.play(switch (weight) {
-        .soft, .light => .tick,
-        .medium, .rigid => .click,
-        .heavy => .long_press,
-    });
+    if (android) return feedback.play(effects.ofImpact(weight));
     if (!ios) return;
     const pool = objc.Pool.push();
     defer pool.pop();
@@ -40,11 +37,7 @@ pub fn selection() void {
 
 /// A task's outcome: success, a warning, a failure.
 pub fn notify(n: Notice) void {
-    if (android) return feedback.play(switch (n) {
-        .success => .confirm,
-        .warning => .long_press,
-        .failure => .reject,
-    });
+    if (android) return feedback.play(effects.ofNotice(n));
     if (!ios) return;
     const pool = objc.Pool.push();
     defer pool.pop();
