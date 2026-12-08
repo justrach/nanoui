@@ -26,8 +26,6 @@ const scroll_x = @import("../ui/scroll_x.zig");
 const slop: f32 = 8;
 const hold_seconds: f64 = 0.45;
 const hold_slop: f32 = 10;
-/// The fling's deceleration, as iOS's scroll views: speed kept per millisecond.
-const deceleration: f64 = 0.998;
 /// Slower than this, points per second, a fling ends.
 const min_speed: f32 = 20;
 /// A tap this soon after the last, this near it, counts on: double, triple.
@@ -181,13 +179,13 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     // tap shows or hides the edit menu.
     const keep = edit_menu.landed(s, p);
     if (takeHandle(s, p)) return;
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     if (keep) return;
     st.hold_until = clock.now() + hold_seconds;
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
     // A text page: wait to see whether the finger scrolls, taps or holds.
-    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     if (scroll_x.wheelOnTop(&s.ctx, p)) {
         st.deferred = true;
         s.app.wantFrameIn(@floatCast(hold_seconds));
@@ -343,7 +341,7 @@ fn moved(s: *Surface, m: *const Motion) void {
             // The press becomes a scroll: let go away from what it pressed.
             if (st.deferred) {
                 st.deferred = false;
-            } else if (!st.stopper) {
+            } else if (!st.stopper and s.ctx.input.down) {
                 s.ctx.input.mouse = away;
                 s.ctx.updateHot();
                 s.ctx.pointerUp();
@@ -407,7 +405,7 @@ fn ended(s: *Surface, m: *const Motion, index: usize) void {
     const went = st.travel.far;
     // A touch on a text page: its press, held back, then its release.
     if (st.deferred) {
-        if (!scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) {
+        if (!scroll_x.wheelOnTop(&s.ctx, st.start) or !scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) {
             st.deferred = false;
             return lift(s);
         }
@@ -477,8 +475,8 @@ pub fn fling(s: *Surface) void {
         if (!scroll_x.sameWheeler(&s.ctx, st.fling_at, st.wheel_owner)) return st.stop();
         // The page keeps its own offset in bounds; the fling just runs down.
         wheelBy(s, st.fling_at, st.fling * @as(f32, @floatCast(dt)));
-        st.fling *= @floatCast(std.math.pow(f64, deceleration, dt * 1000));
-        if (@abs(st.fling) < min_speed) st.stop();
+        st.fling = scroll_x.stepFlingSpeed(st.fling, dt);
+        if (st.fling == 0) st.stop();
         return;
     }
     // At an end, layout kept the offset where the last step left it.
@@ -487,8 +485,8 @@ pub fn fling(s: *Surface) void {
     if (st.fling_offset) |prev| if (prev == offset) return st.stop();
     st.fling_offset = offset;
     scrollBy(s, st.fling_at, st.fling * @as(f32, @floatCast(dt)));
-    st.fling *= @floatCast(std.math.pow(f64, deceleration, dt * 1000));
-    if (@abs(st.fling) < min_speed) st.stop();
+    st.fling = scroll_x.stepFlingSpeed(st.fling, dt);
+    if (st.fling == 0) st.stop();
 }
 
 /// A mouse: hover, the primary button, the wheel.
