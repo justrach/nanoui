@@ -90,37 +90,59 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     }
     if (interlace > 1) return error.Unsupported;
 
-    // Inflate the zlib stream of every IDAT.
+    const bits_pp: usize = @as(usize, channels) * depth;
+    const bpp: usize = @max(1, bits_pp / 8);
+    // Adam7 contains seven sub-images. A non-interlaced image has just one
+    // sub-image with unit steps in each direction.
+    const adam7 = [_][4]u32{
+        .{ 0, 0, 8, 8 }, .{ 4, 0, 8, 8 }, .{ 0, 4, 4, 8 }, .{ 2, 0, 4, 4 },
+        .{ 0, 2, 2, 4 }, .{ 1, 0, 2, 2 }, .{ 0, 1, 1, 2 },
+    };
+    const grids: []const [4]u32 = if (interlace == 0) &.{.{ 0, 0, 1, 1 }} else &adam7;
+    var passes: [adam7.len]SubImage = undefined;
+    var pass_count: usize = 0;
+    var scan_bytes: usize = 0;
+    for (grids) |grid| {
+        if (grid[0] >= width or grid[1] >= height) continue;
+        const sub: SubImage = .{
+            .grid = grid,
+            .width = (width - grid[0] + grid[2] - 1) / grid[2],
+            .height = (height - grid[1] + grid[3] - 1) / grid[3],
+        };
+        passes[pass_count] = sub;
+        pass_count += 1;
+        scan_bytes += (rowBytes(sub.width, bits_pp) + 1) * sub.height;
+    }
+
     var input: std.Io.Reader = .fixed(idat.items);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var z: std.compress.flate.Decompress = .init(&input, .zlib, &window);
-    const raw = z.reader.allocRemaining(gpa, .limited(max_pixels * 8 + height * 8)) catch |err| switch (err) {
+    const raw = z.reader.allocRemaining(gpa, .limited(scan_bytes + 1)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,
     };
     defer gpa.free(raw);
+    if (raw.len != scan_bytes) return error.Corrupt;
 
-    const bits_pp: usize = @as(usize, channels) * depth;
-    const bpp: usize = @max(1, bits_pp / 8);
     const out = try gpa.alloc(u8, @as(usize, width) * height * 4);
     errdefer gpa.free(out);
     const pass = Pass{ .palette = &palette, .trns_gray = trns_gray, .trns_rgb = trns_rgb, .color = color, .depth = depth, .channels = channels, .out = out, .width = width };
-
     var at: usize = 0;
-    if (interlace == 0) {
-        at = try pass.run(gpa, raw, at, width, height, bits_pp, bpp, 0, 0, 1, 1);
-    } else {
-        // Adam7: seven sub-images, each a grid of every so many pixels.
-        const starts = [7][2]u32{ .{ 0, 0 }, .{ 4, 0 }, .{ 0, 4 }, .{ 2, 0 }, .{ 0, 2 }, .{ 1, 0 }, .{ 0, 1 } };
-        const steps = [7][2]u32{ .{ 8, 8 }, .{ 8, 8 }, .{ 4, 8 }, .{ 4, 4 }, .{ 2, 4 }, .{ 2, 2 }, .{ 1, 2 } };
-        for (starts, steps) |s, st| {
-            if (s[0] >= width or s[1] >= height) continue;
-            const pw = (width - s[0] + st[0] - 1) / st[0];
-            const ph = (height - s[1] + st[1] - 1) / st[1];
-            at = try pass.run(gpa, raw, at, pw, ph, bits_pp, bpp, s[0], s[1], st[0], st[1]);
-        }
+    for (passes[0..pass_count]) |sub| {
+        const grid = sub.grid;
+        at = try pass.run(gpa, raw, at, sub.width, sub.height, bits_pp, bpp, grid[0], grid[1], grid[2], grid[3]);
     }
     return .{ .width = width, .height = height, .bgra = out };
+}
+
+const SubImage = struct {
+    grid: [4]u32,
+    width: u32,
+    height: u32,
+};
+
+fn rowBytes(width: u32, bits_pp: usize) usize {
+    return (@as(usize, width) * bits_pp + 7) / 8;
 }
 
 const Pass = struct {
@@ -136,7 +158,7 @@ const Pass = struct {
     /// Unfilters a (sub-)image of `w`×`h` from `raw` at `at` and writes its
     /// pixels at (x0 + x·dx, y0 + y·dy); returns where the next one starts.
     fn run(p: Pass, gpa: std.mem.Allocator, raw: []const u8, at_in: usize, w: u32, h: u32, bits_pp: usize, bpp: usize, x0: u32, y0: u32, dx: u32, dy: u32) Error!usize {
-        const stride = (@as(usize, w) * bits_pp + 7) / 8;
+        const stride = rowBytes(w, bits_pp);
         const prev = try gpa.alloc(u8, stride);
         defer gpa.free(prev);
         @memset(prev, 0);

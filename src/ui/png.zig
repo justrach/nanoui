@@ -120,3 +120,15 @@ test "public PNG decoder owns its pixels and reports allocation failure" {
     std.mem.writeInt(u32, encoded[16..20], 70 * 1024 * 1024, .big);
     try std.testing.expectError(error.TooLarge, decode(gpa, encoded));
 }
+
+test "public PNG decoder rejects pixels beyond the declared image" {
+    const gpa = std.testing.allocator;
+    var pixels: [8]u8 = @splat(255);
+    const encoded = try encode(gpa, .{ .bytes = &pixels, .width = 2, .height = 1 });
+    defer gpa.free(encoded);
+    std.mem.writeInt(u32, encoded[16..20], 1, .big);
+    // Refresh IHDR's CRC so the header, rather than its checksum, describes
+    // the wrong number of pixels.
+    std.mem.writeInt(u32, encoded[29..33], crc(&.{encoded[12..29]}), .big);
+    try std.testing.expectError(error.Corrupt, decode(gpa, encoded));
+}
