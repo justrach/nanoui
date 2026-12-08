@@ -33,6 +33,9 @@ pub const Options = struct {
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
+    /// A `.settings` item of the menu (`setMenu`) calls it when its
+    /// accelerator is pressed; on the Mac it is the app menu's Settings….
+    on_settings: ?*const fn (ctx: ?*anyopaque) void = null,
 };
 
 /// GTK 4's main loop, while it runs.
@@ -414,6 +417,12 @@ pub const App = struct {
             },
             .close => {
                 if (self.windows.items.len > 0) self.windows.items[0].close();
+                return true;
+            },
+            // The app's settings, unless the item has a click of its own.
+            .settings => if (it.click == null) {
+                const f = self.options.on_settings orelse return false;
+                f(self.options.ctx);
                 return true;
             },
             // Text editing goes to the focused field.

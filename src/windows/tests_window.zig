@@ -382,3 +382,34 @@ test "should_terminate keeps the app running until it says yes" {
     app.quit();
     try testing.expectEqual(@as(u32, 2), g.asked);
 }
+
+const Settings = struct {
+    opened: u32 = 0,
+    clicked: u32 = 0,
+    fn open(ctx: ?*anyopaque) void {
+        const s: *Settings = @ptrCast(@alignCast(ctx.?));
+        s.opened += 1;
+    }
+    fn click(s: *Settings, _: *@import("../menu_accel.zig").Item) void {
+        s.clicked += 1;
+    }
+};
+
+test "a .settings item's keys call on_settings, or its own click" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var s: Settings = .{};
+    try app.setMenu(&.{.{ .label = "Tools", .submenu = &.{
+        .{ .role = .settings, .accelerator = "CmdOrCtrl+," },
+        .{ .role = .settings, .accelerator = "CmdOrCtrl+Shift+,", .click = .of(&s, Settings.click) },
+    } }});
+    const keys: ui.Shortcut = .{ .key = ',', .ctrl = true };
+    // With nothing to call, the keys go on to the view.
+    try testing.expect(!app.accelerator(keys));
+    app.options.ctx = &s;
+    app.options.on_settings = Settings.open;
+    try testing.expect(app.accelerator(keys));
+    try testing.expect(app.accelerator(.{ .key = ',', .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(u32, 1), s.opened);
+    try testing.expectEqual(@as(u32, 1), s.clicked);
+}
