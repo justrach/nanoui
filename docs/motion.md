@@ -14,22 +14,27 @@ frames are requested only while something is moving.
 
 ## Reduce Motion
 
-The transitions managed by `ui.motion` respect `Context.reduce_motion`.
-A spring or tween returns its target and drops the running scalar state.
-When Reduce Motion changes during an active layout transition, the next
-frame settles at the destination.
+Declarative transitions settle immediately when either
+`Context.reduced_motion` or `Context.reduce_motion` is set. This also
+settles an active layout transition at its destination on the next frame.
 
 `Context.animate` is a low-level scalar interpolator. It continues easing
-regardless of the system setting, so callers choose how the setting applies
-to the value. For a drawer's position, use `ui.motion.spring` or
-`ui.motion.tween`. Their state resets when Reduce Motion is enabled, so
-turning it off again does not resume a stale transition. Choose separately
-whether an opacity change should ease or take effect immediately.
+regardless of the system setting, so callers choose the policy. To make
+a drawer's position respect Reduce Motion automatically, animate its
+`x` target with a declarative frame:
 
 ```zig
-const target: f32 = if (open) 0 else -240;
-const x = ui.motion.spring(c, id, 0, target, ui.motion.Spring.snappy);
+const drawer = ui.motion.frame(c, .{
+    .target = .{ .x = if (open) 0 else -240 },
+    .transition = .{ .spring = ui.motion.Spring.snappy },
+});
+const panel = ui.div(c).motion(drawer);
+defer panel.end();
 ```
+
+Choose separately whether an opacity change eases or takes effect
+immediately. For an opacity animation owned by the drawer, add an
+`opacity` target to the same frame and it will follow the same policy.
 
 ## Targets
 
