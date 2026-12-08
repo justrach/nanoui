@@ -81,6 +81,10 @@ pub const Operation = struct {
     pub fn cancel(op: *Com) Result {
         return op.slot(*const fn (*Com) callconv(.winapi) Result, 18)(op);
     }
+
+    pub fn pause(op: *Com) Result {
+        return op.slot(*const fn (*Com) callconv(.winapi) Result, 19)(op);
+    }
 };
 
 pub fn complete(deferral: *Com) Result {

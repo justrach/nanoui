@@ -5,6 +5,7 @@ const testing = std.testing;
 const App = @import("app.zig").App;
 const w = @import("win32.zig");
 const wv = @import("webview2.zig");
+const download_api = @import("webview2_download.zig");
 const types = @import("../window_types.zig");
 const clock = @import("../ui/clock.zig");
 const runFor = @import("loop.zig").runFor;
@@ -31,6 +32,7 @@ const Probe = struct {
     status: ?types.PageDownloadStatus = null,
     count: usize = 0,
     navigation_error: bool = false,
+    engine_interrupted: bool = false,
 
     fn from(ctx: ?*anyopaque) *Probe {
         return @ptrCast(@alignCast(ctx.?));
@@ -51,6 +53,7 @@ const Probe = struct {
     fn complete(ctx: ?*anyopaque, result: types.PageDownloadResult) void {
         const self = from(ctx);
         self.status = result.status;
+        self.engine_interrupted = std.mem.eql(u8, result.error_message, "WebView2 interrupted the download");
         self.count += 1;
     }
 
@@ -124,8 +127,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         var probe: Probe = .{ .allow = mode != .deny, .synchronous_cancel = mode == .sync_decline };
         var url_buf: [128]u8 = undefined;
         const path = switch (mode) {
-            .close_transfer => AttachmentServer.truncated_route,
-            .interrupted => AttachmentServer.interrupted_route,
+            .close_transfer, .interrupted => AttachmentServer.truncated_route,
             else => "/dl",
         };
         const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}{s}", .{ server.port, path });
@@ -168,7 +170,16 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
                 },
                 .interrupted => {
                     pending.choose(final);
-                    server.releaseInterrupted();
+                    try testing.expect(probe.status == null);
+                    const items = window.page.?.downloads.items.items;
+                    try testing.expectEqual(@as(usize, 1), items.len);
+                    const operation = items[0].operation;
+                    _ = operation.addRef();
+                    defer operation.release();
+                    // The loopback server is holding the body open. Pause
+                    // moves the real engine to Interrupted without waiting
+                    // for Chromium's network retry policy.
+                    try testing.expect(download_api.Operation.pause(operation) >= 0);
                 },
                 .deny => unreachable,
             }
@@ -177,6 +188,7 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         } else try probe.wait(false);
         runFor(0.05);
         try testing.expectEqual(@as(usize, 1), probe.count);
+        if (mode == .interrupted) try testing.expect(probe.engine_interrupted);
         try testing.expectEqual(@as(?types.PageDownloadStatus, switch (mode) {
             .save => .finished,
             .locked_destination, .interrupted => .failed,
