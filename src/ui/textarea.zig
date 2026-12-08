@@ -254,7 +254,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             if (!c.input.down) e.selecting = false;
         }
         tf.focusSelect(c, e, false, buffer.text().len);
-        e.undo.begin(buffer.text(), e.caret);
+        e.undo.begin(c.gpa, buffer.text(), e.caret);
         const took_undo = textedit.handleUndoShortcuts(c, buffer, e, &result);
         if (took_undo) resetNavigation(e);
         const newline = !opts.submit_on_return or c.input.shift or c.input.alt;
