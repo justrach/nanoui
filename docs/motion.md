@@ -14,9 +14,9 @@ frames are requested only while something is moving.
 
 ## Reduce Motion
 
-Declarative transitions settle immediately when either
-`Context.reduced_motion` or `Context.reduce_motion` is set. This also
-settles an active layout transition at its destination on the next frame.
+`ui.motion.frame` settles immediately when either `Context.reduced_motion`
+or `Context.reduce_motion` is set. An active layout transition also
+settles at its destination on the next frame.
 
 `Context.animate` is a low-level scalar interpolator. It continues easing
 regardless of the system setting, so callers choose the policy. To make
