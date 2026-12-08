@@ -146,11 +146,11 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     const keep = selecting.landed(s, p);
     if (selecting.takeHandle(s, p)) return;
     selecting.pressed(s);
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     if (keep) return;
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
-    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     if (scroll_x.wheelOnTop(&s.ctx, p) and objc.msg(objc.NSUInteger, all, "count", .{}) == 1) {
         st.deferred = true;
         return;
@@ -164,17 +164,19 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
 
 /// The press a finger on a text page held back (`State.deferred`), made now:
 /// it is a tap or a hold after all.
-pub fn pressDeferred(s: *Surface) void {
+pub fn pressDeferred(s: *Surface) bool {
     const st = &s.touch;
-    if (!st.deferred) return;
+    if (!st.deferred) return true;
     st.deferred = false;
+    if (!scroll_x.wheelOnTop(&s.ctx, st.start) or !scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) return false;
     s.ctx.input.mouse = st.start;
     s.ctx.updateHot();
     const change = pointerSelection(s);
     defer if (change) |f| f.end(s);
-    if (s.dead) return;
+    if (s.dead) return false;
     s.ctx.pointerDown();
     s.frame();
+    return !s.dead;
 }
 
 /// A touch of `touches` other than `t`.
@@ -356,10 +358,6 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     if (st.stopper) return;
     // A tap on a text page: its press, held back, then its release.
     if (st.deferred) {
-        if (!scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) {
-            st.deferred = false;
-            return lift(s);
-        }
         if (went > scroll_x.touch_slop) {
             st.deferred = false;
             lift(s);
@@ -367,8 +365,10 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
             if (!s.dead) selecting.cancelled(s);
             return;
         }
-        pressDeferred(s);
-        if (s.dead) return;
+        if (!pressDeferred(s)) {
+            if (!s.dead) lift(s);
+            return;
+        }
     }
     if (s.selecting.tap.on_selection and !s.selecting.held) {
         // It pressed nothing: nothing to let go but the hover.

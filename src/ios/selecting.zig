@@ -113,8 +113,7 @@ fn waited(ctx: ?*anyopaque) callconv(.c) void {
     const t = &s.touch;
     if (t.finger == null or t.second != null or t.scrolling or t.stopper) return;
     if (@abs(t.last.x - t.start.x) > drift or @abs(t.last.y - t.start.y) > drift) return;
-    @import("touch.zig").pressDeferred(s);
-    if (s.dead) return;
+    if (!@import("touch.zig").pressDeferred(s)) return;
     select(s, t.last);
 }
 
