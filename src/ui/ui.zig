@@ -387,6 +387,7 @@ test {
     _ = @import("tests_texture_encoding.zig");
     _ = @import("tests_hdr_surface.zig");
     _ = @import("tests_gpu_hook.zig");
+    _ = @import("tests_encode_into.zig");
     _ = @import("color.zig");
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");

@@ -490,6 +490,18 @@ pub const Tester = struct {
         return t.renderer.drawOffscreenLinear(gpa, t.instances.items, t.text.texture(), t.size, t.scale, t.ctx.theme.background);
     }
 
+    /// Encodes the last frame into the app's own MTLTexture `target`, in
+    /// its MTLCommandBuffer `cmd`, with no commit, wait or readback
+    /// (`Renderer.encodeInto`): a view shown in an app's Metal scene each
+    /// frame. False on the CPU renderer, or when nothing was encoded.
+    pub fn encodeInto(t: *Tester, cmd: *anyopaque, target: *anyopaque) bool {
+        if (comptime portable) return false;
+        t.renderer.syncImages(&t.text.images);
+        t.renderer.textures = t.ctx.textures.items;
+        t.renderer.gradients = t.ctx.gradients.items;
+        return t.renderer.encodeInto(@ptrCast(cmd), @ptrCast(target), t.instances.items, t.text.texture(), t.size, t.ctx.theme.background);
+    }
+
     /// Runs a script of steps separated by `;` (`tester_script.zig` lists
     /// them): `click:TEXT`, `at:X,Y`, `down:X,Y`/`move:X,Y`/`up`,
     /// `mods:cmd+shift`, `drop:X,Y,PATH|PATH`, `type:TEXT`, `key:enter`,

@@ -177,7 +177,9 @@ pub const Texture = struct {
     /// An app's MTLTexture (made on `ui.metalDevice()`, filled in its own
     /// passes: `Surface.before_encode`), kept alive by the app until the
     /// frame is drawn. A float or sRGB one holds linear light and is
-    /// encoded for the display; any other is shown as its values are.
+    /// encoded for the display; any other is shown as its values are. One
+    /// with mipmaps, shown smaller than it is, is sampled from them (not
+    /// once the colour stage has run: its output has one level).
     mtl_texture: ?*anyopaque = null,
     /// Borrowed handles on the shared browser GPUDevice.
     web_texture: u32 = 0,
