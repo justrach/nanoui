@@ -267,6 +267,9 @@ test {
             _ = @import("windows/chrome.zig");
             _ = @import("windows/window_place.zig");
             _ = @import("windows/tests_chrome.zig");
+            // How a window with a material presents: its extended style, its
+            // clear colour, and what happens when no chain can be made.
+            _ = @import("windows/tests_backdrop_present.zig");
             _ = @import("windows/cursor.zig");
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
