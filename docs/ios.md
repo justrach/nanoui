@@ -58,6 +58,7 @@ NANOUI_SIMULATOR_DEVICE="$fixture_udid" zig build $(sh tools/ios/zig-lib.sh) run
 ```
 
 With the variable unset, the wrapper uses the usual `booted` selector.
+An empty value is rejected before the wrapper installs anything.
 
 ## iOS versions
 

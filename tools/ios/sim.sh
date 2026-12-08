@@ -12,7 +12,11 @@ app="$1"
 id="$2"
 shift 2
 
-device="${NANOUI_SIMULATOR_DEVICE:-booted}"
+device="${NANOUI_SIMULATOR_DEVICE-booted}"
+if [ -z "$device" ]; then
+	echo "nanoui: NANOUI_SIMULATOR_DEVICE is set to an empty value; provide a Simulator UDID" >&2
+	exit 1
+fi
 if ! xcrun simctl getenv "$device" SIMULATOR_UDID >/dev/null; then
 	echo "nanoui: Simulator $device is unavailable; boot the intended device with xcrun simctl boot <device>" >&2
 	exit 1
