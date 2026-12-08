@@ -48,3 +48,29 @@ test "horizontal swipe uses the final sample and rejects short or diagonal paths
     try std.testing.expectEqual(@as(?f32, null), classify(start, .{ .x = 89, .y = 100 }));
     try std.testing.expectEqual(@as(?f32, null), classify(start, .{ .x = 90, .y = 120 }));
 }
+
+test "horizontal swipe reaches its registered page exactly once" {
+    const ui = @import("ui.zig");
+    const Page = struct {
+        events: usize = 0,
+
+        fn view(page: *@This(), c: *Context) void {
+            const box = ui.div(c).wheel().wFull().h(100);
+            defer box.end();
+            _ = c.interact(box.index, .{ .text = true });
+            if (track(c, box.index) != null) page.events += 1;
+        }
+    };
+    var page: Page = .{};
+    var tester: ui.Tester = undefined;
+    try tester.init(std.testing.allocator, .init(&page, Page.view), .{});
+    defer tester.deinit();
+    tester.frame();
+    const start: Point = .{ .x = 20, .y = 50 };
+    const end: Point = .{ .x = 80, .y = 50 };
+    const owner = ownerAt(&tester.ctx, start) orelse return error.MissingSwipeOwner;
+    try std.testing.expect(release(&tester.ctx, owner, start, end));
+    tester.frame();
+    tester.frame();
+    try std.testing.expectEqual(@as(usize, 1), page.events);
+}
