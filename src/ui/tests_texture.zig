@@ -111,3 +111,76 @@ test "a CVPixelBuffer draws as its bytes do" {
     defer from_buffer.deinit(gpa);
     try testing.expectEqualSlices(u8, from_bytes.bytes, from_buffer.bytes);
 }
+
+/// Mean and standard deviation of the green channel over `n` × `n` pixels
+/// from (`x0`, `x0`).
+fn spread(p: @import("gpu.zig").Pixels, x0: usize, n: usize) [2]f64 {
+    var sum: f64 = 0;
+    var sq: f64 = 0;
+    for (x0..x0 + n) |y| for (x0..x0 + n) |x| {
+        const v: f64 = @floatFromInt(p.bytes[(y * p.width + x) * 4 + 1]);
+        sum += v;
+        sq += v * v;
+    };
+    const count: f64 = @floatFromInt(n * n);
+    const m = sum / count;
+    return .{ m, @sqrt(@max(0, sq / count - m * m)) };
+}
+
+test "an app's texture shown smaller than it is is sampled from its mips, when it has them" {
+    if (text.portable) return error.SkipZigTest;
+    const objc = @import("../objc.zig");
+    const gpa = testing.allocator;
+    const device: objc.Object = @ptrCast(ui.metalDevice() orelse return error.SkipZigTest);
+    // Columns one texel wide, black and white: at 300 px for 1024 they
+    // alias into bars unless they are averaged first.
+    const n: usize = 1024;
+    const px = try gpa.alloc(u8, n * n * 4);
+    defer gpa.free(px);
+    for (0..n) |y| for (0..n) |x| {
+        const v: u8 = if (x % 2 == 0) 255 else 0;
+        px[(y * n + x) * 4 ..][0..4].* = .{ v, v, v, 255 };
+    };
+    const Region = extern struct { x: usize, y: usize, z: usize, w: usize, h: usize, d: usize };
+    var textures: [2]objc.Object = undefined;
+    for (&textures, [2]bool{ true, false }) |*tex, mipmapped| {
+        const desc = objc.msg(objc.Object, objc.class("MTLTextureDescriptor"), "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", .{ @as(objc.NSUInteger, 80), n, n, if (mipmapped) objc.YES else objc.NO });
+        objc.msg(void, desc, "setStorageMode:", .{@as(objc.NSUInteger, 0)}); // shared
+        tex.* = objc.msg(objc.Object, device, "newTextureWithDescriptor:", .{desc});
+        objc.msg(void, tex.*, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", .{ Region{ .x = 0, .y = 0, .z = 0, .w = n, .h = n, .d = 1 }, @as(objc.NSUInteger, 0), @as(*const anyopaque, px.ptr), n * 4 });
+    }
+    defer for (textures) |tex| objc.release(tex);
+    const queue = objc.msg(objc.Object, device, "newCommandQueue", .{});
+    defer objc.release(queue);
+    const cmd = objc.msg(objc.Object, queue, "commandBuffer", .{});
+    const blit = objc.msg(objc.Object, cmd, "blitCommandEncoder", .{});
+    objc.msg(void, blit, "generateMipmapsForTexture:", .{textures[0]});
+    objc.msg(void, blit, "endEncoding", .{});
+    objc.msg(void, cmd, "commit", .{});
+    objc.msg(void, cmd, "waitUntilCompleted", .{});
+
+    const Shown = struct {
+        source: ui.Texture,
+        fn view(s: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().sizeFull().p(10);
+            defer root.end();
+            ui.texture(c, .{ .width = .{ .px = 150 }, .height = .{ .px = 150 } }, s.source, .{ 0, 0, 1, 1 }, 1);
+        }
+    };
+    var stats: [2][2]f64 = undefined;
+    for (textures, &stats) |tex, *st| {
+        var s: Shown = .{ .source = .{ .width = n, .height = n, .mtl_texture = @ptrCast(tex), .encoding = .display_sdr } };
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, Shown.view), .{ .width = 170, .height = 170, .scale = 2 });
+        defer t.deinit();
+        t.settle(0.1);
+        const shown = try t.render(gpa);
+        defer shown.deinit(gpa);
+        st.* = spread(shown, 30, 260);
+    }
+    // With its mips: an even grey.
+    try testing.expectApproxEqAbs(@as(f64, 127.5), stats[0][0], 2);
+    try testing.expect(stats[0][1] < 2);
+    // A texture of one level is sampled as before: its stripes alias.
+    try testing.expect(stats[1][1] > 20);
+}

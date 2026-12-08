@@ -433,7 +433,8 @@ static float4 shade(VOut in, Instance i, texture2d<float> atlas, texture2d<float
         return px * (coverage * i.color.a);
     }
     if (i.kind == 8.0) {
-        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        // An app's mipmapped texture shown smaller than it is reads its mips.
+        constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
         float coverage = 1.0 - smoothstep(-aa, aa, d);
         return frame.sample(s, in.uv) * (coverage * i.color.a);
     }
@@ -492,7 +493,7 @@ fragment float4 fs_plane(VOut in [[stage_in]],
     Instance i = instances[in.inst];
     float cover = clip_coverage(in, i) * in.pulse_alpha;
     if ((shade(in, i, atlas, images, layer_tex, frame, grads) * cover).a <= 0.0) discard_fragment();
-    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    constexpr sampler s(filter::linear, mip_filter::linear, address::clamp_to_edge);
     float4 px = frame.sample(s, in.uv);
     return float4(px.a > 0.0 ? px.rgb / px.a : float3(0.0), 1.0);
 }
