@@ -130,7 +130,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }, null);
     defer c.end();
     tf.rehome(c, buffer, c.node(i).id);
-    const it = c.interact(i, .{ .focusable = true, .text = true });
+    var it = c.interact(i, .{ .focusable = true, .text = true });
     c.addA11y(i, .text_field, opts.placeholder, buffer.text(), it.focused, true);
     if (it.hovered) {
         c.cursor_hand = false;
@@ -158,7 +158,15 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     if (it.rect == null) c.animationFrame();
     const field: tf.Options = .{};
 
-    if (it.right_clicked) c.text_menu = true;
+    const secondary = it.right_pressed or (it.secondary_clicked and c.hot == it.id);
+    if (secondary) {
+        c.text_menu = true;
+        if (!it.focused) {
+            c.focus = it.id;
+            it.focused = true;
+            c.changed = true;
+        }
+    }
     if (it.focused) {
         const prev_caret = e.caret;
         const prev_wrap_end = e.wrap_end;
@@ -168,9 +176,19 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             const lines = linesOf(c, buffer.text(), style, w);
             const x = c.input.mouse.x - r.x - pad.left;
             const row: usize = @intFromFloat(@max(0, (c.input.mouse.y - r.y - pad.top + e.scroll_y) / lh));
-            if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
+            if (c.input.pressed and it.pressed and it.hovered) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.input.click_count == 2);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
+            } else if (secondary) {
+                const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
+                const lo = @min(e.caret, e.anchor);
+                const hi = @max(e.caret, e.anchor);
+                if (at < lo or at >= hi) {
+                    const word = @import("text_selection.zig").wordRange(buffer.text(), at);
+                    e.anchor = word[0];
+                    e.caret = word[1];
+                    e.marked = null;
+                }
             } else if (e.selecting and c.input.down) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
