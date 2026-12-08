@@ -116,8 +116,8 @@ pub const PageDownloadResult = struct {
 };
 
 /// Asynchronous destination handle passed to `PageDownload.decide_destination`.
-/// Call `choose(path)` to save to `path` (replacing any existing file at that
-/// path) or `cancel()` to decline the download. Calling either after the
+/// Call `choose(path)` to save to `path`. An existing file is replaced only
+/// when the download finishes successfully. Call `cancel()` to decline. Calling either after the
 /// download has already settled (including on window close) is a safe no-op.
 pub const PageDownloadDestination = struct {
     id: u64 = 0,
