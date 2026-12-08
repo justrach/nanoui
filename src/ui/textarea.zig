@@ -48,6 +48,11 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
     return out.items;
 }
 
+fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
+    const l = lines[@min(i, lines.len - 1)];
+    return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
+}
+
 /// The line the caret at `pos` is on.
 fn lineAt(lines: []const Line, pos: usize) usize {
     var i: usize = 0;
@@ -164,10 +169,10 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             const x = c.input.mouse.x - r.x - pad.left;
             const row: usize = @intFromFloat(@max(0, (c.input.mouse.y - r.y - pad.top + e.scroll_y) / lh));
             if (c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) {
-                const at = indexOn(c, buffer.text(), style, lines, row, x);
+                const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.input.click_count == 2);
                 textedit.pointerSelect(c, e, buffer.text(), at, true);
             } else if (e.selecting and c.input.down) {
-                const at = indexOn(c, buffer.text(), style, lines, row, x);
+                const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
             }
             if (!c.input.down) e.selecting = false;
