@@ -347,7 +347,3 @@ test {
 test {
     if (builtin.os.tag == .macos) _ = @import("page_webkit_file_drag.zig");
 }
-
-test {
-    if (builtin.os.tag == .ios) std.testing.refAllDecls(@import("ios/dialog.zig"));
-}

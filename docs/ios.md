@@ -115,6 +115,5 @@ The existing path-based `dialog.open` still supports copied documents.
 
 Chunks are borrowed during the worker-thread callback. Return false to
 stop reading. Closing the owner requests cancellation, and completion
-runs after any provider I/O already in progress has returned. Keep the
-callback context and extension list valid until completion, including
-after owner close. The byte limit applies to the complete document.
+runs after any provider I/O already in progress has returned. The reader copies the extension list. Keep the callback context valid
+until completion, including after owner close. The byte limit applies to the complete document.

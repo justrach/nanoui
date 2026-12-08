@@ -18,15 +18,18 @@ pub const Options = struct {
 pub const Request = struct {
     owner: ?*Window,
     options: Options,
+    extensions: std.heap.ArenaAllocator,
     picker: ?dialog.ActiveDocumentPicker = null,
     cancelled: std.atomic.Value(bool) = .init(false),
     url: ?objc.Object = null,
+    coordinator: ?objc.Object = null,
     result: Result = .failed,
 
     pub fn closeOwner(request: *Request) void {
         request.owner = null;
         request.cancelled.store(true, .release);
         if (request.picker) |picker| picker.cancel();
+        if (request.coordinator) |coordinator| objc.msg(void, coordinator, "cancel", .{});
     }
 
     fn work(request: *Request) void {
@@ -44,8 +47,7 @@ pub const Request = struct {
         if (request.cancelled.load(.acquire)) return;
         if (!objc.msg(objc.BOOL, url, "startAccessingSecurityScopedResource", .{})) return;
         defer objc.msg(void, url, "stopAccessingSecurityScopedResource", .{});
-        const coordinator = objc.msg(objc.Object, objc.alloc("NSFileCoordinator"), "initWithFilePresenter:", .{@as(?objc.Object, null)});
-        defer objc.release(coordinator);
+        const coordinator = request.coordinator.?;
         var block = objc.Block(Request, &.{objc.Object}).init(request, read);
         var failure: ?objc.Object = null;
         objc.msg(void, coordinator, "coordinateReadingItemAtURL:options:error:byAccessor:", .{
@@ -96,13 +98,15 @@ pub const Request = struct {
         const done = request.options.on_complete;
         const user = request.options.ctx;
         const result = if (request.cancelled.load(.acquire)) .cancelled else request.result;
+        if (request.coordinator) |coordinator| objc.release(coordinator);
+        request.extensions.deinit();
         std.heap.c_allocator.destroy(request);
         done(user, result);
     }
 };
 
 /// Call from App.soon on the main thread. The window owns the picker and
-/// cancellation. Keep extensions and the callback context valid until on_complete.
+/// cancellation. Keep the callback context valid until on_complete.
 pub fn open(owner: *Window, options: Options) !void {
     if (!objc.isMainThread()) return error.NotMainThread;
     if (owner.closed or !owner.shown) return error.DocumentOwnerUnavailable;
@@ -111,17 +115,23 @@ pub fn open(owner: *Window, options: Options) !void {
     if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null or
         @import("app.zig").App.moving(controller)) return error.DocumentOwnerUnavailable;
 
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    const request = try std.heap.c_allocator.create(Request);
-    request.* = .{ .owner = owner, .options = options };
+    const gpa = std.heap.c_allocator;
+    const request = try gpa.create(Request);
+    errdefer gpa.destroy(request);
+    request.* = .{ .owner = owner, .options = options, .extensions = .init(gpa) };
+    errdefer request.extensions.deinit();
+    const alloc = request.extensions.allocator();
+    const extensions = try alloc.alloc([]const u8, options.extensions.len);
+    for (options.extensions, extensions) |from, *to| to.* = try alloc.dupe(u8, from);
+    request.options.extensions = extensions;
+    try @import("../cf_soon.zig").trySoon(request, pick);
     owner.scoped_document = request;
-    @import("../cf_soon.zig").soon(request, pick);
 }
 
 fn pick(ctx: ?*anyopaque) callconv(.c) void {
     const request: *Request = @ptrCast(@alignCast(ctx.?));
     const owner = request.owner orelse return Request.complete(request);
+    if (!owner.shown) return Request.complete(request);
     const controller = objc.retain(owner.controller orelse return Request.complete(request));
     defer objc.release(controller);
     const pool = objc.Pool.push();
@@ -130,6 +140,7 @@ fn pick(ctx: ?*anyopaque) callconv(.c) void {
         request.result = .cancelled;
         return Request.complete(request);
     };
+    request.coordinator = objc.msg(objc.Object, objc.alloc("NSFileCoordinator"), "initWithFilePresenter:", .{@as(?objc.Object, null)});
     const worker = std.Thread.spawn(.{}, Request.work, .{request}) catch {
         objc.release(request.url.?);
         return Request.complete(request);

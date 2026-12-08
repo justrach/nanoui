@@ -38,10 +38,9 @@ const Wait = struct {
     /// The picked URLs, retained (pickers).
     urls: ?objc.Object = null,
 
-    /// True once answered; false if the scene went first.
-    fn run(w: *Wait) bool {
-        const scene = scene_gone;
-        while (!w.done and scene == scene_gone) _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
+    /// False when the legacy dialog's scene goes away before an answer.
+    fn run(w: *Wait, scene: ?u32) bool {
+        while (!w.done and scenePresent(scene)) _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
         return w.done;
     }
 };
@@ -115,6 +114,10 @@ fn present(a: objc.Object, w: *Wait) Shown {
     return presentFrom(a, w, null);
 }
 
+fn scenePresent(scene: ?u32) bool {
+    return if (scene) |generation| generation == scene_gone else true;
+}
+
 fn presentFrom(a: objc.Object, w: *Wait, fixed: ?objc.Object) Shown {
     // UIKit queues a presentation asked for during a transition: let it
     // end first. Not shown at all rather than queued for after this call,
@@ -132,9 +135,9 @@ fn presentFrom(a: objc.Object, w: *Wait, fixed: ?objc.Object) Shown {
     // this call returns (about 1-2 s in the iOS 26 simulator). Inside a GCD
     // main-queue block it never does, so open dialogs from `App.soon`.
     // Refused only if nothing attaches: no answer would ever come.
-    const scene = scene_gone;
+    const scene: ?u32 = if (fixed == null) scene_gone else null;
     const attach_by = cf.CACurrentMediaTime() + 10;
-    while (!w.done and scene == scene_gone and objc.msg(?objc.Object, a, "presentingViewController", .{}) == null) {
+    while (!w.done and scenePresent(scene) and objc.msg(?objc.Object, a, "presentingViewController", .{}) == null) {
         if (cf.CACurrentMediaTime() > attach_by) {
             // Withdraw the pending presentation so it doesn't appear later
             // with nobody waiting. Should UIKit attach it anyway, its
@@ -149,8 +152,8 @@ fn presentFrom(a: objc.Object, w: *Wait, fixed: ?objc.Object) Shown {
         }
         _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
     }
-    if (scene != scene_gone and !w.done) return .unanswered;
-    const answered = w.run();
+    if (!scenePresent(scene) and !w.done) return .unanswered;
+    const answered = w.run(scene);
     // Windows shown or closed meanwhile waited for it (`App.arrange`).
     if (App.shared()) |app| app.scheduleArrange();
     return if (answered) .answered else .unanswered;

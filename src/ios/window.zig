@@ -54,6 +54,7 @@ pub const Window = struct {
     page: ?*Page = null,
     page_host: ?objc.Object = null,
     pending_req: page_request.PendingState = .{},
+    scoped_document: ?*@import("document_read.zig").Request = null,
     theme: ?ui.Theme = null,
     full_bleed: bool = false,
     /// In a scene of its own on an iPad, beside the app's stack (`scenes.zig`).
@@ -71,7 +72,6 @@ pub const Window = struct {
     /// On screen: the root of the UIWindow, or presented over it.
     shown: bool = false,
     closed: bool = false,
-    scoped_document: ?*@import("document_read.zig").Request = null,
     title: [256:0]u8 = @splat(0),
 
     pub fn create(app: *App, options: Options) !*Window {
@@ -202,13 +202,13 @@ pub const Window = struct {
         // Closed before the screen changes: a frame UIKit runs meanwhile
         // (of the window under it, showing again) may close it too.
         self.closed = true;
-        if (self.scoped_document) |request| request.closeOwner();
         self.wanted = false;
         scenes.closeOwn(self);
         for (self.app.pending_scenes.items, 0..) |w, i| if (w == self) {
             _ = self.app.pending_scenes.orderedRemove(i);
             break;
         };
+        if (self.scoped_document) |request| request.closeOwner();
         self.app.arrange();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.surface) |s| s.destroy();
