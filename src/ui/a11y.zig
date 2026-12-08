@@ -22,6 +22,7 @@ pub const Payload = struct {
     /// On the surface's `gpa`, replaced when they change.
     label: []u8 = &.{},
     value: []u8 = &.{},
+    progress_percent: ?u8 = null,
     hint: []u8 = &.{},
     rect: types.Rect = .{},
     selected: bool = false,
@@ -41,6 +42,7 @@ pub const Payload = struct {
 
     pub fn update(p: *Payload, gpa: std.mem.Allocator, e: access.Element) void {
         p.role = e.role;
+        p.progress_percent = e.progress_percent;
         p.container = e.container;
         p.controls = e.controls;
         p.position = e.position;
@@ -123,6 +125,7 @@ fn elementClass() objc.Class {
             .{ .name = "accessibilitySubrole", .imp = &elemSubrole, .types = "@@:" },
             .{ .name = "accessibilityLabel", .imp = &elemLabel, .types = "@@:" },
             .{ .name = "accessibilityValue", .imp = &elemValue, .types = "@@:" },
+            .{ .name = "accessibilityValueDescription", .imp = &elemValueDescription, .types = "@@:" },
             .{ .name = "accessibilityHelp", .imp = &elemHelp, .types = "@@:" },
             .{ .name = "accessibilityFrame", .imp = &elemFrame, .types = "{CGRect={CGPoint=dd}{CGSize=dd}}@:" },
             .{ .name = "accessibilityPerformPress", .imp = &elemPress, .types = "c@:" },
@@ -222,7 +225,7 @@ pub fn elements(s: *Surface) ?objc.Object {
     for (list.items) |e| {
         h.update(std.mem.asBytes(&e.id));
         h.update(e.label);
-        h.update(e.value);
+        access.hashLayoutValue(&h, e);
         h.update(&.{ @intFromBool(e.selected), @intFromBool(e.enabled) });
         h.update(std.mem.asBytes(&e.container));
         h.update(std.mem.asBytes(&e.position));
@@ -387,6 +390,7 @@ pub fn roleName(role: access.Role, header: bool) []const u8 {
         .text_field => "AXTextField",
         .splitter => "AXSplitter",
         .slider => "AXSlider",
+        .progress_indicator => "AXProgressIndicator",
         .checkbox, .switch_toggle => "AXCheckBox",
         .group => "AXGroup",
         .static_text => "AXStaticText",
@@ -422,12 +426,21 @@ fn elemLabel(obj: objc.Object, _: objc.SEL) callconv(.c) objc.Object {
 
 fn elemValue(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
     const p = payloadOf(obj) orelse return null;
+    if (p.role == .progress_indicator) {
+        const percent = p.progress_percent orelse return null;
+        return objc.msg(objc.Object, objc.class("NSNumber"), "numberWithDouble:", .{@as(f64, @floatFromInt(percent)) / 100});
+    }
     if (p.value.len > 0) return objc.nsString(p.value);
     return switch (p.role) {
         .checkbox, .switch_toggle, .tab, .radio_button => objc.msg(objc.Object, objc.class("NSNumber"), "numberWithBool:", .{if (p.selected) objc.YES else objc.NO}),
         .text_field => objc.nsString(""),
         else => null,
     };
+}
+
+fn elemValueDescription(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
+    const p = payloadOf(obj) orelse return null;
+    return if (p.role == .progress_indicator) objc.nsString(p.value) else null;
 }
 
 fn elemHelp(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
@@ -446,7 +459,7 @@ fn elemFrame(obj: objc.Object, _: objc.SEL) callconv(.c) objc.CGRect {
 
 fn elemPress(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
     const p = payloadOf(obj) orelse return objc.NO;
-    if (!p.enabled or p.surface.dead) return objc.NO;
+    if (!p.enabled or p.surface.dead or p.role == .progress_indicator) return objc.NO;
     p.surface.ctx.a11yPress(p.id);
     p.surface.frame();
     return objc.YES;
@@ -474,7 +487,7 @@ fn step(obj: objc.Object, dir: i8) objc.BOOL {
 fn elemAllowed(obj: objc.Object, _: objc.SEL, s: objc.SEL) callconv(.c) objc.BOOL {
     const p = payloadOf(obj) orelse return objc.NO;
     if (s == objc.sel("accessibilityPerformIncrement") or s == objc.sel("accessibilityPerformDecrement")) return if (p.adjustable) objc.YES else objc.NO;
-    if (s == objc.sel("accessibilityPerformPress")) return if (p.enabled and p.role != .static_text and p.role != .listbox) objc.YES else objc.NO;
+    if (s == objc.sel("accessibilityPerformPress")) return if (p.enabled and p.role != .static_text and p.role != .listbox and p.role != .progress_indicator) objc.YES else objc.NO;
     if (s == objc.sel("accessibilityRows") or s == objc.sel("accessibilitySelectedRows") or s == objc.sel("accessibilitySelectedChildren")) return if (p.role == .listbox) objc.YES else objc.NO;
     if (s == objc.sel("accessibilityIndex")) return if (p.role == .option) objc.YES else objc.NO;
     if (s == objc.sel("accessibilityLinkedUIElements")) return if (p.controls != 0) objc.YES else objc.NO;

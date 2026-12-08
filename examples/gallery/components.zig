@@ -324,8 +324,8 @@ fn progress(s: *State, c: *ui.Context) void {
         defer sec.end();
         const box = ui.div(c).column().w(320).gap(12);
         defer box.end();
-        kit.progress(c, null, .{ .status = .info });
-        kit.progress(c, s.progress, .{ .height = 12 });
+        kit.progress(c, null, .{ .label = "Background activity", .status = .info });
+        kit.progress(c, s.progress, .{ .label = "Task progress", .height = 12 });
         stepper(s, c);
     }
 }
