@@ -34,7 +34,7 @@ pub const DrawStats = struct {
     queued: u8 = 0,
 };
 
-const DoneSlot = struct {
+pub const DoneSlot = struct {
     renderer: *Renderer = undefined,
     log: ?*FrameLog = null,
     record_idx: usize = 0,
@@ -271,7 +271,7 @@ pub const Renderer = struct {
         PresentSlots.presented(slot, objc.msg(f64, drawable, "presentedTime", .{}));
     }
 
-    fn frameDone(slot: *DoneSlot, cmd: objc.Object) void {
+    pub fn frameDone(slot: *DoneSlot, cmd: objc.Object) void {
         if (slot.log) |log| {
             const gpu_s = objc.msg(f64, cmd, "GPUEndTime", .{}) - objc.msg(f64, cmd, "GPUStartTime", .{});
             log.setGpuMs(slot.record_idx, @max(0, gpu_s * 1000));
@@ -345,6 +345,7 @@ pub const Renderer = struct {
     pub const drawTimed = offscreen.drawTimed;
     pub const drawOffscreen = offscreen.drawOffscreen;
     pub const drawOffscreenLinear = offscreen.drawOffscreenLinear;
+    pub const encodeInto = offscreen.encodeInto;
 
     /// A pass drawing into `texture`, cleared to `clear` or keeping it.
     pub fn pass(cmd: objc.Object, texture: objc.Object, clear: ?types.Color) objc.Object {
