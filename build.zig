@@ -237,21 +237,6 @@ pub fn build(b: *std.Build) void {
             signal_tests.dependOn(&run_signal.step);
         }
         test_step.dependOn(signal_tests);
-
-        // A startup alert before `App.run` activates the app: `test` builds it, macOS CI runs it.
-        const alert = b.addExecutable(.{
-            .name = "startup-alert",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/fixtures/startup_alert.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{.{ .name = "nanoui", .module = nanoui }},
-            }),
-            .use_llvm = use_llvm,
-        });
-        alert.use_new_linker = new_linker;
-        test_step.dependOn(&alert.step);
-        b.step("test-startup-alert", "Show a startup alert and answer it from the keyboard (activates the app: CI)").dependOn(&b.addRunArtifact(alert).step);
     }
 
     // The accessibility demo, as VoiceOver reads it.

@@ -61,8 +61,6 @@ jobs:
       - run: sh tools/check-snapshot.sh HEAD
       - run: sh tools/test-hooks.sh
       - run: zig build test
-      # A startup alert before App.run is key (it activates the app: CI only).
-      - run: NANOUI_TEST_NATIVE_ALERT=1 zig build test-startup-alert
       - run: zig build test -Dportable=true
       - run: zig build -Dtarget=x86_64-windows-gnu --prefix zig-out/windows
       # Windows on Arm too: COM's function pointers are aligned there.

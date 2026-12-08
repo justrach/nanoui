@@ -1,7 +1,7 @@
 //! AppKit's launch finished before `App.run` (a dialog's `ensureLaunched`),
 //! hidden: nothing is activated or shown. The alert itself, key and
-//! answered from the keyboard, is checked in macOS CI only
-//! (`tools/fixtures/startup_alert.zig`): it activates the app.
+//! answered from the keyboard, would activate the app, which the developer's
+//! screen forbids and CI's (Finder stays in front) refuses: not tested here.
 const std = @import("std");
 const testing = std.testing;
 const objc = @import("objc.zig");
