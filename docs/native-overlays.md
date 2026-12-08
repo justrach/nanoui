@@ -24,5 +24,6 @@ and dismiss only the top layer. The underlying layer becomes interactive
 and accessible again when the top layer closes.
 
 The offscreen overlay test checks background clicks, Tab containment, semantic visibility, and
-focus restoration for two layers. The collection picker shows the same
-pattern in an example with a focused query and a keyboard shortcut to close.
+focus restoration for two layers. The collection picker shows a focused query
+and a keyboard shortcut to close. Use the overlay test for background
+interaction isolation.
