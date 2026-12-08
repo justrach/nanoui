@@ -147,7 +147,8 @@ pub fn build(b: *std.Build) void {
     const nui_tests = b.addTest(.{ .root_module = nui.root_module });
     b.step("test-nui", "Test nui").dependOn(&b.addRunArtifact(nui_tests).step);
 
-    for (examples) |name| {
+    for (examples ++ .{"presentation-probe"}) |name| {
+        if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
         // macOS and iOS, WebView2 on Windows, WebKitGTK on Linux.

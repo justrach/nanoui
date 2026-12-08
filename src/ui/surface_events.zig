@@ -335,6 +335,9 @@ fn scrollWheel(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) v
     if (took or (wheel and s.visible())) s.scroll.add(dy, cf.CACurrentMediaTime());
     const release_over = !s.ctx.scroll_holding and s.ctx.hasOverscroll();
     if (!took and dx == 0 and !wheel and !release_over) return;
+    if (s.frame_log) |*log| {
+        if (log.pending_input == null) log.pending_input = .{ .kind = .wheel, .received_t = cf.CACurrentMediaTime() };
+    }
     if (s.visible()) {
         in.scroll.x += dx;
         s.requestFrame();

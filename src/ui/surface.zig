@@ -505,10 +505,14 @@ pub const Surface = struct {
             rec.interval_ms = if (fl.last_t > 0) @max(0, (now - fl.last_t) * 1000) else 0;
             rec.sync = sync;
             rec.atlas_reset = atlas_reset;
+            rec.input = fl.pending_input;
             const idx = fl.append(rec);
             const ds = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, fl, idx);
             presented = ds.presented;
-            if (presented) fl.setDraw(idx, ds.drawable_wait_ms, ds.encode_ms, ds.sync, ds.queued) else fl.dropLast();
+            if (presented) {
+                fl.pending_input = null;
+                fl.setDraw(idx, ds.drawable_wait_ms, ds.encode_ms, ds.sync, ds.queued);
+            } else fl.dropLast();
         } else {
             presented = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, null, 0).presented;
         }
