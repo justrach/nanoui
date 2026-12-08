@@ -192,13 +192,17 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     if (takeHandle(s, p)) return;
     // Held still, it selects; on the selection, it carries it (`hold`).
     st.hold_until = clock.now() + hold_seconds;
-    if (keep) return;
+    if (keep) {
+        s.app.wantFrameIn(@floatCast(hold_seconds));
+        return;
+    }
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
     // A text page: wait to see whether the finger scrolls, taps or holds.
     if (scroll_x.wheelOnTop(&s.ctx, p)) {
         st.deferred = true;
+        s.app.wantFrameIn(@floatCast(hold_seconds));
         return;
     }
     s.ctx.pointerDown();
