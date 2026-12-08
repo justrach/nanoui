@@ -151,6 +151,8 @@ pub const FocusedText = struct {
     clause_rect: ?types.Rect = null,
     /// The selection's two ends in order, line-tall, when it has one.
     ends: ?[2]types.Rect = null,
+    /// A viewport that can hide selection handles without losing their geometry.
+    selection_viewport: ?types.Rect = null,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.

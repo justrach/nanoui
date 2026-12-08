@@ -13,6 +13,100 @@ const Field = struct {
     }
 };
 
+test "text area publishes selection endpoints in visual order" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .bare = false, .max_lines = 2 });
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("abc\ndef\nghi");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    s.buf.want_selection = .{ 10, 1 };
+    t.settle(0.1);
+    const f = t.ctx.focused_text.?;
+    const ends = f.ends orelse return error.TestUnexpectedResult;
+    try testing.expect(f.anchor > f.caret);
+    try testing.expectEqual(f.caret_rect.x, ends[0].x);
+    try testing.expectEqual(f.caret_rect.y, ends[0].y);
+    try testing.expectEqual(f.caret_rect.h, ends[0].h);
+    try testing.expectApproxEqAbs(f.caret_rect.h * 2, ends[1].y - ends[0].y, 0.01);
+    // Put the caret at the later endpoint so its row is scrolled into view.
+    s.buf.want_selection = .{ 1, 10 };
+    t.settle(0.1);
+    const scrolled = t.ctx.focused_text.?;
+    const visible_end = scrolled.ends.?[1];
+    try testing.expectEqual(scrolled.caret_rect.y, visible_end.y);
+    try testing.expect(visible_end.y < ends[1].y);
+    const handles = @import("handles.zig").ends(&t.ctx).?;
+    try testing.expect(handles.start == null);
+    try testing.expect(handles.end != null);
+    s.buf.want_caret = 10;
+    t.settle(0.1);
+    try testing.expect(t.ctx.focused_text.?.ends == null);
+}
+
+test "text area handles omit selection ends clipped by an ancestor" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            const clip = ui.div(c).column().w(200).h(32).clip();
+            defer clip.end();
+            _ = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("abc\ndef\nghi");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    s.buf.want_selection = .{ 10, 0 };
+    t.settle(0.1);
+    try testing.expect(t.ctx.focused_text.?.ends != null);
+    const handles = @import("handles.zig").ends(&t.ctx).?;
+    try testing.expect(handles.start != null);
+    try testing.expect(handles.end == null);
+}
+
+test "text area high selection endpoint stays on the selected soft row" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 28 } });
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("0123456789");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    s.buf.want_caret = 0;
+    t.settle(0.1);
+    const y = t.ctx.focused_text.?.caret_rect.y;
+    var boundary: usize = 1;
+    while (boundary < s.buf.text().len) : (boundary += 1) {
+        s.buf.want_caret = boundary;
+        t.frame();
+        if (t.ctx.focused_text.?.caret_rect.y > y) break;
+    }
+    try testing.expect(boundary < s.buf.text().len);
+    s.buf.want_selection = .{ 0, boundary };
+    t.frame();
+    const ends = t.ctx.focused_text.?.ends.?;
+    try testing.expectEqual(y, ends[0].y);
+    try testing.expectEqual(y, ends[1].y);
+}
+
 test "a selection set from outside is replaced by what is typed next" {
     var s: Field = .{};
     defer s.buf.deinit();
