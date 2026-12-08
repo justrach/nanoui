@@ -279,6 +279,7 @@ pub const ButtonOptions = struct {
     /// An SF Symbol shown before the title (alone if the title is empty).
     icon: []const u8 = "",
     /// Enabled buttons can take Tab focus and activate with Return or Space.
+    /// Visible keyboard focus uses the configured `Context.focus_ring`.
     focusable: bool = false,
 };
 

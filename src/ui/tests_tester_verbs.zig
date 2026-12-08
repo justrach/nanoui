@@ -251,13 +251,14 @@ test "button focus: Tab skips disabled and default buttons; Return and Space act
         fn view(s: *@This(), c: *ui.Context) void {
             ui.column(c, .{ .gap = 8, .padding = .all(8) });
             defer ui.end(c);
-            const labels = [_][]const u8{ "Save", "Unavailable", "Default", "Undo" };
-            for (labels, 0..) |label, i| {
-                const button = ui.button(c, label, .{
-                    .disabled = i == 1,
-                    .variant = if (i == 0) .primary else .secondary,
-                    .focusable = i != 2,
-                });
+            const controls = [_]struct { label: []const u8, options: ui.ButtonOptions }{
+                .{ .label = "Save", .options = .{ .variant = .primary, .focusable = true } },
+                .{ .label = "Unavailable", .options = .{ .disabled = true, .focusable = true } },
+                .{ .label = "Default", .options = .{} },
+                .{ .label = "Undo", .options = .{ .focusable = true } },
+            };
+            for (controls, 0..) |control, i| {
+                const button = ui.button(c, control.label, control.options);
                 s.ids[i] = button.id;
                 s.shown[i] = button.focus_visible;
                 if (button.clicked) s.clicks[i] += 1;
@@ -289,10 +290,13 @@ test "button focus: Tab skips disabled and default buttons; Return and Space act
     try testing.expectEqual(buttons.ids[0], t.ctx.focus);
 
     try testing.expect(buttons.shown[0]);
-    try t.clickText("Save");
+    const save = t.findText("Save") orelse return error.TextNotFound;
+    t.down(save.x + save.w / 2, save.y + save.h / 2);
     try testing.expectEqual(buttons.ids[0], t.ctx.focus);
     try testing.expect(!buttons.shown[0]);
     try testing.expect(!try renderHasRing(&t));
+    try testing.expectEqual([4]usize{ 1, 0, 0, 1 }, buttons.clicks);
+    t.up();
 
     t.ctx.input.a11y_press = buttons.ids[1];
     t.frame();
