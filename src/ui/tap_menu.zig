@@ -93,7 +93,7 @@ pub const Tap = struct {
 /// A finger landed at `p`, before it takes a handle: the pointer goes there
 /// and `t` learns what it landed on. True when it is on the selection and
 /// must not press. A field's selection and caret count only with the
-/// finger on the field (hot is the field or the focus): beside a selection
+/// finger on the field, its selection hit target, or the focused control: beside a selection
 /// over lines, a button is pressed, as is one under the caret's reach.
 /// Without a field, the page's selected spans, over nothing interactive.
 pub fn landedOn(t: *Tap, c: *Context, p: types.Point, menu_up: bool) bool {
@@ -101,7 +101,7 @@ pub fn landedOn(t: *Tap, c: *Context, p: types.Point, menu_up: bool) bool {
     c.updateHot();
     if (c.focused_text) |f| {
         // The raw ends: the hit target keeps the tap inside the visible editor.
-        const in_field = c.hot != 0 and (c.hot == f.id or c.hot == c.focus);
+        const in_field = f.ownsHit(c.hot) or (c.hot != 0 and c.hot == c.focus);
         const ends: ?handles.Ends = if (f.ends) |e| .{ .start = e[0], .end = e[1] } else null;
         const caret: ?Caret = if (in_field and ends == null and nearCaret(f.caret_rect, p))
             .{ .id = f.id, .caret = f.caret, .anchor = f.anchor }

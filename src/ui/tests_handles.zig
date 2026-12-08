@@ -302,6 +302,27 @@ test "a tap beside a selection over lines presses what is there" {
     try testing.expect(tap.on_selection);
 }
 
+test "a tap and hold recognize a composing editor's separate hit target" {
+    var s: AreaBeside = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try areaBeside(&t, &s);
+    defer t.deinit();
+    const f = &t.ctx.focused_text.?;
+    f.selection_hit = s.button;
+    f.marked = .{ 0, 3 };
+    const go = t.findText("Go").?;
+    const p: @import("types.zig").Point = .{ .x = go.x + go.w / 2, .y = f.ends.?[0].y + f.ends.?[0].h * 1.5 };
+    var tap: tap_menu.Tap = .{};
+    try testing.expect(tap_menu.landedOn(&tap, &t.ctx, p, false));
+    try testing.expect(handles.overText(&t.ctx));
+    try testing.expect(handles.takeable(&t.ctx));
+    try testing.expect(!t.ctx.input.down);
+    handles.holdPress(&t.ctx);
+    try testing.expect(t.ctx.input.pressed and t.ctx.input.down);
+    try testing.expectEqual(@as(u32, 2), t.ctx.input.click_count);
+}
+
 test "a finger takes a handle only over nothing or its own field" {
     var s: AreaBeside = .{};
     defer s.buf.deinit();

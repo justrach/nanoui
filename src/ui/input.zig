@@ -167,6 +167,11 @@ pub const FocusedText = struct {
     /// Optional hit target for a document editor that exposes a separate
     /// focused text ID to the input method.
     selection_hit: ?u64 = null,
+
+    /// Whether this hit belongs to the field or its separate selection surface.
+    pub fn ownsHit(f: FocusedText, hit: u64) bool {
+        return hit != 0 and (hit == f.id or hit == f.selection_hit);
+    }
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.

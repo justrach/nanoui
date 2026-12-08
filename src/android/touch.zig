@@ -150,8 +150,11 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     // tap shows or hides the edit menu.
     const keep = edit_menu.landed(s, p);
     if (takeHandle(s, p)) return;
-    if (keep) return;
     st.hold_until = clock.now() + hold_seconds;
+    if (keep) {
+        s.app.wantFrameIn(@floatCast(hold_seconds));
+        return;
+    }
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
@@ -171,7 +174,7 @@ pub fn hold(s: *Surface, now: f64) void {
     const c = &s.ctx;
     c.input.mouse = st.last;
     c.updateHot();
-    if (!c.input.down or !handles.overText(c)) return;
+    if ((!c.input.down and !s.edit_menu.tap.on_selection) or !handles.overText(c)) return;
     st.held = true;
     st.taps = 0;
     handles.holdPress(c);

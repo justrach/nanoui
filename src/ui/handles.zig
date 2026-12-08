@@ -97,15 +97,12 @@ pub fn takeable(c: *const Context) bool {
     const hot = c.hot;
     if (hot == 0 or hot == c.focus) return true;
     const f = c.focused_text orelse return false;
-    return hot == f.id or (f.selection_hit != null and hot == f.selection_hit.?);
+    return f.ownsHit(hot);
 }
 
 /// A hold becomes a double press only over a field or selectable text.
 pub fn overText(c: *const Context) bool {
-    if (c.focused_text) |f| {
-        if (c.hot == f.id) return true;
-        if (f.selection_hit) |id| if (c.hot == id) return true;
-    }
+    if (c.focused_text) |f| if (f.ownsHit(c.hot)) return true;
     for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
     return false;
 }
