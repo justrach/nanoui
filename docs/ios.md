@@ -46,6 +46,19 @@ zig build $(sh tools/ios/zig-lib.sh) test-bundle -Dtarget=aarch64-ios-simulator
 
 checks every option on the fixture in `tools/ios/fixture`.
 
+## Choose a Simulator for native acceptance
+
+When more than one Simulator is booted, set `NANOUI_SIMULATOR_DEVICE` to
+the UDID of the device reserved for the test. The `run-*` steps use that
+device for both installation and launch.
+
+```sh
+xcrun simctl list devices booted
+NANOUI_SIMULATOR_DEVICE="$fixture_udid" zig build $(sh tools/ios/zig-lib.sh) run-counter -Dtarget=aarch64-ios-simulator
+```
+
+With the variable unset, the wrapper uses the usual `booted` selector.
+
 ## iOS versions
 
 Zig 0.17 makes iOS 18 the lowest an app runs on unless the target names
