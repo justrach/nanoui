@@ -4,6 +4,8 @@ The same pages macOS shows in WKWebView, in WebKitGTK. The public API does not
 change: `content = .{ .page = ... }`, `app.bind`, `nanoui.Event`, and
 `/nanoui.js` are the same on every platform.
 
+See [page navigation and request policy](page-navigation.md) for backend scope.
+
 ## What you need
 
 **WebKitGTK 2.40 or later**, at run time. Nothing is linked at build time:

@@ -41,11 +41,16 @@ const RecordedReq = struct {
 };
 
 const LoopbackServer = struct {
+    const Response = struct {
+        redirect_to: ?[]const u8 = null,
+        body: []const u8 = "<!doctype html><html><body>ok</body></html>",
+    };
+
     gpa: std.mem.Allocator,
     io: std.Io,
     srv: std.Io.net.Server,
     port: u16,
-    redirect_to: ?[]const u8 = null,
+    response: Response,
     stop: std.atomic.Value(bool) = .init(false),
     mu: std.Io.Mutex = .init,
     reqs: std.ArrayList(RecordedReq) = .empty,
@@ -53,7 +58,7 @@ const LoopbackServer = struct {
     workers: std.ArrayList(std.Thread) = .empty,
     thread: ?std.Thread = null,
 
-    fn init(gpa: std.mem.Allocator, io: std.Io, redirect_to: ?[]const u8) !*LoopbackServer {
+    fn init(gpa: std.mem.Allocator, io: std.Io, response: Response) !*LoopbackServer {
         const s = try gpa.create(LoopbackServer);
         errdefer gpa.destroy(s);
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -63,7 +68,7 @@ const LoopbackServer = struct {
             .io = io,
             .srv = srv,
             .port = srv.socket.address.getPort(),
-            .redirect_to = redirect_to,
+            .response = response,
         };
         s.thread = try std.Thread.spawn(.{}, serveLoop, .{s});
         return s;
@@ -150,26 +155,24 @@ const LoopbackServer = struct {
         const raw = buf[0..used];
         if (raw.len == 0) return;
 
-        const req: RecordedReq = .{ .raw = self.gpa.dupe(u8, raw) catch return };
-        const req_path = req.path();
+        const req_path = (RecordedReq{ .raw = buf[0..used] }).path();
         if (!std.mem.eql(u8, req_path, "/favicon.ico")) {
+            const recorded = self.gpa.dupe(u8, raw) catch return;
             self.mu.lockUncancelable(self.io);
-            self.reqs.append(self.gpa, req) catch self.gpa.free(req.raw);
+            self.reqs.append(self.gpa, .{ .raw = recorded }) catch self.gpa.free(recorded);
             self.mu.unlock(self.io);
-        } else {
-            self.gpa.free(req.raw);
         }
 
         var wbuf: [1024]u8 = undefined;
         var w = stream.writer(self.io, &wbuf);
         if (std.mem.startsWith(u8, req_path, "/redir")) {
-            if (self.redirect_to) |loc| {
+            if (self.response.redirect_to) |loc| {
                 w.interface.print("HTTP/1.1 302 Found\r\nLocation: {s}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{loc}) catch return;
                 w.interface.flush() catch {};
                 return;
             }
         }
-        const body = "<!doctype html><html><body>ok</body></html>";
+        const body = self.response.body;
         w.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
         w.interface.flush() catch {};
     }
@@ -189,6 +192,7 @@ fn freeApp(app: *App) void {
         platform.runFor(0.05);
         @import("ui/surface_wake.zig").sweep();
         app.windows.deinit(app.gpa);
+        app.services.deinit(app.gpa);
         @import("objc.zig").release(app.delegate);
         app.gpa.destroy(app);
     } else if (linux) {
@@ -243,12 +247,12 @@ test "deferred initial load sends 0 requests idle, scoped headers on loadPageReq
     defer if (mac) pool.pop();
 
     const gpa = testing.allocator;
-    const srv_b = try LoopbackServer.init(gpa, testing.io, null);
+    const srv_b = try LoopbackServer.init(gpa, testing.io, .{});
     defer srv_b.deinit();
 
     var redir_target: [128]u8 = undefined;
     const url_landed = try std.fmt.bufPrint(&redir_target, "http://127.0.0.1:{d}/landed", .{srv_b.port});
-    const srv_a = try LoopbackServer.init(gpa, testing.io, url_landed);
+    const srv_a = try LoopbackServer.init(gpa, testing.io, .{ .redirect_to = url_landed });
     defer srv_a.deinit();
 
     const app = try makeHiddenApp(gpa);
@@ -358,7 +362,7 @@ test "macOS docked page supports deferred startup and loadRequest" {
     defer pool.pop();
 
     const gpa = testing.allocator;
-    const srv = try LoopbackServer.init(gpa, testing.io, null);
+    const srv = try LoopbackServer.init(gpa, testing.io, .{});
     defer srv.deinit();
 
     const app = try makeHiddenApp(gpa);
@@ -392,4 +396,65 @@ test "macOS docked page supports deferred startup and loadRequest" {
     const r: RecordedReq = .{ .raw = req };
     try testing.expectEqualStrings("/docked", r.path());
     try testing.expectEqualStrings("Bearer docked-tok", r.headerValue("authorization") orelse "");
+}
+
+const FrameReport = struct {
+    main_url: []const u8,
+    child_url: []const u8,
+    main_calls: usize = 0,
+    child_calls: usize = 0,
+    unexpected_calls: usize = 0,
+
+    pub fn record(self: *FrameReport, call: *nanoui.Call) void {
+        if (std.mem.eql(u8, self.main_url, call.url)) {
+            self.main_calls += 1;
+        } else if (std.mem.eql(u8, self.child_url, call.url)) {
+            self.child_calls += 1;
+        } else {
+            self.unexpected_calls += 1;
+        }
+    }
+};
+
+test "WKWebView reports the sending URL for main frame and cross-origin iframe calls" {
+    if (!mac) return error.SkipZigTest;
+    const pool = @import("objc.zig").Pool.push();
+    defer pool.pop();
+
+    const send =
+        \\<script>
+        \\window.webkit.messageHandlers.nanoui.postMessage('{"t":"call","id":9,"m":"FrameReport.record","a":[]}');
+        \\</script>
+    ;
+    const gpa = testing.allocator;
+    const child = try LoopbackServer.init(gpa, testing.io, .{ .body = "<!doctype html>" ++ send });
+    defer child.deinit();
+    var child_buf: [64]u8 = undefined;
+    const child_url = try std.fmt.bufPrint(&child_buf, "http://127.0.0.1:{d}/child", .{child.port});
+    var page_buf: [512]u8 = undefined;
+    const body = try std.fmt.bufPrint(&page_buf, "<!doctype html>{s}<iframe src=\"{s}\"></iframe>", .{ send, child_url });
+    const main = try LoopbackServer.init(gpa, testing.io, .{ .body = body });
+    defer main.deinit();
+    var main_buf: [64]u8 = undefined;
+    const main_url = try std.fmt.bufPrint(&main_buf, "http://127.0.0.1:{d}/main", .{main.port});
+
+    const app = try makeHiddenApp(gpa);
+    defer freeApp(app);
+    var report: FrameReport = .{ .main_url = main_url, .child_url = child_url };
+    try app.bind(&report);
+    const win = try app.newWindow(.{ .title = "Frame source test", .content = .{ .page = .{
+        .private = true,
+        .defer_initial_load = true,
+    } } });
+    try win.loadPageRequest(.{ .url = main_url, .headers = &.{.{ .name = "X-Test-Scope", .value = "top" }} });
+
+    const end = clock.now() + 15;
+    while ((report.main_calls == 0 or report.child_calls == 0) and report.unexpected_calls == 0 and clock.now() < end)
+        platform.runFor(0.01);
+    try testing.expectEqual(@as(usize, 1), report.main_calls);
+    try testing.expectEqual(@as(usize, 1), report.child_calls);
+    try testing.expectEqual(@as(usize, 0), report.unexpected_calls);
+    const req = child.getCopy(0) orelse return error.MissingChildRequest;
+    defer gpa.free(req);
+    try testing.expectEqual(@as(?[]const u8, null), (RecordedReq{ .raw = req }).headerValue("x-test-scope"));
 }

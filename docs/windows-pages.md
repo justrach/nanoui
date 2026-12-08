@@ -4,6 +4,8 @@ The same pages macOS shows in WKWebView, in Microsoft Edge's WebView2. The
 public API does not change: `content = .{ .page = ... }`, `app.bind`,
 `nanoui.Event`, and `/nanoui.js` are the same on both.
 
+See [page navigation and request policy](page-navigation.md) for backend scope.
+
 ## What you need
 
 - The **WebView2 Evergreen Runtime**. Windows 11 has it; Windows 10 usually
