@@ -145,6 +145,14 @@ fn invoke(env: Env, comptime sig: []const u8, comptime static: bool, target: Obj
     return if (R == bool) r != 0 else r;
 }
 
+/// Whether an instance has the method, including inherited methods.
+pub fn hasMethod(env: Env, obj: Object, name: [*:0]const u8, sig: [*:0]const u8) bool {
+    if (obj == null) return false;
+    const cls = classOf(env, obj);
+    defer deleteLocal(env, cls);
+    return methodId(env, cls, false, name, sig) != null;
+}
+
 /// Calls `obj.name(args)`; null if it threw (or there's no such method).
 pub fn call(env: Env, obj: Object, name: [*:0]const u8, comptime sig: [:0]const u8, args: []const Value) ?Return(sig) {
     if (obj == null) return null;

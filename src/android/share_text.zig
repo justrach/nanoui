@@ -2,7 +2,6 @@
 const std = @import("std");
 const activity = @import("activity.zig");
 const jni = @import("jni.zig");
-const App = @import("app.zig").App;
 const Window = @import("window.zig").Window;
 
 pub const Result = enum { selected, dismissed, failed, owner_closed };
@@ -27,6 +26,9 @@ const Share = struct {
 
 var next_serial: u32 = 0;
 var pending: ?Share = null;
+/// Upper bits identify the one request Java may answer. The low two bits
+/// are zero until that request's first result is ready.
+var answer: std.atomic.Value(u64) = .init(0);
 
 pub fn show(window: *Window, text: []const u8, ctx: ?*anyopaque, done: Done) !void {
     if (!activity.onAppThread()) return error.NotAppThread;
@@ -35,6 +37,7 @@ pub fn show(window: *Window, text: []const u8, ctx: ?*anyopaque, done: Done) !vo
     if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidShareText;
     const env = activity.env orelse return error.ShareUnavailable;
     const host = (activity.activity orelse return error.ShareUnavailable).clazz;
+    if (!jni.hasMethod(env, host, "nanouiCancelShare", "(I)V")) return error.ShareUnavailable;
     const methods = [_]jni.NativeMethod{
         .{ .name = "nanouiShareAnswered", .signature = "(II)V", .func = @ptrCast(&answered) },
     };
@@ -45,12 +48,15 @@ pub fn show(window: *Window, text: []const u8, ctx: ?*anyopaque, done: Done) !vo
     defer frame.pop();
     const java_text = jni.string(env, text) orelse return error.ShareUnavailable;
     const serial = std.math.add(u32, next_serial, 1) catch return error.ShareIdsExhausted;
-    if (serial > std.math.maxInt(usize) >> 2) return error.ShareIdsExhausted;
     next_serial = serial;
+    answer.store(@as(u64, serial) << 2, .release);
     const accepted = jni.call(env, host, "nanouiShareText", "(Ljava/lang/String;I)Z", &.{
         jni.ref(java_text), jni.int(@bitCast(serial)),
     }) orelse false;
-    if (!accepted) return error.ShareUnavailable;
+    if (!accepted) {
+        answer.store(0, .release);
+        return error.ShareUnavailable;
+    }
     pending = .{ .owner = window, .serial = serial, .ctx = ctx, .done = done };
 }
 
@@ -58,6 +64,7 @@ pub fn ownerClosed(window: *Window) ?Completion {
     const share = pending orelse return null;
     if (share.owner != window) return null;
     pending = null;
+    answer.store(0, .release);
     if (activity.env) |env| {
         if (activity.activity) |host| {
             _ = jni.call(env, host.clazz, "nanouiCancelShare", "(I)V", &.{jni.int(@bitCast(share.serial))});
@@ -67,22 +74,27 @@ pub fn ownerClosed(window: *Window) ?Completion {
 }
 
 fn answered(_: jni.Env, _: jni.Object, serial: i32, status: i32) callconv(.c) void {
-    // Encode the response by value. It may be queued when the window closes.
     if (status < 0 or status > 2) return;
     const id: u32 = @bitCast(serial);
-    if (id == 0 or id > std.math.maxInt(usize) >> 2) return;
-    const value = (@as(usize, id) << 2) | @as(usize, @intCast(status));
-    _ = App.onMain(@ptrFromInt(value), deliver);
+    if (id == 0) return;
+    const waiting = @as(u64, id) << 2;
+    const ready = waiting | @as(u64, @intCast(status + 1));
+    if (answer.cmpxchgStrong(waiting, ready, .release, .monotonic) == null)
+        activity.wake();
 }
 
-fn deliver(ctx: ?*anyopaque) callconv(.c) void {
-    const value = @intFromPtr(ctx);
+/// Called on the app thread when the Activity looper returns.
+pub fn drain() void {
+    const value = answer.load(.acquire);
+    const status = value & 3;
+    if (status == 0) return;
     const share = pending orelse return;
     if (share.serial != value >> 2) return;
+    answer.store(0, .release);
     pending = null;
-    const result: Result = switch (value & 3) {
-        0 => .dismissed,
-        1 => .selected,
+    const result: Result = switch (status) {
+        1 => .dismissed,
+        2 => .selected,
         else => .failed,
     };
     share.done(share.ctx, result);
