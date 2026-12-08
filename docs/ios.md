@@ -70,6 +70,28 @@ own scene goes on the stack like any other, so the same code runs on both.
 Closing the window in the system's UI closes it in the app, through `on_close`.
 Dialogs present on the active scene and `⌘W` closes the focused scene's window (or the topmost stacked window on the first scene).
 
+## Opening URLs
+
+`nanoui.shell.openUrl` hands a URL to the system and returns before iOS has
+said whether any app took it: true means only that the URL was well formed.
+`nanoui.shell.openUrlResult` waits for the answer:
+
+```zig
+nanoui.shell.openUrlResult("mailto:hi@example.com", &state, mailOpened);
+
+fn mailOpened(ctx: ?*anyopaque, opened: bool) void {
+    const state: *State = @ptrCast(@alignCast(ctx.?));
+    if (!opened) state.copyAddressInstead(); // no mail app
+}
+```
+
+`done` is called once, on the main thread: on iOS after the call returns, from
+UIKit's completion handler (before it, for a malformed URL). On the other
+platforms `done` gets what `openUrl` returns, before `openUrlResult` returns:
+on Android false when no app takes the intent, on Linux whether `xdg-open`
+started.
+`ctx` is the caller's and must outlive the call to `done`.
+
 ## Release debug symbols
 
 Use `ios.appWithSymbols` to get the bundle and its optional dSYM. Install the

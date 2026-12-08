@@ -213,6 +213,8 @@ test {
     _ = @import("ios/key_repeat.zig");
     _ = @import("basics/kv_file.zig");
     _ = @import("http.zig");
+    // `shell.openUrlResult`'s answer, handed over once.
+    _ = @import("open_url.zig");
     _ = haptics;
     _ = location;
     _ = map;
@@ -250,6 +252,7 @@ test {
             plat.desktop,
             plat.fdwatch,
         }) |m| std.testing.refAllDecls(m);
+        std.testing.refAllDecls(plat.desktop.shell);
         if (builtin.os.tag == .windows) {
             _ = @import("windows/d3d.zig");
             _ = @import("windows/tests_surface.zig");
