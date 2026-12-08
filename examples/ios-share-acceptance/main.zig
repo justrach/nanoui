@@ -14,7 +14,7 @@ const Probe = struct {
     host: ?objc.Object = null,
     first_sheet: ?objc.Object = null,
     first_completed: bool = false,
-    started: bool = false,
+    attach_checks: u8 = 0,
     calls: usize = 0,
     result: ?nano.shell.ShareTextResult = null,
     on_main: bool = false,
@@ -23,16 +23,25 @@ const Probe = struct {
     fn view(self: *Probe, c: *ui.Context) void {
         const panel = ui.div(c).column().p(20).gap(12);
         defer panel.end();
-        if (self.automatic and !self.started) {
-            self.started = true;
-            nano.App.soon(self, share);
-        }
         if (ui.button(c, "Share sample text", .{}).clicked) nano.App.soon(self, share);
         if (ui.button(c, "Share and close the owner", .{}).clicked) {
             self.automatic = true;
             nano.App.soon(self, share);
         }
         ui.label(c, "Check selection or dismiss the share sheet.");
+    }
+
+    fn waitForOwner(ctx: ?*anyopaque) callconv(.c) void {
+        const self: *Probe = @ptrCast(@alignCast(ctx.?));
+        const owner = self.window orelse return fail("Share owner is missing");
+        if (owner.isFocused()) {
+            self.attach_checks = 0;
+            nano.App.soon(self, share);
+            return;
+        }
+        self.attach_checks += 1;
+        if (self.attach_checks == 100) return fail("Share owner did not become active");
+        nano.App.after(100, self, waitForOwner);
     }
 
     fn share(ctx: ?*anyopaque) callconv(.c) void {
@@ -84,7 +93,7 @@ const Probe = struct {
         self.host = null;
         owner.app.attach(host);
         objc.release(host);
-        nano.App.after(500, self, share);
+        nano.App.after(500, self, waitForOwner);
     }
 
     fn fail(message: []const u8) void {
@@ -131,5 +140,6 @@ pub fn main(init: std.process.Init) !void {
     defer app.destroy();
     var probe: Probe = .{ .automatic = automatic, .detach_scene = detach_scene, .reconnect = reconnect };
     probe.window = try app.newWindow(.{ .title = "Share Acceptance", .content = .{ .view = .init(&probe, Probe.view) } });
+    if (automatic) nano.App.after(100, &probe, Probe.waitForOwner);
     try app.run();
 }
