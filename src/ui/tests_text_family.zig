@@ -30,6 +30,31 @@ fn add(family: []const u8, advance: u16, o: ui.FontFaceOptions) !void {
     try ui.registerFontFace(gpa, opts);
 }
 
+test "CJK glyphs keep their weight when the same text is shaped repeatedly" {
+    var s: Blank = .{};
+    var t = try tester(&s);
+    defer t.deinit();
+    defer ui.unregisterFontFamilies("family-cjk-weight");
+    const gpa = testing.allocator;
+    const bytes = try testfont.build(gpa, .{ .family = "CJK Weight", .advance = 1000, .ranges = &.{.{ 0x4e00, 0x9fff }} });
+    defer gpa.free(bytes);
+    try ui.registerFontFace(gpa, .{ .family = "family-cjk-weight", .bytes = bytes, .weight = .{ 100, 900 } });
+    t.text.syncFonts();
+
+    const bold = t.text.layout("你好", .{ .size = 20, .family = "family-cjk-weight", .weight = .bold });
+    const light = t.text.layout("你好", .{ .size = 20, .family = "family-cjk-weight", .weight = .light });
+    try testing.expect(bold.glyphs.len == 2);
+    try testing.expect(light.glyphs.len == 2);
+    try testing.expect(bold.glyphs[0].font != light.glyphs[0].font);
+
+    if (@hasField(@TypeOf(t.text.*), "db")) {
+        _ = t.text.db.fallback(0x4f60, 700);
+        try testing.expectEqual(@as(usize, 1), t.text.db.found.count());
+        _ = t.text.db.fallback(0x4f60, 300);
+        try testing.expectEqual(@as(usize, 2), t.text.db.found.count());
+    }
+}
+
 test "a text is in the first family of its list that exists" {
     var s: Blank = .{};
     var t = try tester(&s);
