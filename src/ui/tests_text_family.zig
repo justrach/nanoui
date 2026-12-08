@@ -307,3 +307,75 @@ test "an installed family and the generic names find fonts on a Mac" {
 test {
     _ = registry;
 }
+
+test "wrapped text aligns each line within its assigned width" {
+    const Scene = struct {
+        text_align: ui.TextAlign = .start,
+        fn view(s: *@This(), c: *ui.Context) void {
+            ui.text(c, "WWWW\nI", .{ .wrap = true, .text_align = s.text_align });
+        }
+        fn starts(t: *const ui.Tester) [2]f32 {
+            const glyph = @import("gpu.zig").Kind.text;
+            var out: [2]f32 = @splat(std.math.inf(f32));
+            var first_y: ?f32 = null;
+            for (t.instances.items) |i| {
+                if (i.kind != glyph) continue;
+                if (first_y == null) first_y = i.rect[1];
+                const line: usize = if (i.rect[1] > first_y.? + 5) 1 else 0;
+                out[line] = @min(out[line], i.rect[0]);
+            }
+            return out;
+        }
+    };
+    var scene: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 125, .height = 80, .scale = 1 });
+    defer t.deinit();
+    const start = Scene.starts(&t);
+    scene.text_align = .center;
+    t.frame();
+    const center = Scene.starts(&t);
+    scene.text_align = .end;
+    t.frame();
+    const end = Scene.starts(&t);
+    for (0..2) |line| {
+        try testing.expect(end[line] > center[line] and center[line] > start[line]);
+        try testing.expectApproxEqAbs((end[line] - start[line]) / 2, center[line] - start[line], 1.0);
+    }
+    try testing.expect(end[1] - start[1] > end[0] - start[0]);
+}
+
+test "the painted width aligns a rich ellipsized line" {
+    const Scene = struct {
+        align_end: bool = false,
+        fn view(s: *@This(), c: *ui.Context) void {
+            ui.richText(c, "Variable width\nThe next line", &.{.{ .start = 0, .end = 14, .mono = true }}, .{
+                .wrap = true,
+                .max_lines = 1,
+                .text_align = if (s.align_end) .end else .start,
+            });
+        }
+        fn left(t: *const ui.Tester) f32 {
+            const glyph = @import("gpu.zig").Kind.text;
+            var x = std.math.inf(f32);
+            for (t.instances.items) |i| if (i.kind == glyph) {
+                x = @min(x, i.rect[0]);
+            };
+            return x;
+        }
+    };
+    var scene: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&scene, Scene.view), .{ .width = 210, .height = 70, .scale = 1 });
+    defer t.deinit();
+    const start = Scene.left(&t);
+    scene.align_end = true;
+    t.frame();
+    const n = for (t.ctx.nodes.items) |node| {
+        if (node.content == .text) break node;
+    } else return error.MissingText;
+    const painted = n.content.text;
+    const line = painted.lines[0];
+    const shaped = text_mod.rich.layout(t.text, painted.str[line.start..line.end], painted.style, painted.spans, line.start);
+    try testing.expectApproxEqAbs(n.rect.w - shaped.width, Scene.left(&t) - start, 1.0);
+}
