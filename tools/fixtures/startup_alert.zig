@@ -21,7 +21,7 @@ const cf = struct {
 };
 
 /// Seconds an alert may take to become key before it is given up.
-const limit = 20.0;
+const limit = 10.0;
 
 fn sharedApp() objc.Object {
     return objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
@@ -56,11 +56,29 @@ const Press = struct {
         }
         if (cf.CFAbsoluteTimeGetCurrent() - p.start > limit) {
             p.timed_out = true;
+            report(nsapp);
             cf.CFRunLoopTimerInvalidate(timer);
             objc.msg(void, nsapp, "abortModal", .{});
         }
     }
 };
+
+/// Why an alert never became key: the app's state and the one in front.
+fn report(nsapp: objc.Object) void {
+    const modal = objc.msg(?objc.Object, nsapp, "modalWindow", .{});
+    const ws = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
+    const front = objc.msg(?objc.Object, ws, "frontmostApplication", .{});
+    const front_name = if (front) |f| objc.fromNSString(objc.msg(?objc.Object, f, "localizedName", .{})) else "none";
+    std.debug.print("startup alert: active {}, policy {d}, modal {}, visible {}, key {}, key window {}, front {s}\n", .{
+        objc.msg(objc.BOOL, nsapp, "isActive", .{}),
+        objc.msg(objc.NSInteger, nsapp, "activationPolicy", .{}),
+        modal != null,
+        if (modal) |w| objc.msg(objc.BOOL, w, "isVisible", .{}) else false,
+        if (modal) |w| objc.msg(objc.BOOL, w, "isKeyWindow", .{}) else false,
+        objc.msg(?objc.Object, nsapp, "keyWindow", .{}) != null,
+        front_name,
+    });
+}
 
 /// Shows a Retry/Cancel alert, presses `p`'s key in it, and returns the button.
 fn ask(p: *Press) !usize {
