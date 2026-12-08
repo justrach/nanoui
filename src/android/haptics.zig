@@ -18,7 +18,7 @@ fn perform(ctx: ?*anyopaque, env: jni.Env) void {
     const view = (jni.call(env, window, "getDecorView", "()Landroid/view/View;", &.{}) orelse return) orelse return;
     const effect: Effect = @fromBackingInt(@as(i32, @intCast(@intFromPtr(ctx) - 1)));
     // The one-argument call honors both view and system touch-feedback settings.
-    const use_fallback = effect != .long_press and a.sdkVersion >= 30 and coarseFeedback(env, a.clazz);
+    const use_fallback = effect != .long_press and a.sdkVersion >= model.effect_support_api and coarseFeedback(env, a.clazz);
     const requested = model.constant(if (use_fallback) .long_press else effect, a.sdkVersion);
     _ = jni.call(env, view, "performHapticFeedback", "(I)Z", &.{jni.int(requested)});
 }
@@ -34,12 +34,11 @@ fn coarseFeedback(env: jni.Env, act: jni.Object) bool {
     // VibrationEffect's click, double-click and tick. A device that explicitly
     // reports all three unsupported may drop the corresponding view effects
     // after accepting the request. Its long-press feedback can still work.
-    const effects = jni.newIntArray(env, &.{ 0, 1, 2 }) orelse return false;
+    const effects = jni.newIntArray(env, &model.standard_vibration_effects) orelse return false;
     const result = (jni.call(env, vibrator, "areEffectsSupported", "([I)[I", &.{jni.ref(effects)}) orelse return false) orelse return false;
-    var support: [3]i32 = undefined;
+    var support: [model.standard_vibration_effects.len]i32 = undefined;
     if (!jni.readIntArray(env, result, &support)) return false;
-    const unsupported = 2; // Vibrator.VIBRATION_EFFECT_SUPPORT_NO.
-    const coarse = support[0] == unsupported and support[1] == unsupported and support[2] == unsupported;
+    const coarse = model.needsCoarseFeedback(support);
     coarse_feedback = coarse;
     return coarse;
 }
