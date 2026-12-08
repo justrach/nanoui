@@ -445,6 +445,14 @@ pub fn Options(comptime Window: type) type {
         /// menu. For a sidebar or a utility window that belongs to another
         /// application.
         skip_taskbar: bool = false,
+        /// Native UI, macOS: the drawable's share of the display's pixels,
+        /// each way, from 0.25 to 1. Below 1 the view is drawn with fewer
+        /// pixels and the system scales it up as it shows it: less for the
+        /// GPU to fill on a large or high-density display, at the cost of
+        /// sharpness. A window that is full screen and opaque is scaled by
+        /// the display itself. `Window.setRenderScale` changes it later;
+        /// other systems draw every pixel.
+        render_scale: f32 = 1,
         /// Native UI's colors, fixed; the system's light or dark when null.
         theme: ?ui.Theme = null,
         /// Where the window opens, in screen points from the primary screen's

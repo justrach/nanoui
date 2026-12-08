@@ -458,6 +458,12 @@ pub const Window = struct {
         return .{ s.size.w, s.size.h };
     }
 
+    /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
+    pub fn setRenderScale(_: *Window, _: f32) void {}
+    pub fn renderScale(_: *Window) f32 {
+        return 1;
+    }
+
     pub fn setMinSize(self: *Window, width: f64, height: f64) void {
         self.min_width = width;
         self.min_height = height;

@@ -267,6 +267,11 @@ pub const Window = struct {
     pub fn setPosition(_: *Window, _: f64, _: f64) void {}
     pub fn center(_: *Window) void {}
     pub fn setMinSize(_: *Window, _: f64, _: f64) void {}
+    /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
+    pub fn setRenderScale(_: *Window, _: f32) void {}
+    pub fn renderScale(_: *Window) f32 {
+        return 1;
+    }
     pub fn setResizable(_: *Window, _: bool) void {}
     pub fn setAlwaysOnTop(_: *Window, _: bool) void {}
     pub fn setOpacity(_: *Window, _: f64) void {}
