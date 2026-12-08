@@ -81,13 +81,14 @@ test "a dialog before App.run finishes launching once; run still runs, and AppKi
     objc.msg(void, nsapp, "setDelegate:", .{app.delegate});
     defer objc.msg(void, nsapp, "setDelegate:", .{@as(?objc.Object, null)});
     launch.ensureLaunched();
-    // AppKit completed the launch and told the delegate, which did the work.
+    // The launch's work is done. AppKit has told the delegate (macOS 27),
+    // or will with `run`'s first event (macOS 15).
     try testing.expect(app.launch.finished and app.launch.handled);
-    try testing.expectEqual(@as(u32, 1), app.launch.notices);
-    try testing.expectEqual(launch.Step.again, launch.decide(app));
+    const early = app.launch.notices;
+    try testing.expect(early <= 1);
     // A second dialog sends nothing again.
     launch.ensureLaunched();
-    try testing.expectEqual(@as(u32, 1), app.launch.notices);
+    try testing.expectEqual(early, app.launch.notices);
 
     Loop.app = app;
     Loop.turns = 0;

@@ -35,11 +35,14 @@ const Press = struct {
     start: f64 = 0,
     pressed: bool = false,
     timed_out: bool = false,
+    ticks: u32 = 0,
 
     fn tick(timer: *anyopaque, info: ?*anyopaque) callconv(.c) void {
         const p: *Press = @ptrCast(@alignCast(info));
         const nsapp = sharedApp();
         if (p.pressed) return;
+        p.ticks += 1;
+        if (p.ticks % 20 == 0) report(nsapp, "alert");
         if (objc.msg(?objc.Object, nsapp, "modalWindow", .{})) |w| {
             if (objc.msg(objc.BOOL, nsapp, "isActive", .{}) and objc.msg(objc.BOOL, w, "isKeyWindow", .{})) {
                 p.pressed = true;
@@ -56,7 +59,6 @@ const Press = struct {
         }
         if (cf.CFAbsoluteTimeGetCurrent() - p.start > limit) {
             p.timed_out = true;
-            report(nsapp);
             cf.CFRunLoopTimerInvalidate(timer);
             objc.msg(void, nsapp, "abortModal", .{});
         }
@@ -64,12 +66,16 @@ const Press = struct {
 };
 
 /// Why an alert never became key: the app's state and the one in front.
-fn report(nsapp: objc.Object) void {
+fn report(nsapp: objc.Object, phase: []const u8) void {
     const modal = objc.msg(?objc.Object, nsapp, "modalWindow", .{});
     const ws = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
     const front = objc.msg(?objc.Object, ws, "frontmostApplication", .{});
     const front_name = if (front) |f| objc.fromNSString(objc.msg(?objc.Object, f, "localizedName", .{})) else "none";
-    std.debug.print("startup alert: active {}, policy {d}, modal {}, visible {}, key {}, key window {}, front {s}\n", .{
+    const cur = objc.msg(objc.Object, objc.class("NSRunningApplication"), "currentApplication", .{});
+    std.debug.print("startup alert {s}: notices {d}, launched {}, active {}, policy {d}, modal {}, visible {}, key {}, key window {}, front {s}\n", .{
+        phase,
+        if (Loop.app) |a| a.launch.notices else 0,
+        objc.msg(objc.BOOL, cur, "isFinishedLaunching", .{}),
         objc.msg(objc.BOOL, nsapp, "isActive", .{}),
         objc.msg(objc.NSInteger, nsapp, "activationPolicy", .{}),
         modal != null,
@@ -104,6 +110,8 @@ const Loop = struct {
         const a = app orelse return;
         turns += 1;
         if (a.launch.notices == 0 and turns < 500) return objc.dispatchAfter(10 * std.time.ns_per_ms, null, turn);
+        if (turns % 50 == 0) report(sharedApp(), "run");
+        if (turns < 300) return objc.dispatchAfter(10 * std.time.ns_per_ms, null, turn);
         a.quit();
     }
 };
@@ -116,17 +124,23 @@ pub fn main(init: std.process.Init) !void {
     const app = try nano.App.create(init, .{ .name = "Startup alert", .quit_on_last_window_closed = false });
     defer app.destroy();
 
+    Loop.app = app;
+    var failed: ?anyerror = null;
     var enter: Press = .{ .code = 36, .chars = "\r" };
-    if (try ask(&enter) != 0) return error.ReturnMissedDefault;
-    var escape: Press = .{ .code = 53, .chars = "\x1b" };
-    if (try ask(&escape) != 1) return error.EscapeMissedCancel;
+    if (ask(&enter)) |b| {
+        if (b != 0) failed = error.ReturnMissedDefault;
+    } else |e| failed = e;
+    if (failed == null) {
+        var escape: Press = .{ .code = 53, .chars = "\x1b" };
+        if (try ask(&escape) != 1) return error.EscapeMissedCancel;
+    }
     if (!app.launch.handled) return error.LaunchNotDone;
 
-    Loop.app = app;
     defer Loop.app = null;
     objc.dispatchMain(null, Loop.turn);
     try app.run();
     std.debug.print("startup alert: key, answered; launch notices {d}, loop turns {d}\n", .{ app.launch.notices, Loop.turns });
+    if (failed) |e| return e;
     if (Loop.turns == 0) return error.LoopNeverRan;
     if (app.launch.notices != 1) return error.LaunchNoticeCount;
 }
