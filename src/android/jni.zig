@@ -256,6 +256,22 @@ pub fn newStringArray(env: Env, n: i32) Object {
     return if (failed(env)) null else r;
 }
 
+pub fn newIntArray(env: Env, values: []const i32) Object {
+    const n: i32 = @intCast(values.len);
+    const array = at(env, 179, *const fn (Env, i32) callconv(.c) Object)(env, n);
+    if (failed(env) or array == null) return null;
+    at(env, 211, *const fn (Env, Object, i32, i32, [*]const i32) callconv(.c) void)(env, array, 0, n, values.ptr);
+    if (!failed(env)) return array;
+    deleteLocal(env, array);
+    return null;
+}
+
+pub fn readIntArray(env: Env, array: Object, values: []i32) bool {
+    if (array == null or arrayLength(env, array) != values.len) return false;
+    at(env, 203, *const fn (Env, Object, i32, i32, [*]i32) callconv(.c) void)(env, array, 0, @intCast(values.len), values.ptr);
+    return !failed(env);
+}
+
 pub fn setArrayElement(env: Env, array: Object, i: i32, value: Object) void {
     at(env, 174, *const fn (Env, Object, i32, Object) callconv(.c) void)(env, array, i, value);
     _ = failed(env);
