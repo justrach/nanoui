@@ -147,16 +147,7 @@ pub fn pushOp(s: *Surface, op: ctx_mod.TextOp) void {
 }
 
 fn push(s: *Surface, op: ctx_mod.TextOp) void {
-    const st = &s.keys;
-    st.ops.append(s.gpa, op) catch return;
-    s.ctx.input.ops = st.ops.items;
-    st.text.editing = true;
-    s.frame();
-    if (s.dead) return;
-    st.text.editing = false;
-    s.ctx.input.ops = &.{};
-    st.ops.clearRetainingCapacity();
-    _ = st.arena.reset(.retain_capacity);
+    textinput.apply(s, &.{op});
 }
 
 fn dupe(s: *Surface, str: []const u8) []const u8 {
