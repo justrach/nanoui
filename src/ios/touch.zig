@@ -143,6 +143,7 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         return pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
     // On the selection a finger presses nothing, so the selection stays: its
     // tap shows the menu, and holding still selects a word as anywhere.
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     const keep = selecting.landed(s, p);
     if (selecting.takeHandle(s, p)) return;
     selecting.pressed(s);
@@ -150,7 +151,6 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
-    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     if (scroll_x.wheelOnTop(&s.ctx, p) and objc.msg(objc.NSUInteger, all, "count", .{}) == 1) {
         st.deferred = true;
         return;
@@ -275,7 +275,7 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
             // The press becomes a scroll: released away from what it pressed.
             if (st.deferred) {
                 st.deferred = false;
-            } else if (!st.stopper) {
+            } else if (!st.stopper and s.ctx.input.down) {
                 s.ctx.input.mouse = away;
                 s.ctx.updateHot();
                 s.ctx.pointerUp();

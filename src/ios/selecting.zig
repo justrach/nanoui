@@ -113,6 +113,7 @@ fn waited(ctx: ?*anyopaque) callconv(.c) void {
     const t = &s.touch;
     if (t.finger == null or t.second != null or t.scrolling or t.stopper) return;
     if (@abs(t.last.x - t.start.x) > drift or @abs(t.last.y - t.start.y) > drift) return;
+    if (t.deferred and !@import("../ui/scroll_x.zig").sameWheeler(&s.ctx, t.start, t.wheel_owner)) return;
     @import("touch.zig").pressDeferred(s);
     if (s.dead) return;
     select(s, t.last);
