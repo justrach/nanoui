@@ -54,10 +54,12 @@ device for both installation and launch.
 
 ```sh
 xcrun simctl list devices booted
+fixture_udid="paste-the-fixture-device-UDID"
 NANOUI_SIMULATOR_DEVICE="$fixture_udid" zig build $(sh tools/ios/zig-lib.sh) run-counter -Dtarget=aarch64-ios-simulator
 ```
 
-With the variable unset, the wrapper uses the usual `booted` selector.
+With the variable unset, the wrapper resolves `booted` once and uses that
+Simulator for the entire run.
 An empty value is rejected before the wrapper installs anything.
 
 ## iOS versions
