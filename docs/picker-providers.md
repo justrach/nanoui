@@ -11,7 +11,10 @@ When a committed query changes, give the request a new revision and copy
 the query into storage the provider owns. Show Loading while it is
 pending. A callback hands its revision and results to the view owner on
 the UI thread. Accept the reply only if the picker is still open and the
-revision matches the current request. Release the reply either way.
+revision matches the current request. On acceptance, take ownership of
+its rows or copy any rows that the UI will keep. Release the previous
+list when replacing it, and release a stale reply immediately. Never
+retain a slice after returning its storage to the provider.
 
 A successful reply can show matches or No results. A failed reply can
 show an error and offer Retry, which starts a new revision. Closing the
