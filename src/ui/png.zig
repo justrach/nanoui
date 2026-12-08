@@ -120,6 +120,16 @@ test "public PNG decoder owns its pixels and reports allocation failure" {
         return error.MissingEndAccepted;
     } else |err| try std.testing.expectEqual(error.Corrupt, err);
 
+    // The encoder writes RGBA with PNG compression and filter method 0.
+    for ([_]usize{ 26, 27 }) |method| {
+        encoded[method] = 1;
+        try std.testing.expectError(error.Unsupported, decode(gpa, encoded));
+        encoded[method] = 0;
+    }
+    encoded[25] = 3; // Indexed mode requires a palette before IDAT.
+    try std.testing.expectError(error.Corrupt, decode(gpa, encoded));
+    encoded[25] = 6;
+
     // IHDR starts with the big-endian width; the decoder caps dimensions
     // before allocating storage for the image.
     std.mem.writeInt(u32, encoded[16..20], 70 * 1024 * 1024, .big);

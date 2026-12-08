@@ -33,6 +33,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     var depth: u8 = 0;
     var color: u8 = 0;
     var interlace: u8 = 0;
+    var has_palette = false;
     var palette: [256][4]u8 = @splat(.{ 0, 0, 0, 255 });
     var trns_gray: ?u16 = null;
     var trns_rgb: ?[3]u16 = null;
@@ -52,12 +53,15 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
             height = be32(data[4..]);
             depth = data[8];
             color = data[9];
+            if (data[10] != 0 or data[11] != 0) return error.Unsupported;
             interlace = data[12];
             if (width == 0 or height == 0) return error.Corrupt;
             if (@as(u64, width) * height > max_pixels) return error.TooLarge;
         } else if (std.mem.eql(u8, kind, "PLTE")) {
-            var i: usize = 0;
-            while (i < 256 and i * 3 + 2 < len) : (i += 1) palette[i] = .{ data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 255 };
+            if (has_palette or len == 0 or len > 3 * palette.len or len % 3 != 0) return error.Corrupt;
+            has_palette = true;
+            for (palette[0 .. len / 3], 0..) |*entry, i|
+                entry.* = .{ data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 255 };
         } else if (std.mem.eql(u8, kind, "tRNS")) {
             switch (color) {
                 3 => for (data, 0..) |a, i| if (i < 256) {
@@ -72,6 +76,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
                 else => {},
             }
         } else if (std.mem.eql(u8, kind, "IDAT")) {
+            if (color == 3 and !has_palette) return error.Corrupt;
             try idat.appendSlice(gpa, data);
         } else if (std.mem.eql(u8, kind, "IEND")) {
             if (len != 0) return error.Corrupt;
