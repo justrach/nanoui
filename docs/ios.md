@@ -117,3 +117,15 @@ Chunks are borrowed during the worker-thread callback. Return false to
 stop reading. Closing the owner requests cancellation, and completion
 runs after any provider I/O already in progress has returned. The reader copies the extension list. Keep the callback context valid
 until completion, including after owner close. The byte limit applies to the complete document.
+
+Use the provider acceptance fixture in a disposable Simulator:
+
+```sh
+zig build $(sh tools/ios/zig-lib.sh) run-ios-provider-acceptance -Dtarget=aarch64-ios-simulator -- --close-picker
+```
+
+This checks that the real picker appears and reports one cancellation when
+its owner closes. Run without `--close-picker` to choose a provider file.
+For a file larger than 1 KiB, use the 128 MiB option and compare the reported
+byte count and CRC32 with the source. Pick the same file with the 1 KiB
+option and expect `too_large` when its size is known before reading.

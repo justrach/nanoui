@@ -21,6 +21,7 @@ pub const MessageOptions = dialog_types.MessageOptions;
 pub const MessageResult = dialog_types.MessageResult;
 pub const freePaths = dialog_types.freePaths;
 pub const ReadDocumentOptions = @import("document_read.zig").Options;
+pub const ReadDocumentResult = @import("document_read.zig").Result;
 pub const readDocumentForWindow = @import("document_read.zig").open;
 
 extern "c" fn CFRunLoopRunInMode(mode: *const anyopaque, seconds: f64, return_after: bool) i32;
