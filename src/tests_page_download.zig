@@ -57,14 +57,20 @@ fn waitUntil(cond: *const bool, timeout_s: f64) bool {
     return cond.*;
 }
 
-fn waitDownloads(cap: *const DownloadCapture, target: usize, timeout_s: f64) bool {
+/// Runs the loop until `count` reaches `target`: a key press reaches the page,
+/// and its download the app, through WebKit's processes, in no set time.
+fn waitCount(count: *const usize, target: usize, timeout_s: f64) bool {
     var elapsed: f64 = 0;
     while (elapsed < timeout_s) {
-        if (cap.completions >= target) return true;
+        if (count.* >= target) return true;
         runFor(0.02);
         elapsed += 0.02;
     }
-    return cap.completions >= target;
+    return count.* >= target;
+}
+
+fn waitDownloads(cap: *const DownloadCapture, target: usize, timeout_s: f64) bool {
+    return waitCount(&cap.completions, target, timeout_s);
 }
 
 fn waitPending(cap: *const DownloadCapture, timeout_s: f64) bool {
@@ -275,8 +281,10 @@ test "download activates on Return, respects policy filter, overwrites existing 
     try testing.expect(waitUntil(&pg.queue.dom_ready, 5.0));
 
     // Rejected by should_download: destination chooser must not run, stale file stays untouched.
+    // The rejection is answered in the policy callback itself, so once it has
+    // run no download exists to reach the chooser.
     sendReturnToWebView(win);
-    runFor(0.25);
+    try testing.expect(waitCount(&cap.should_calls, 1, 5.0));
     try testing.expectEqual(@as(usize, 1), cap.should_calls);
     try testing.expectEqual(@as(usize, 0), cap.decide_calls);
     try testing.expectEqual(@as(usize, 0), cap.completions);
