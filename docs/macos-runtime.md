@@ -16,8 +16,9 @@ standard-library logging.
 Set `NANOUI_DEBUG_WAKES=1` before creating a macOS window to trace
 `Context.frameIn` and `Context.animationFrame`. The trace prints a
 request kind, a return address, and the requested delay to stderr.
-It prints each distinct call site at most once per UI context and stops
-at 64 sites. Resolve an address in the running process with a debugger,
+It prints each distinct return address at most once per UI context and
+stops at 64 entries. In optimized builds, a tail call may attribute a
+request to an outer caller. Resolve an address in the running process with a debugger,
 for example `image lookup --address` in LLDB.
 
 This diagnostic samples calls made while a view is running. It never
