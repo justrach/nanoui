@@ -157,6 +157,7 @@ pub const Window = struct {
             .page => |p| self.page = try Page.create(self, p),
             .view => |v| self.surface = try Surface.create(self, v, options.theme),
         }
+        if (self.surface) |s| s.setRenderScale(options.render_scale);
         if (self.surface == null) Lights.sync(self, options.traffic_lights, 28);
         if (popover) {
             objc.msg(void, nswindow, "setOpaque:", .{objc.NO});
@@ -270,6 +271,15 @@ pub const Window = struct {
 
     pub fn center(self: *Window) void {
         objc.msg(void, self.nswindow, "center", .{});
+    }
+
+    /// The drawable's share of the display's pixels (`Options.render_scale`), from now on.
+    pub fn setRenderScale(self: *Window, scale: f32) void {
+        if (self.surface) |s| s.setRenderScale(scale);
+    }
+
+    pub fn renderScale(self: *Window) f32 {
+        return if (self.surface) |s| s.render_scale else 1;
     }
 
     pub fn setMinSize(self: *Window, width: f64, height: f64) void {

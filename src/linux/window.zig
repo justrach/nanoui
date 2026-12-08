@@ -285,6 +285,12 @@ pub const Window = struct {
         if (!gtk.v4) gtk.v3.gtk_window_set_position(win, 1);
     }
 
+    /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
+    pub fn setRenderScale(_: *Window, _: f32) void {}
+    pub fn renderScale(_: *Window) f32 {
+        return 1;
+    }
+
     pub fn setMinSize(self: *Window, width: f64, height: f64) void {
         const win = self.gtkwindow orelse return;
         gtk.api.gtk_widget_set_size_request(win, @intFromFloat(width), @intFromFloat(height));

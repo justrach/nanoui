@@ -111,7 +111,8 @@ src/ui/shader.metal   rounded rects, borders, glyphs, Gaussian shadows
 src/ui/glass.zig      Liquid Glass: the material, backdrop and optics (CPU too)
 src/ui/glass.metal    the glass's backdrop kernels and fragment function
 src/ui/metal_glass.zig  panes of glass in the Metal renderer
-src/ui/surface.zig    the NSView: events, display link, occlusion, resize (surface_pointer: cursor, focus, help)
+src/ui/surface.zig    the NSView: events, display link, occlusion, resize (surface_pointer: cursor, focus, help;
+                      surface_geometry: size, scale, a drawable with fewer pixels than the display)
 src/ui/motion/        ui.motion: springs, tweens, presence, keyframes, layout,
                       drag/snap, scroll-linked values, shared elements, text
 src/ui/tester.zig     views without a window: input, time, PNG snapshots
