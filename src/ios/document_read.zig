@@ -2,6 +2,7 @@
 const std = @import("std");
 const objc = @import("../objc.zig");
 const Window = @import("window.zig").Window;
+const App = @import("app.zig").App;
 const dialog = @import("dialog.zig");
 
 pub const Result = enum { finished, cancelled, too_large, failed };
@@ -15,11 +16,17 @@ pub const Options = struct {
     on_complete: *const fn (?*anyopaque, Result) void,
 };
 
+const ActivePicker = struct {
+    picker: objc.Object,
+    presenter: objc.Object,
+    delegate: objc.Object,
+};
+
 pub const Request = struct {
     owner: ?*Window,
     options: Options,
     extensions: std.heap.ArenaAllocator,
-    picker: ?dialog.ActiveDocumentPicker = null,
+    picker: ?ActivePicker = null,
     cancelled: std.atomic.Value(bool) = .init(false),
     url: ?objc.Object = null,
     coordinator: ?objc.Object = null,
@@ -28,8 +35,89 @@ pub const Request = struct {
     pub fn closeOwner(request: *Request) void {
         request.owner = null;
         request.cancelled.store(true, .release);
-        if (request.picker) |picker| picker.cancel();
+        if (request.picker != null) {
+            request.releasePicker(true);
+            objc.dispatchMain(request, complete);
+        }
         if (request.coordinator) |coordinator| objc.msg(void, coordinator, "cancel", .{});
+    }
+
+    fn showPicker(request: *Request, controller: objc.Object) !void {
+        if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null or App.moving(controller))
+            return error.DocumentPickerUnavailable;
+        const view = objc.msg(?objc.Object, controller, "viewIfLoaded", .{}) orelse
+            return error.DocumentPickerUnavailable;
+        if (objc.msg(?objc.Object, view, "window", .{}) == null) return error.DocumentPickerUnavailable;
+
+        const types = dialog.documentTypes(request.options.extensions, null, "public.data");
+        const picker = objc.msg(?objc.Object, objc.alloc("UIDocumentPickerViewController"), "initForOpeningContentTypes:asCopy:", .{ types, objc.NO }) orelse
+            return error.DocumentPickerUnavailable;
+        const cls = objc.defineClass(.{
+            .name = "NanoUIScopedDocumentPickerDelegate",
+            .protocols = &.{"UIDocumentPickerDelegate"},
+            .methods = &.{
+                .{ .name = "documentPicker:didPickDocumentsAtURLs:", .imp = &picked, .types = "v@:@@" },
+                .{ .name = "documentPickerWasCancelled:", .imp = &pickCancelled, .types = "v@:@" },
+            },
+        });
+        const delegate = objc.msg(objc.Object, cls, "new", .{});
+        request.picker = .{ .picker = picker, .presenter = objc.retain(controller), .delegate = delegate };
+        objc.setZig(delegate, request);
+        objc.msg(void, picker, "setDelegate:", .{delegate});
+        // A remote picker can attach after the call returns. Keep the
+        // delegate alive for the one-shot check. If the picker has already
+        // answered, its cleared Zig pointer makes the check a no-op.
+        objc.dispatchAfter(10 * std.time.ns_per_s, objc.retain(delegate), checkPresentation);
+        objc.msg(void, controller, "presentViewController:animated:completion:", .{ picker, objc.YES, @as(?*anyopaque, null) });
+    }
+
+    fn releasePicker(request: *Request, dismiss: bool) void {
+        const active = request.picker orelse return;
+        request.picker = null;
+        objc.setZig(active.delegate, null);
+        objc.msg(void, active.picker, "setDelegate:", .{@as(?objc.Object, null)});
+        if (dismiss) {
+            const controller = objc.msg(?objc.Object, active.picker, "presentingViewController", .{}) orelse active.presenter;
+            if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) == active.picker)
+                objc.msg(void, controller, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
+        }
+        if (App.shared()) |app| app.scheduleArrange();
+        objc.release(active.delegate);
+        objc.release(active.presenter);
+        objc.release(active.picker);
+    }
+
+    fn checkPresentation(ctx: ?*anyopaque) callconv(.c) void {
+        const delegate: objc.Object = @ptrCast(ctx.?);
+        defer objc.release(delegate);
+        const request = objc.getZig(Request, delegate) orelse return;
+        const active = request.picker orelse return;
+        if (objc.msg(?objc.Object, active.picker, "presentingViewController", .{}) != null) return;
+        request.releasePicker(true);
+        complete(request);
+    }
+
+    fn picked(delegate: objc.Object, _: objc.SEL, _: objc.Object, urls: objc.Object) callconv(.c) void {
+        const request = objc.getZig(Request, delegate) orelse return;
+        if (objc.msg(objc.NSUInteger, urls, "count", .{}) != 1) {
+            request.releasePicker(false);
+            return objc.dispatchMain(request, complete);
+        }
+        request.url = objc.retain(objc.msg(objc.Object, urls, "objectAtIndex:", .{@as(objc.NSUInteger, 0)}));
+        request.releasePicker(false);
+        request.coordinator = objc.msg(objc.Object, objc.alloc("NSFileCoordinator"), "initWithFilePresenter:", .{@as(?objc.Object, null)});
+        const worker = std.Thread.spawn(.{}, work, .{request}) catch {
+            objc.release(request.url.?);
+            return objc.dispatchMain(request, complete);
+        };
+        worker.detach();
+    }
+
+    fn pickCancelled(delegate: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+        const request = objc.getZig(Request, delegate) orelse return;
+        request.result = .cancelled;
+        request.releasePicker(false);
+        objc.dispatchMain(request, complete);
     }
 
     fn work(request: *Request) void {
@@ -113,7 +201,7 @@ pub fn open(owner: *Window, options: Options) !void {
     if (owner.scoped_document != null) return error.DocumentReaderBusy;
     const controller = owner.controller orelse return error.DocumentOwnerUnavailable;
     if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null or
-        @import("app.zig").App.moving(controller)) return error.DocumentOwnerUnavailable;
+        App.moving(controller)) return error.DocumentOwnerUnavailable;
 
     const gpa = std.heap.c_allocator;
     const request = try gpa.create(Request);
@@ -136,15 +224,27 @@ fn pick(ctx: ?*anyopaque) callconv(.c) void {
     defer objc.release(controller);
     const pool = objc.Pool.push();
     defer pool.pop();
-    request.url = (dialog.pickScopedDocument(controller, request) catch
-        return Request.complete(request)) orelse {
-        request.result = .cancelled;
-        return Request.complete(request);
+    request.showPicker(controller) catch Request.complete(request);
+}
+
+test "iOS scoped document picker rejects an unattached presenter" {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const controller = objc.msg(objc.Object, objc.class("UIViewController"), "new", .{});
+    defer objc.release(controller);
+    const Callback = struct {
+        fn chunk(_: ?*anyopaque, _: []const u8) bool {
+            unreachable;
+        }
+        fn done(_: ?*anyopaque, _: Result) void {
+            unreachable;
+        }
     };
-    request.coordinator = objc.msg(objc.Object, objc.alloc("NSFileCoordinator"), "initWithFilePresenter:", .{@as(?objc.Object, null)});
-    const worker = std.Thread.spawn(.{}, Request.work, .{request}) catch {
-        objc.release(request.url.?);
-        return Request.complete(request);
+    var request: Request = .{
+        .owner = null,
+        .options = .{ .max_bytes = 1, .on_chunk = Callback.chunk, .on_complete = Callback.done },
+        .extensions = .init(std.testing.allocator),
     };
-    worker.detach();
+    defer request.extensions.deinit();
+    try std.testing.expectError(error.DocumentPickerUnavailable, request.showPicker(controller));
 }

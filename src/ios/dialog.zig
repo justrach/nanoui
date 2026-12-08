@@ -110,22 +110,15 @@ fn addButton(a: objc.Object, title: []const u8, style: objc.NSInteger, b: *Butto
     objc.msg(void, a, "addAction:", .{action});
 }
 
-/// Shows `a` and waits for its answer.
-fn present(a: objc.Object, w: *Wait) Shown {
-    return presentFrom(a, w, null);
-}
-
 fn scenePresent(scene: ?u32) bool {
     return if (scene) |generation| generation == scene_gone else true;
 }
 
-fn presentFrom(a: objc.Object, w: *Wait, fixed: ?objc.Object) Shown {
-    // UIKit queues a presentation asked for during a transition: let it
-    // end first. Not shown at all rather than queued for after this call,
-    // its answer written into a wait gone by then.
-    var top = fixed orelse presenter() orelse return .unanswered;
+/// Shows `a` and waits for its answer.
+fn present(a: objc.Object, w: *Wait) Shown {
+    // Let an existing transition end before asking UIKit to present.
+    var top = presenter() orelse return .unanswered;
     const until = cf.CACurrentMediaTime() + 2;
-    if (fixed != null and App.moving(top)) return .unanswered;
     while (App.moving(top)) {
         if (cf.CACurrentMediaTime() > until) return .unanswered;
         _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, true);
@@ -136,7 +129,7 @@ fn presentFrom(a: objc.Object, w: *Wait, fixed: ?objc.Object) Shown {
     // this call returns (about 1-2 s in the iOS 26 simulator). Inside a GCD
     // main-queue block it never does, so open dialogs from `App.soon`.
     // Refused only if nothing attaches: no answer would ever come.
-    const scene: ?u32 = if (fixed == null) scene_gone else null;
+    const scene = scene_gone;
     const attach_by = cf.CACurrentMediaTime() + 10;
     while (!w.done and scenePresent(scene) and objc.msg(?objc.Object, a, "presentingViewController", .{}) == null) {
         if (cf.CACurrentMediaTime() > attach_by) {
@@ -187,14 +180,7 @@ pub fn message(opts: MessageOptions) MessageResult {
 pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     const pool = objc.Pool.push();
     defer pool.pop();
-    const types = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
-    const ut = objc.class("UTType");
-    if (opts.directories) {
-        objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString("public.folder")})});
-    } else if (opts.extensions.len > 0) {
-        for (opts.extensions) |ext| if (objc.msg(?objc.Object, ut, "typeWithFilenameExtension:", .{objc.nsString(ext)})) |t| objc.msg(void, types, "addObject:", .{t});
-    }
-    if (objc.msg(objc.NSUInteger, types, "count", .{}) == 0) objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString("public.item")})});
+    const types = documentTypes(opts.extensions, if (opts.directories) "public.folder" else null, "public.item");
     // Files are copied into the sandbox, readable as plain paths; a folder
     // can only be opened in place.
     const copy = !opts.directories;
@@ -202,7 +188,7 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     defer objc.release(picker);
     objc.msg(void, picker, "setAllowsMultipleSelection:", .{opts.multiple});
     if (opts.directory.len > 0) objc.msg(void, picker, "setDirectoryURL:", .{objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{objc.nsString(opts.directory)})});
-    const urls = (chooseDocument(picker, null, null) catch return null) orelse return null;
+    const urls = (chooseDocument(picker) catch return null) orelse return null;
     defer objc.release(urls);
     const out = try copyPaths(gpa, urls);
     if (!copy) {
@@ -216,48 +202,21 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     return out;
 }
 
-pub const ActiveDocumentPicker = struct {
-    picker: objc.Object,
-    presenter: objc.Object,
-    wait: *Wait,
-
-    pub fn cancel(self: ActiveDocumentPicker) void {
-        self.wait.done = true;
-        // A remote picker can be registered with its presenter before the
-        // reverse UIKit relationship is available.
-        const controller = objc.msg(?objc.Object, self.picker, "presentingViewController", .{}) orelse self.presenter;
-        if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) == self.picker)
-            objc.msg(void, controller, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
-    }
-};
-
-const ReadRequest = @import("document_read.zig").Request;
-
-pub fn pickScopedDocument(controller: objc.Object, request: *ReadRequest) !?objc.Object {
-    if (objc.msg(?objc.Object, controller, "presentedViewController", .{}) != null)
-        return error.DocumentPickerUnavailable;
-    const view = objc.msg(?objc.Object, controller, "viewIfLoaded", .{}) orelse
-        return error.DocumentPickerUnavailable;
-    if (objc.msg(?objc.Object, view, "window", .{}) == null)
-        return error.DocumentPickerUnavailable;
+pub fn documentTypes(extensions: []const []const u8, directory: ?[]const u8, fallback: []const u8) objc.Object {
     const types = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
     const ut = objc.class("UTType");
-    for (request.options.extensions) |ext| {
+    if (directory) |identifier| {
+        objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString(identifier)})});
+    } else for (extensions) |ext| {
         if (objc.msg(?objc.Object, ut, "typeWithFilenameExtension:", .{objc.nsString(ext)})) |t|
             objc.msg(void, types, "addObject:", .{t});
     }
     if (objc.msg(objc.NSUInteger, types, "count", .{}) == 0)
-        objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString("public.data")})});
-    const picker = objc.msg(objc.Object, objc.alloc("UIDocumentPickerViewController"), "initForOpeningContentTypes:asCopy:", .{ types, objc.NO });
-    defer objc.release(picker);
-    const urls = (try chooseDocument(picker, controller, request)) orelse return null;
-    defer objc.release(urls);
-    if (request.owner == null) return null;
-    if (objc.msg(objc.NSUInteger, urls, "count", .{}) != 1) return error.InvalidDocumentSelection;
-    return objc.retain(objc.msg(objc.Object, urls, "objectAtIndex:", .{@as(objc.NSUInteger, 0)}));
+        objc.msg(void, types, "addObject:", .{objc.msg(objc.Object, ut, "typeWithIdentifier:", .{objc.nsString(fallback)})});
+    return types;
 }
 
-fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadRequest) !?objc.Object {
+fn chooseDocument(picker: objc.Object) !?objc.Object {
     const cls = objc.defineClass(.{
         .name = "NanoUIDocumentPickerDelegate",
         .protocols = &.{"UIDocumentPickerDelegate"},
@@ -272,11 +231,7 @@ fn chooseDocument(picker: objc.Object, controller: ?objc.Object, active: ?*ReadR
     defer objc.release(delegate);
     objc.setZig(delegate, &w);
     objc.msg(void, picker, "setDelegate:", .{delegate});
-    if (active) |request| request.picker = .{ .picker = picker, .presenter = controller.?, .wait = &w };
-    defer if (active) |request| {
-        request.picker = null;
-    };
-    const shown = presentFrom(picker, &w, controller);
+    const shown = present(picker, &w);
     // Its callbacks find no wait from now on, even if it attaches late.
     objc.setZig(delegate, null);
     if (shown != .answered) {
@@ -298,28 +253,6 @@ fn copyPaths(gpa: std.mem.Allocator, urls: objc.Object) ![][]u8 {
         filled += 1;
     }
     return out;
-}
-
-test "iOS scoped document picker rejects an unattached presenter" {
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    const controller = objc.msg(objc.Object, objc.class("UIViewController"), "new", .{});
-    defer objc.release(controller);
-    const Callback = struct {
-        fn chunk(_: ?*anyopaque, _: []const u8) bool {
-            unreachable;
-        }
-        fn done(_: ?*anyopaque, _: ReadDocumentResult) void {
-            unreachable;
-        }
-    };
-    var request: ReadRequest = .{
-        .owner = null,
-        .options = .{ .max_bytes = 1, .on_chunk = Callback.chunk, .on_complete = Callback.done },
-        .extensions = .init(std.testing.allocator),
-    };
-    defer request.extensions.deinit();
-    try std.testing.expectError(error.DocumentPickerUnavailable, pickScopedDocument(controller, &request));
 }
 
 test "iOS picker frees partially copied path lists on allocation failure" {
