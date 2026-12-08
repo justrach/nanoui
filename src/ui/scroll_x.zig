@@ -46,6 +46,43 @@ pub fn scrollerAtAxis(c: *const Context, p: types.Point, axis: Axis) ?u64 {
     return null;
 }
 
+/// The text page under `p` that scrolls itself by the wheel (`Style.wheel`
+/// on a box taking text input, a text editor's page), when it is the
+/// innermost scrolling box there: a finger scrolls it by wheel deltas
+/// rather than by its offset. Other wheel boxes (a canvas that pans by
+/// dragging) keep the finger's drag.
+pub fn wheelerAt(c: *const Context, p: types.Point) ?u64 {
+    const hits = c.hits.items;
+    var i = hits.len;
+    while (i > 0) {
+        i -= 1;
+        const h = hits[i];
+        if (!h.rect.contains(p)) continue;
+        if (h.occlude) return null;
+        if (h.wheel) return if (h.text) h.id else null;
+        if (h.scroll) return null;
+    }
+    return null;
+}
+
+/// A held gesture stays with its original wheel box.
+pub fn sameWheeler(c: *const Context, p: types.Point, owner: ?u64) bool {
+    return owner != null and wheelerAt(c, p) == owner;
+}
+
+/// Whether the topmost box under `p` is a text page that scrolls itself
+/// (`wheelerAt`), not a control drawn over it: a finger there may yet
+/// scroll it.
+pub fn wheelOnTop(c: *const Context, p: types.Point) bool {
+    const hits = c.hits.items;
+    var i = hits.len;
+    while (i > 0) {
+        i -= 1;
+        if (hits[i].rect.contains(p)) return hits[i].wheel and hits[i].text;
+    }
+    return false;
+}
+
 /// Chooses the scroll axis for a touch drag `(tx, ty)` starting at `start`.
 pub fn pickTouchAxis(c: *const Context, start: types.Point, tx: f32, ty: f32) ?Axis {
     const has_x = @abs(tx) > touch_slop and scrollerAtAxis(c, start, .x) != null;
@@ -136,4 +173,26 @@ pub fn takeScrollX(c: *Context) void {
         g.value_ptr.* = @max(0, (if (g.found_existing) g.value_ptr.* else 0) - dx);
         return;
     }
+}
+
+test "touch scroll keeps an editable wheel owner and respects an overlay" {
+    const rect: types.Rect = .{ .x = 0, .y = 0, .w = 80, .h = 80 };
+    const point: types.Point = .{ .x = 20, .y = 20 };
+    var hits = [_]@import("context.zig").Hit{
+        .{ .id = 10, .index = 1, .rect = rect, .scroll = true, .wheel = true, .text = true },
+        .{ .id = 11, .index = 2, .rect = rect, .scroll = true },
+    };
+    var c: Context = undefined;
+    c.hits = .empty;
+    c.hits.items = hits[0..1];
+    try std.testing.expect(wheelOnTop(&c, point));
+    try std.testing.expect(sameWheeler(&c, point, 10));
+    try std.testing.expect(!sameWheeler(&c, point, 11));
+    c.hits.items = &hits;
+    try std.testing.expect(!sameWheeler(&c, point, 10));
+    hits[1].scroll = false;
+    try std.testing.expect(!wheelOnTop(&c, point));
+    try std.testing.expect(sameWheeler(&c, point, 10));
+    hits[0].text = false;
+    try std.testing.expect(!sameWheeler(&c, point, 10));
 }

@@ -24,6 +24,10 @@ pub const Node = struct {
     style: types.Style,
     content: Content = .none,
     interactive: bool = false,
+    /// Takes text input (`InteractOptions.text`): over a text page that
+    /// scrolls itself, a finger scrolls it and holds to select.
+    text_input: bool = false,
+    swipe_input: bool = false,
     /// Holds wrapping text: may shrink below its measured width in a row.
     flexible: bool = false,
     /// Built using the preceding size; a size change needs another frame.
@@ -77,7 +81,7 @@ pub const Interaction = struct {
     /// (`Context.adjustable`): a splitter, a slider.
     a11y_step: i8 = 0,
 };
-pub const Hit = struct { id: u64, index: u32, rect: types.Rect, scroll: bool, scroll_x: bool = false, wheel: bool = false, occlude: bool = false };
+pub const Hit = struct { id: u64, index: u32, rect: types.Rect, scroll: bool, scroll_x: bool = false, wheel: bool = false, occlude: bool = false, text: bool = false, swipe: bool = false };
 pub const Cursor = enum { arrow, hand, text, resize_left_right, resize_up_down, open_hand, closed_hand, not_allowed, crosshair, custom };
 pub const A11yRole = @import("access.zig").Role;
 pub const A11yItem = @import("access.zig").Item;

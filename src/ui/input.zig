@@ -242,6 +242,8 @@ pub const Drop = struct {
     text: []const u8 = "",
 };
 
+pub const Swipe = struct { owner: u64, at: types.Point, dx: f32 };
+
 pub const Input = struct {
     /// Persistent host activation, not an event edge. Inactive windows sleep.
     window_active: bool = true,
@@ -289,6 +291,7 @@ pub const Input = struct {
     zoom: f32 = 1,
     /// How far two fingers moved together in this event.
     pan: types.Point = .{},
+    swipe: ?Swipe = null,
     key: ?Key = null,
     /// Text typed or pasted in this event.
     chars: []const u8 = "",
@@ -380,6 +383,7 @@ pub const Input = struct {
         i.a11y_press = 0;
         i.zoom = 1;
         i.pan = .{};
+        i.swipe = null;
         i.key = null;
         i.chars = "";
         i.ops = &.{};
