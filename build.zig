@@ -6,7 +6,7 @@ pub const ios = @import("tools/ios/bundle.zig");
 pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "document-input" };
 const frameworks = [_][]const u8{ "AppKit", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -242,20 +242,20 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(signal_tests);
     }
 
-    // The accessibility demo, as VoiceOver reads it.
-    if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("examples/access/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
-    }) })).step);
-    // The collection picker's search, keyboard choice and focus return.
-    if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("examples/collection-picker/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
-    }) })).step);
+    if (!target.result.abi.isAndroid()) {
+        for ([_][]const u8{ "access", "collection-picker", "document-input" }) |name| {
+            const example_test = b.addTest(.{ .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+            }) });
+            const run_example_test = b.addRunArtifact(example_test);
+            test_step.dependOn(&run_example_test.step);
+            if (std.mem.eql(u8, name, "document-input"))
+                b.step("test-document-input", "Test the offscreen document input fixture").dependOn(&run_example_test.step);
+        }
+    }
     // The gallery's pages, command palette, dock studio, and phone layout.
     if (!target.result.abi.isAndroid()) {
         const gallery_tests = b.addTest(.{ .root_module = b.createModule(.{
