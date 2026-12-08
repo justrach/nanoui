@@ -181,6 +181,7 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     if (st.stopper) return;
     // On the selection a finger presses nothing, so the selection stays: its
     // tap shows or hides the edit menu.
+    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     const keep = edit_menu.landed(s, p);
     if (takeHandle(s, p)) return;
     if (keep) return;
@@ -189,7 +190,6 @@ fn began(s: *Surface, m: *const Motion, index: usize) void {
     s.ctx.updateHot();
     s.ctx.input.click_count = taps;
     // A text page: wait to see whether the finger scrolls, taps or holds.
-    st.wheel_owner = scroll_x.wheelerAt(&s.ctx, p);
     if (scroll_x.wheelOnTop(&s.ctx, p)) {
         st.deferred = true;
         st.swipe_owner = swipe.ownerAt(&s.ctx, p);
@@ -346,7 +346,7 @@ fn moved(s: *Surface, m: *const Motion) void {
             // The press becomes a scroll: let go away from what it pressed.
             if (st.deferred) {
                 st.deferred = false;
-            } else if (!st.stopper) {
+            } else if (!st.stopper and s.ctx.input.down) {
                 s.ctx.input.mouse = away;
                 s.ctx.updateHot();
                 s.ctx.pointerUp();
