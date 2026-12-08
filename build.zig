@@ -280,6 +280,13 @@ pub fn build(b: *std.Build) void {
     const test_bin = b.addInstallArtifact(tests, .{ .dest_sub_path = if (os == .windows) "nanoui-tests.exe" else "nanoui-tests" });
     b.step("test-bin", "Install the unit tests as zig-out/bin/nanoui-tests").dependOn(&test_bin.step);
 
+    const headless_test = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/headless_test.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+    }) });
+    b.step("test-headless", "Run an offscreen client against the public NanoUI module").dependOn(&b.addRunArtifact(headless_test).step);
     // The Android tools' own tests (zip writing, versions, the manifest), on this machine.
     const tools_step = b.step("test-tools", "Test the Android build tools");
     for ([_][]const u8{ "tools/android/pack.zig", "tools/android/apk.zig" }) |path| {
