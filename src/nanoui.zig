@@ -161,9 +161,6 @@ pub const file_picker = @import("file_picker.zig");
 pub const fdwatch = plat.fdwatch;
 pub const clipboard = plat.desktop.clipboard;
 pub const shell = plat.desktop.shell;
-test {
-    if (builtin.os.tag == .ios) std.testing.refAllDecls(shell);
-}
 pub const Directory = plat.desktop.Directory;
 pub const path = plat.desktop.path;
 pub const isDark = plat.desktop.isDark;

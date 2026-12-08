@@ -21,6 +21,7 @@ var last_id: usize = 0;
 /// Presents one sheet from a visible window. The sheet owns a copy of the
 /// UTF-8 text. Call on the main thread outside a view frame.
 pub fn show(window: *Window, text: []const u8, ctx: ?*anyopaque, done: Done) !void {
+    if (!objc.isMainThread()) return error.NotMainThread;
     const pool = objc.Pool.push();
     defer pool.pop();
     if (window.closed or !window.shown) return error.ShareWindowUnavailable;
