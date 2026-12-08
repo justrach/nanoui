@@ -70,9 +70,37 @@ fn runChooser(chooser: *anyopaque, owner: ?*Window) c_int {
     return wait.answer.wait();
 }
 
+/// How long a GTK 4 chooser is kept, hidden, after it answers. This works
+/// around GTK 4 itself: destroying the chooser disposes its path bar while
+/// the path bar's own file queries are still pending, and when they finish
+/// (cancelled) their callback writes to the disposed path bar and crashes
+/// (gtk_path_bar_set_file_finish; GTK 3's cancelled path leaves the bar
+/// alone). GTK says nothing when those queries are done, so the chooser is
+/// let go after a delay that local queries finish well within; a query
+/// slower than this (a slow remote folder) could still race.
+const chooser_release_ms = 2000;
+
 fn freeChooser(chooser: *anyopaque, owned: bool) void {
+    if (gtk.v4) {
+        // Out of sight now, destroyed later from one timeout that holds the
+        // only reference. It touches nothing but the chooser, whose owner
+        // window it doesn't keep (GTK drops that on the owner's destroy).
+        // If the app stops first, the timeout still runs whenever GLib's
+        // loop next turns, or the process ends with the chooser unfreed:
+        // releasing it at teardown would bring back the race it avoids.
+        gtk.api.gtk_native_dialog_hide(chooser);
+        _ = gtk.api.g_timeout_add(chooser_release_ms, releaseChooser, chooser);
+        return;
+    }
     if (owned) gtk.api.gtk_native_dialog_destroy(chooser);
     gtk.api.g_object_unref(chooser);
+}
+
+fn releaseChooser(data: ?*anyopaque) callconv(.c) c_int {
+    const chooser = data orelse return 0;
+    gtk.api.gtk_native_dialog_destroy(chooser);
+    gtk.api.g_object_unref(chooser);
+    return 0; // G_SOURCE_REMOVE: once
 }
 
 fn setFolder(chooser: *anyopaque, path: [*:0]const u8) void {
