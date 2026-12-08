@@ -276,6 +276,8 @@ pub const ButtonOptions = struct {
     width: types.Length = .auto,
     size: f32 = 14,
     disabled: bool = false,
+    /// Allow Tab focus and keyboard activation while the button is enabled.
+    focusable: bool = false,
     /// An SF Symbol shown before the title (alone if the title is empty).
     icon: []const u8 = "",
 };
@@ -305,7 +307,7 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
         .control = true,
     }, null);
     defer c.end();
-    var it = c.interact(i, .{});
+    var it = c.interact(i, .{ .focusable = opts.focusable and !opts.disabled });
     c.addA11y(i, .button, if (title.len > 0) title else opts.icon, "", false, !opts.disabled);
     if (opts.disabled) {
         it.clicked = false;

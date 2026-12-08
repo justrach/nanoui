@@ -46,6 +46,7 @@ pub const Surface = struct {
     window: *Window,
     text: text.TextSystem,
     ctx: Context,
+    automation: ?*@import("automation.zig").State = null,
     view: ui.View,
     instances: std.ArrayList(gpu.Instance) = .empty,
     pixels: canvas.Canvas = .{},
@@ -185,6 +186,7 @@ pub const Surface = struct {
     }
 
     pub fn destroy(self: *Surface) void {
+        if (self.automation) |state| state.close();
         pace_side.deinit(self);
         gpu_side.release(self);
         // The IME's scratch buffers: three ArrayLists that outlive a frame.
@@ -232,7 +234,10 @@ pub const Surface = struct {
             return;
         }
         self.in_frame = true;
-        defer self.in_frame = false;
+        defer {
+            self.in_frame = false;
+            if (self.automation != null) @import("automation.zig").afterFrame(self);
+        }
         // A view that asks for a frame every time it builds one would spin
         // here; a handful is what a queued timer or a click needs.
         var passes: u8 = 0;

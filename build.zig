@@ -101,7 +101,7 @@ pub fn build(b: *std.Build) void {
         // system's; d3dcompiler_47 turns the HLSL into shaders at startup,
         // and the Windows SDK has no import library for it (only the DLL),
         // so `ui/d3d11_glue.zig` loads it when it first compiles one.
-        for ([_][]const u8{ "d3d11", "dxgi", "dwrite", "gdi32", "ole32", "dwmapi", "imm32", "user32", "shell32", "comdlg32", "shlwapi" }) |l| nanoui.linkSystemLibrary(l, .{});
+        for ([_][]const u8{ "d3d11", "dxgi", "dwrite", "gdi32", "ole32", "dwmapi", "imm32", "uiautomationcore", "oleaut32", "user32", "shell32", "comdlg32", "shlwapi" }) |l| nanoui.linkSystemLibrary(l, .{});
     }
     // WebView2 (pages on Windows) is linked the way `d3dcompiler_47` is: at
     // no link time at all. `windows/webview2.zig` loads `WebView2Loader.dll`
