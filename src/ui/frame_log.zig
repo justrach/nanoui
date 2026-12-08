@@ -201,7 +201,7 @@ pub const FrameLog = struct {
         const p = self.path orelse return;
         self.acquire();
         defer self.release();
-        if (self.flushed >= self.records.items.len) return;
+        if (self.flushed >= self.records.items.len and !self.rollback_pending) return;
         var aw: std.Io.Writer.Allocating = .init(self.gpa);
         defer aw.deinit();
         for (self.records.items[self.flushed..]) |r| {
@@ -482,6 +482,14 @@ test "FrameLog retries failed writes and appends subsequent records" {
     try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":3.000000,"));
     try testing.expectEqualStrings("", lines.next().?);
     try testing.expect(lines.next() == null);
+
+    // Cleanup must also run when the caller discarded the final pending
+    // record before its partially written bytes could be rolled back.
+    try log.file.?.writePositionalAll(testing.io, "partial", log.file_offset);
+    log.rollback_pending = true;
+    log.flush();
+    try testing.expect(!log.rollback_pending);
+    try testing.expectEqual(log.file_offset, try log.file.?.length(testing.io));
 
     for (0..4095) |_| log.setDraw(log.append(record), 0, 0, false, 0);
     const pending = log.append(record);
