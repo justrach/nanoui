@@ -170,6 +170,7 @@ pub const Surface = struct {
         if (getenv("NANOUI_FRAMES")) |raw| {
             const p = std.mem.span(raw);
             if (p.len > 0) self.frame_log = FrameLog.init(gpa, p) catch null;
+            if (self.frame_log) |*log| log.include_held = if (getenv("NANOUI_FRAMES_HELD")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
         }
         self.pacing_log = .open();
         objc.setZig(nsview, self);
@@ -338,7 +339,8 @@ pub const Surface = struct {
         const fallback_dur = 1.0 / @as(f64, @max(60.0, self.max_fps));
         const dur: f64 = if (duration_in > 0) duration_in else fallback_dur;
         if (duration_in > 0) self.link_duration = duration_in;
-        const now = if (target_in > 0) @max(target_in, self.last_frame_time) else @max(cf.CACurrentMediaTime(), self.last_frame_time);
+        const wall_t = if (target_in <= 0 or self.frame_log != null) cf.CACurrentMediaTime() else 0;
+        const now = @max(if (target_in > 0) target_in else wall_t, self.last_frame_time);
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(std.math.clamp(now - self.last_frame_time, 0, 0.5)) else @floatCast(dur);
         self.last_frame_time = now;
         self.frame_kind = kind;
@@ -380,22 +382,11 @@ pub const Surface = struct {
         self.geometry_changed = false;
         self.pending_sync = false;
         self.afterFocus();
-        if (!vis or self.renderer.given_drawable == null) {
-            self.retained_ready = vis and !c.animating and !c.changed and !r.hot_changed;
-            self.pending_sync = sync;
-            self.updateCursor();
-            if (vis) {
-                if (self.retained_ready) {
-                    if (self.display_link != null) {
-                        self.setRate(null);
-                        self.setPaced(true);
-                    } else self.scheduleTick();
-                } else self.requestFrame();
-            } else self.setPaced(false);
-            return;
-        }
-        const presented = self.presentFrame(now, target_in, dur, sync, .{
+        const record: frame_log_mod.Record = .{
             .t = now,
+            .wall_t = wall_t,
+            .target_t = target_in,
+            .passes = c.stats.passes,
             .kind = kind,
             .interval_ms = 0,
             .duration = dur,
@@ -411,7 +402,23 @@ pub const Surface = struct {
             .instances = c.stats.instances,
             .atlas_reset = false,
             .animating = c.animating,
-        });
+        };
+        if (!vis or self.renderer.given_drawable == null) {
+            if (vis) if (self.frame_log) |*log| log.appendHeld(record);
+            self.retained_ready = vis and !c.animating and !c.changed and !r.hot_changed;
+            self.pending_sync = sync;
+            self.updateCursor();
+            if (vis) {
+                if (self.retained_ready) {
+                    if (self.display_link != null) {
+                        self.setRate(null);
+                        self.setPaced(true);
+                    } else self.scheduleTick();
+                } else self.requestFrame();
+            } else self.setPaced(false);
+            return;
+        }
+        const presented = self.presentFrame(now, target_in, dur, sync, record);
         self.updateCursor();
         if (!presented) return self.requestFrame();
         if (dy != 0) c.updateHot();
@@ -502,6 +509,7 @@ pub const Surface = struct {
         var presented = true;
         if (self.frame_log) |*fl| {
             var rec = mut_rec;
+            rec.target_t = present_at;
             rec.interval_ms = if (fl.last_t > 0) @max(0, (now - fl.last_t) * 1000) else 0;
             rec.sync = sync;
             rec.atlas_reset = atlas_reset;

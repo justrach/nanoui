@@ -11,6 +11,10 @@ pub const Kind = enum {
 
 pub const Record = struct {
     t: f64,
+    wall_t: f64 = 0,
+    target_t: f64 = 0,
+    passes: u32 = 0,
+    held: bool = false,
     kind: Kind,
     interval_ms: f64,
     duration: f64,
@@ -69,6 +73,7 @@ pub const FrameLog = struct {
     records: std.ArrayList(Record) = .empty,
     path: ?[]u8 = null,
     file_offset: u64 = 0,
+    include_held: bool = false,
     flushed: usize = 0,
     last_t: f64 = 0,
     prev_last_t: f64 = 0,
@@ -104,8 +109,10 @@ pub const FrameLog = struct {
     pub fn append(self: *FrameLog, rec: Record) usize {
         self.acquire();
         const idx = self.records.items.len;
-        self.prev_last_t = self.last_t;
-        self.last_t = rec.t;
+        if (!rec.held) {
+            self.prev_last_t = self.last_t;
+            self.last_t = rec.t;
+        }
         self.records.append(self.gpa, rec) catch {
             self.release();
             return idx;
@@ -115,6 +122,13 @@ pub const FrameLog = struct {
         self.release();
         if (need_flush) self.flush();
         return idx;
+    }
+
+    pub fn appendHeld(self: *FrameLog, record: Record) void {
+        if (!self.include_held) return;
+        var held = record;
+        held.held = true;
+        _ = self.append(held);
     }
 
     pub fn dropLast(self: *FrameLog) void {
@@ -179,13 +193,14 @@ pub const FrameLog = struct {
         defer aw.deinit();
         for (self.records.items[self.flushed..]) |r| {
             aw.writer.print(
-                "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d}}}\n",
+                "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d},\"wall_t\":{d:.6},\"target_t\":{d:.6},\"passes\":{d},\"held\":{}}}\n",
                 .{
                     r.t,              @tagName(r.kind),   r.interval_ms, r.duration,
                     r.dt,             r.build_ms,         r.layout_ms,   r.paint_ms,
                     r.after_frame_ms, r.drawable_wait_ms, r.encode_ms,   r.sync,
                     r.gpu_ms,         r.presented_t,      r.nodes,       r.instances,
-                    r.atlas_reset,    r.queued,
+                    r.atlas_reset,    r.queued,           r.wall_t,      r.target_t,
+                    r.passes,         r.held,
                 },
             ) catch return;
         }
@@ -217,31 +232,39 @@ pub const FrameLog = struct {
         var cpu_buf: [8192]f64 = undefined;
         var wait_buf: [8192]f64 = undefined;
         var gpu_buf: [8192]f64 = undefined;
-        const cap = @min(records.len, interval_buf.len);
         var interval_n: usize = 0;
+        var sampled: usize = 0;
+        var was_animating = false;
 
         for (records) |r| {
+            if (r.held) continue;
             if (r.kind == .retained) out.retained += 1 else out.frames += 1;
-        }
-        for (records[0..cap], 0..) |r, i| {
+            if (sampled == interval_buf.len) continue;
             if (r.sync) sync_count += 1;
             const dur_ms = if (r.duration > 0) r.duration * 1000.0 else 1000.0 / 60.0;
             // Count intervals and missed vsyncs on frames paced while animating.
             if (r.animating) {
                 out.animating_frames += 1;
-                if (i > 0 and records[i - 1].animating and r.interval_ms > 0) {
+                if (was_animating and r.interval_ms > 0) {
                     interval_buf[interval_n] = r.interval_ms;
                     interval_n += 1;
                     if (r.interval_ms > 1.5 * dur_ms) out.missed_vsyncs += 1;
                 }
             }
-            cpu_buf[i] = r.cpuMs();
-            wait_buf[i] = r.drawable_wait_ms;
-            gpu_buf[i] = r.gpu_ms;
+            was_animating = r.animating;
+            cpu_buf[sampled] = r.cpuMs();
+            wait_buf[sampled] = r.drawable_wait_ms;
+            gpu_buf[sampled] = r.gpu_ms;
+            sampled += 1;
         }
-        if (interval_n == 0 and cap > 1) {
-            for (records[1..cap]) |r| {
-                if (r.interval_ms > 0) {
+        if (sampled == 0) return .{};
+        if (interval_n == 0 and sampled > 1) {
+            var n: usize = 0;
+            for (records) |r| {
+                if (r.held) continue;
+                if (n == sampled) break;
+                n += 1;
+                if (n > 1 and r.interval_ms > 0) {
                     interval_buf[interval_n] = r.interval_ms;
                     interval_n += 1;
                 }
@@ -251,11 +274,11 @@ pub const FrameLog = struct {
             @as(f64, @floatFromInt(out.missed_vsyncs)) / @as(f64, @floatFromInt(out.animating_frames - 1))
         else
             0;
-        out.sync_share = @as(f64, @floatFromInt(sync_count)) / @as(f64, @floatFromInt(records.len));
+        out.sync_share = @as(f64, @floatFromInt(sync_count)) / @as(f64, @floatFromInt(out.frames + out.retained));
         out.interval = percentiles(interval_buf[0..interval_n]);
-        out.cpu = percentilesWithSteady(cpu_buf[0..cap]);
-        out.drawable_wait = percentilesWithSteady(wait_buf[0..cap]);
-        out.gpu = percentilesWithSteady(gpu_buf[0..cap]);
+        out.cpu = percentilesWithSteady(cpu_buf[0..sampled]);
+        out.drawable_wait = percentilesWithSteady(wait_buf[0..sampled]);
+        out.gpu = percentilesWithSteady(gpu_buf[0..sampled]);
         return out;
     }
 };
@@ -413,4 +436,42 @@ test "FrameLog retries failed writes and appends subsequent records" {
     try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":2.000000,"));
     try testing.expectEqualStrings("", lines.next().?);
     try testing.expect(lines.next() == null);
+}
+
+test "FrameLog holds are opt-in and do not change presentation summaries" {
+    var log = try FrameLog.init(std.testing.allocator, null);
+    defer log.deinit();
+    const record: Record = .{
+        .t = 1,
+        .kind = .input,
+        .interval_ms = 0,
+        .duration = 0,
+        .dt = 0,
+        .build_ms = 10,
+        .layout_ms = 0,
+        .paint_ms = 0,
+        .after_frame_ms = 0,
+        .drawable_wait_ms = 0,
+        .encode_ms = 0,
+        .sync = false,
+        .nodes = 0,
+        .instances = 0,
+        .atlas_reset = false,
+    };
+    log.appendHeld(record);
+    try std.testing.expectEqual(@as(usize, 0), log.mark());
+
+    log.include_held = true;
+    log.appendHeld(record);
+    const held = log.spanFrom(0)[0];
+    try std.testing.expect(held.held);
+    try std.testing.expectEqual(@as(f64, 0), log.last_t);
+
+    var displayed = record;
+    displayed.t = 2;
+    displayed.build_ms = 2;
+    _ = log.append(displayed);
+    const summary = FrameLog.summary(log.spanFrom(0));
+    try std.testing.expectEqual(@as(usize, 1), summary.frames);
+    try std.testing.expectEqual(@as(f64, 2), summary.cpu.p50);
 }
