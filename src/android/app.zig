@@ -22,8 +22,14 @@ const jni = @import("jni.zig");
 const Window = window_mod.Window;
 const Event = @import("event.zig").Event;
 
+const activity_events = @import("../mobile_activity.zig");
+
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Reports the initial known state and subsequent foreground changes
+    /// on the app thread while run is active. The callback context belongs
+    /// to the app and must remain valid until run ends.
+    on_activity: ?activity_events.Callback = null,
     /// Quit when the last window closes: the activity finishes.
     quit_on_last_window_closed: bool = true,
 };
@@ -34,6 +40,7 @@ pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     options: Options,
+    activity_delivery: activity_events.Delivery = .{},
     windows: std.ArrayList(*Window) = .empty,
     main_menu: ?*menu_mod.Menu = null,
     flags: dev.Flags = .{},
@@ -153,6 +160,7 @@ pub const App = struct {
         if (self.stopping or self.headless) return;
         self.running = true;
         defer self.running = false;
+        self.activity_delivery.report(self.options.on_activity, activity.started);
         while (!self.stopping) activity.poll(-1);
     }
 
@@ -413,6 +421,7 @@ pub const App = struct {
             .pause => self.accessibility.clear(),
             .input_created, .input_destroyed => {},
         }
+        if (self.running) self.activity_delivery.report(self.options.on_activity, activity.started);
     }
 
     fn takes(ctx: *anyopaque, e: *const Event) bool {

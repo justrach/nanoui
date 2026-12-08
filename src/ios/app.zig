@@ -26,8 +26,14 @@ extern "c" fn CFRunLoopPerformBlock(loop: *anyopaque, mode: *const anyopaque, bl
 extern "c" fn CFRunLoopWakeUp(loop: *anyopaque) void;
 extern "c" const kCFRunLoopCommonModes: *const anyopaque;
 
+const activity_events = @import("../mobile_activity.zig");
+
 pub const Options = struct {
     name: []const u8 = "nanoui",
+    /// Reports the initial known state and subsequent foreground changes
+    /// on the app thread while run is active. The callback context belongs
+    /// to the app and must remain valid until run ends.
+    on_activity: ?activity_events.Callback = null,
     /// Kept for the desktop's sake: iOS apps never quit themselves.
     quit_on_last_window_closed: bool = true,
 };
@@ -39,6 +45,7 @@ pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     options: Options,
+    activity_delivery: activity_events.Delivery = .{},
     windows: std.ArrayList(*Window) = .empty,
     main_menu: ?*menu_mod.Menu = null,
     /// What pages call (`ipc.zig`), and the client they load it through.
@@ -528,16 +535,21 @@ pub const App = struct {
     /// Foreground and background: frames stop in the background, where
     /// the GPU is not the app's, and the one waiting runs on return.
     pub fn setActive(self: *App, on: bool) void {
-        if (self.active == on) return;
+        if (self.active == on) {
+            if (self.running) self.activity_delivery.report(self.options.on_activity, on);
+            return;
+        }
         self.active = on;
         // A frame waiting may close a window: go through a copy, skipping
         // the windows gone since.
-        const list = self.gpa.dupe(*Window, self.windows.items) catch return;
-        defer self.gpa.free(list);
-        for (list) |w| {
-            if (std.mem.indexOfScalar(*Window, self.windows.items, w) == null) continue;
-            if (w.surface) |s| s.activeChanged(on);
-        }
+        if (self.gpa.dupe(*Window, self.windows.items)) |list| {
+            defer self.gpa.free(list);
+            for (list) |w| {
+                if (std.mem.indexOfScalar(*Window, self.windows.items, w) == null) continue;
+                if (w.surface) |s| s.activeChanged(on);
+            }
+        } else |_| {}
+        if (self.running) self.activity_delivery.report(self.options.on_activity, self.active);
     }
 
     /// The system let the scene go (it may connect a new one later): the

@@ -102,6 +102,8 @@ pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
+/// Foreground state reported by the iOS and Android App options.
+pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
 pub const WindowOptions = plat.window.Options;
 /// A material the system draws behind a window's client area (Windows 11's

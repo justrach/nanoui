@@ -71,6 +71,7 @@ pub var ui_config: Config = .{};
 /// stay readable from any thread after the activity goes.
 pub var files_dir: [512:0]u8 = @splat(0);
 pub var external_dir: [512:0]u8 = @splat(0);
+pub var started: bool = false;
 pub var resumed: bool = false;
 pub var focused: bool = false;
 pub var destroying: bool = false;
@@ -194,10 +195,13 @@ fn apply(cmd: Command) void {
         },
         .insets => |i| insets = i,
         .config => |c| config = c,
+        .start => started = true,
+        .stop => started = false,
         .resume_ => resumed = true,
         .pause => resumed = false,
         .focus => |f| focused = f,
         .destroy => {
+            started = false;
             lock();
             destroying = true;
             unlock();
@@ -518,6 +522,7 @@ pub fn create(a: *ndk.ANativeActivity) void {
     ui_config = config;
     copyPath(&files_dir, a.internalDataPath);
     copyPath(&external_dir, a.externalDataPath orelse a.internalDataPath);
+    started = false;
     resumed = false;
     focused = false;
     destroying = false;

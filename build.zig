@@ -147,6 +147,8 @@ pub fn build(b: *std.Build) void {
     const nui_tests = b.addTest(.{ .root_module = nui.root_module });
     b.step("test-nui", "Test nui").dependOn(&b.addRunArtifact(nui_tests).step);
 
+    if (os == .ios) addIosExample(b, "mobile-activity", target, optimize, nanoui);
+    if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
     for (examples) |name| {
         if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
@@ -343,7 +345,9 @@ fn addIosExample(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         .location_usage = if (std.mem.eql(u8, name, "basics") or std.mem.eql(u8, name, "map") or std.mem.eql(u8, name, "sgbus")) "The example shows where you are." else null,
     };
     const bundle = ios.app(b, exe, opts);
-    b.getInstallStep().dependOn(&b.addInstallDirectory(.{ .source_dir = bundle, .install_dir = .prefix, .install_subdir = b.fmt("ios/{s}.app", .{title}) }).step);
+    const install = b.addInstallDirectory(.{ .source_dir = bundle, .install_dir = .prefix, .install_subdir = b.fmt("ios/{s}.app", .{title}) });
+    b.getInstallStep().dependOn(&install.step);
+    if (std.mem.eql(u8, name, "mobile-activity")) b.step(name, "Build the mobile activity example").dependOn(&install.step);
     const step = b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example in the booted Simulator", .{name}));
     if (target.result.abi == .simulator) {
         const run = ios.runInSimulator(b, bundle, opts, b.path("."));
@@ -401,7 +405,9 @@ fn addAndroidExample(b: *std.Build, name: []const u8, target: std.Build.Resolved
     std.mem.replaceScalar(u8, id, '-', '_');
     const opts: android.Options = .{ .name = title, .id = b.fmt("dev.nanoui.{s}", .{id}) };
     const apk = android.apk(b, lib, opts);
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(apk, .prefix, b.fmt("android/{s}.apk", .{title})).step);
+    const install = b.addInstallFileWithDir(apk, .prefix, b.fmt("android/{s}.apk", .{title}));
+    b.getInstallStep().dependOn(&install.step);
+    if (std.mem.eql(u8, name, "mobile-activity")) b.step(name, "Build the mobile activity example").dependOn(&install.step);
     const run = android.runOnDevice(b, apk, opts, b.path("."));
     run.addPassthruArgs();
     b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example on the device adb sees", .{name})).dependOn(&run.step);

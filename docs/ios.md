@@ -53,6 +53,18 @@ one, and the app's Info.plist follows it. nanoui runs on iOS 15 and
 later: `-Dtarget=aarch64-ios.15.0` (or `aarch64-ios.15.0-simulator`)
 reaches those devices.
 
+## App activity
+
+Set `App.Options.on_activity = .{ .ctx = &state, .func = activityChanged }`
+to receive `nanoui.MobileActivity` on the app thread during `App.run`. The
+first call gives the initial scene state. The app enters the background when
+its last foreground scene leaves. Keep the callback context alive through
+`run` and use the states to drive app-owned work such as checkpointing.
+
+Build `mobile-activity` for the Simulator and send the example Home, then
+reopen it. Its activity history should add one background event and one
+foreground event.
+
 ## iPad windows
 
 With `.multiple_windows = true` in `ios.app`, a person can open several windows
