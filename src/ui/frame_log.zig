@@ -111,6 +111,13 @@ pub const FrameLog = struct {
     }
 
     pub fn append(self: *FrameLog, rec: Record) usize {
+        const idx = self.appendPending(rec);
+        self.flushIfNeeded();
+        return idx;
+    }
+
+    /// The caller records draw metrics with setDraw before the pending batch is flushed.
+    pub fn appendPending(self: *FrameLog, rec: Record) usize {
         self.acquire();
         const idx = self.records.items.len;
         if (!rec.held) {
@@ -132,7 +139,6 @@ pub const FrameLog = struct {
         held.held = true;
         held.build_id = build_id;
         _ = self.append(held);
-        self.flushIfNeeded();
     }
 
     pub fn dropLast(self: *FrameLog) void {
@@ -491,8 +497,8 @@ test "FrameLog retries failed writes and appends subsequent records" {
     try testing.expect(!log.rollback_pending);
     try testing.expectEqual(log.file_offset, try log.file.?.length(testing.io));
 
-    for (0..4095) |_| log.setDraw(log.append(record), 0, 0, false, 0);
-    const pending = log.append(record);
+    for (0..4095) |_| _ = log.appendPending(record);
+    const pending = log.appendPending(record);
     const before = try tmp.dir.statFile(testing.io, "logs/frames.jsonl", .{});
     try testing.expectEqual(all.len, before.size);
     log.setDraw(pending, 0, 4, false, 0);
@@ -500,6 +506,12 @@ test "FrameLog retries failed writes and appends subsequent records" {
     defer gpa.free(batch);
     const last = std.mem.lastIndexOfScalar(u8, batch[0 .. batch.len - 1], '\n').?;
     try testing.expect(std.mem.indexOf(u8, batch[last + 1 ..], "\"encode_ms\":4.000") != null);
+
+    // Backends that append complete records still flush without setDraw.
+    const committed = log.file_offset;
+    for (0..4096) |_| _ = log.append(record);
+    try testing.expect(log.file_offset > committed);
+    try testing.expectEqual(log.records.items.len, log.flushed);
 }
 
 test "FrameLog holds are opt-in and do not change presentation summaries" {

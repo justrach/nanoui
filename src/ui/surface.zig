@@ -385,7 +385,7 @@ pub const Surface = struct {
         const record: frame_log_mod.Record = .{
             .t = now,
             .wall_t = wall_t,
-            .target_t = target_in,
+            .target_t = if (kind == .input) 0 else target_in,
             .passes = c.stats.passes,
             .kind = kind,
             .interval_ms = 0,
@@ -513,7 +513,7 @@ pub const Surface = struct {
             rec.interval_ms = if (fl.last_t > 0) @max(0, (now - fl.last_t) * 1000) else 0;
             rec.build_id = c.frame;
             rec.atlas_reset = atlas_reset;
-            const idx = fl.append(rec);
+            const idx = fl.appendPending(rec);
             const ds = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, fl, idx);
             presented = ds.presented;
             if (presented) fl.setDraw(idx, ds.drawable_wait_ms, ds.encode_ms, ds.sync, ds.queued) else fl.dropLast();
