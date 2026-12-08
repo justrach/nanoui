@@ -472,7 +472,7 @@ pub const Page = struct {
         if (self.queue.dead) return;
 
         if (self.queue.options.download != null) {
-            if (self.token_nav_start != 0) self.downloads.attach(self, v) catch {
+            if (self.token_nav_start != null) self.downloads.attach(self, v) catch {
                 self.downloadsUnavailable();
                 return;
             } else {
