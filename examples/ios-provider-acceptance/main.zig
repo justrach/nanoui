@@ -16,10 +16,19 @@ const Probe = struct {
     checksum: std.hash.Crc32 = .init(),
     observed_picker: bool = false,
     cancelled_on_main: bool = false,
+    status: [160]u8 = undefined,
+    status_len: usize = 0,
 
     fn view(self: *Probe, c: *ui.Context) void {
         const panel = ui.div(c).column().p(20).gap(12);
         defer panel.end();
+        if (self.status_len != 0) {
+            const status = self.status[0..self.status_len];
+            const result = ui.div(c).column();
+            ui.label(c, status);
+            result.end();
+            ui.access.describe(c, result.index, .{ .role = .static_text, .label = status });
+        }
         if (self.automatic and !self.started) {
             self.started = true;
             nano.App.soon(self, select);
@@ -80,6 +89,11 @@ const Probe = struct {
             @tagName(result), self.calls, self.bytes, self.checksum.final(),
         });
         if (!self.automatic) {
+            const status = std.fmt.bufPrint(&self.status, "{s}, {d} bytes, CRC32 {x:0>8}, {d} callback(s), main thread {s}", .{
+                @tagName(result), self.bytes, self.checksum.final(), self.calls, if (objc.isMainThread()) "yes" else "no",
+            }) catch unreachable;
+            self.status_len = status.len;
+            if (self.window) |window| window.redraw();
             self.bytes = 0;
             self.checksum = .init();
         }
