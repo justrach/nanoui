@@ -16,6 +16,7 @@ const Scene = struct {
     double_clicks: u32 = 0,
     released: bool = false,
     focusable: bool = false,
+    handle: bool = false,
     focused: bool = false,
 
     fn view(s: *Scene, c: *ui.Context) void {
@@ -23,8 +24,8 @@ const Scene = struct {
         defer ui.end(c);
         // A, the source, carrying 42.
         const a = c.open(.{ .width = .{ .px = 80 }, .height = .{ .px = 60 }, .background = ui.Color.hex(0x335577) }, "box-a");
-        const src = if (s.focusable)
-            ui.dragSourceWith(c, a, 42, .{ .focusable = true })
+        const src = if (s.focusable or s.handle)
+            ui.dragSourceWith(c, a, 42, .{ .focusable = s.focusable, .handle = s.handle })
         else
             ui.dragSource(c, a, 42);
         s.focused = src.interaction.focused;
@@ -170,4 +171,21 @@ test "drag payload: keyboard activation does not inherit the pointer click count
     t.key(.enter);
     try testing.expectEqual(@as(u32, 3), s.clicks);
     try testing.expectEqual(@as(u32, 1), s.double_clicks);
+}
+
+test "drag payload: touch grip cancellation never releases or drops" {
+    const payload = @import("drag_payload.zig");
+    var s: Scene = .{ .handle = true };
+    var t: ui.Tester = undefined;
+    try start(&t, &s);
+    defer t.deinit();
+    t.down(40, 50);
+    const b = s.b.?;
+    t.move(b.x + 20, b.y + 20);
+    try testing.expect(t.ctx.payload_drag.handle and ui.dragging(&t.ctx) != null);
+    payload.cancelTouchGrip(&t.ctx);
+    t.up();
+    try testing.expect(!s.released);
+    try testing.expectEqual(@as(u32, 0), s.drops);
+    try testing.expect(ui.dragging(&t.ctx) == null);
 }

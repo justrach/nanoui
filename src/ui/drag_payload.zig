@@ -33,6 +33,9 @@ pub const State = struct {
     released_frame: ?u64 = null,
     /// A drop target took it (each drag lands once, whatever rebuilds).
     taken: bool = false,
+    /// Pressed on a handle (`Options.handle`): a finger moving from it
+    /// drags rather than scrolls.
+    handle: bool = false,
 };
 
 /// What a source box did this frame.
@@ -63,6 +66,11 @@ pub fn dragSource(c: *Context, index: u32, payload: u64) Source {
 pub const Options = struct {
     /// Tab focuses the source. Return and Space activate it without dragging.
     focusable: bool = false,
+    /// A handle for dragging (a list row's grip): on a touch screen a
+    /// finger moving from it drags it, where it would otherwise scroll the
+    /// box holding it. Leave off for sources that fill a scrolling list
+    /// (whole cards, rows), so a finger still scrolls over them.
+    handle: bool = false,
 };
 
 /// A drag source with optional keyboard focus and activation.
@@ -71,7 +79,7 @@ pub fn dragSourceWith(c: *Context, index: u32, payload: u64, opts: Options) Sour
     const st = &c.payload_drag;
     expire(c);
     if (it.pressed and c.input.pressed and st.source != it.id) {
-        st.* = .{ .source = it.id, .payload = payload, .press_at = c.input.mouse };
+        st.* = .{ .source = it.id, .payload = payload, .press_at = c.input.mouse, .handle = opts.handle };
     }
     if (st.source == it.id and st.released_frame == null) {
         if (c.input.down) {
@@ -131,6 +139,11 @@ pub fn cancel(c: *Context) void {
     const st = &c.payload_drag;
     if (st.dragging and c.active == st.source) c.active = 0;
     st.* = .{};
+}
+
+/// A system gesture or pinch interrupts a touch-owned grip.
+pub fn cancelTouchGrip(c: *Context) void {
+    if (c.payload_drag.handle) cancel(c);
 }
 
 /// The pointer came up: a drag ends this frame, a press that never
