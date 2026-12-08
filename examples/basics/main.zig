@@ -22,9 +22,9 @@ const Basics = struct {
         s.card(c, "Location", s.whereText(c));
         s.card(c, "Kept between launches", c.print("Launched {d}x", .{s.launches}));
         s.card(c, "Haptics", c.print("{d} taps", .{s.taps}));
-        const row = ui.div(c).row().gap(10);
+        const row = ui.div(c).row().wrapRows(8).gap(10);
         defer row.end();
-        inline for (.{ "Light", "Medium", "Heavy", "Select", "Done" }) |label| {
+        inline for (.{ "Light", "Medium", "Heavy", "Select", "Done", "Warning", "Error" }) |label| {
             const b = ui.div(c).px(14).py(10).rounded(14).bg(.hex(0x111111));
             ui.text(c, label, .{ .size = 15, .color = .white });
             if (b.clicked()) {
@@ -34,6 +34,8 @@ const Basics = struct {
                 if (comptime std.mem.eql(u8, label, "Heavy")) nanoui.haptics.impact(.heavy);
                 if (comptime std.mem.eql(u8, label, "Select")) nanoui.haptics.selection();
                 if (comptime std.mem.eql(u8, label, "Done")) nanoui.haptics.notify(.success);
+                if (comptime std.mem.eql(u8, label, "Warning")) nanoui.haptics.notify(.warning);
+                if (comptime std.mem.eql(u8, label, "Error")) nanoui.haptics.notify(.failure);
             }
             b.end();
         }

@@ -58,6 +58,15 @@ feedback from the Activity's view. Android honors the system touch-feedback
 setting and needs no vibration permission for these calls. The platform
 provides the effect and may play nothing on devices without haptics.
 
+To check feedback on a handset, build with `zig build -Dtarget=aarch64-linux-android`
+and install `zig-out/android/Basics.apk`. Enable system touch feedback and
+tap Select, Light, Medium, Heavy, Done, Warning and Error in Basics. The tap
+counter should advance and the handset should provide its supported effects.
+Disable system touch feedback and repeat. The counter should still advance
+without a tactile response. Record the device, Android API level, and the
+result for each setting. If an API 29 handset is available, repeat there to
+exercise the platform fallback effects.
+
 ## Document picker
 
 The stock NativeActivity cannot receive a document picker's result. An app can
