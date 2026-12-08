@@ -161,11 +161,12 @@ fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     const st = &s.touch;
     const a = location(s, first);
     const b = location(s, second);
+    const carried = s.selecting.carry;
     selecting.cancelled(s);
     if (!st.scrolling and !st.stopper and s.ctx.input.down) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
-        s.ctx.pointerUp();
+        if (carried) s.ctx.input.down = false else s.ctx.pointerUp();
         s.frame();
     }
     st.second = second;
@@ -276,12 +277,18 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     }
     const t = followed(s, touches) orelse return;
     st.finger = null;
-    const went = @max(st.tap_distance, tap_menu.distance(st.start, location(s, t)));
+    const point = location(s, t);
+    const went = @max(st.tap_distance, tap_menu.distance(st.start, point));
+    const carried = s.selecting.carry;
+    if (carried) {
+        s.ctx.input.mouse = point;
+        s.ctx.updateHot();
+    }
     if (selecting.released(s)) {
         s.frame();
         if (s.dead) return;
         lift(s);
-        if (!s.dead) selecting.handleSettled(s, went);
+        if (!s.dead and !carried) selecting.handleSettled(s, went);
         return;
     }
     if (st.scrolling) {
@@ -307,7 +314,7 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         if (!s.dead) selecting.settled(s, true, went);
         return;
     }
-    s.ctx.input.mouse = location(s, t);
+    s.ctx.input.mouse = point;
     s.ctx.updateHot();
     {
         const change = pointerSelection(s);
@@ -332,12 +339,13 @@ fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Objec
     if (followed(s, touches) == null and !second) return;
     const pressing = !st.scrolling and !st.stopper;
     st.* = .{};
+    const carried = s.selecting.carry;
     selecting.cancelled(s);
     s.ctx.scroll_holding = false;
     // The system took the touch (a gesture, a call): nothing is clicked.
     s.ctx.input.mouse = away;
     s.ctx.updateHot();
-    if (pressing) s.ctx.pointerUp();
+    if (carried) s.ctx.input.down = false else if (pressing) s.ctx.pointerUp();
     s.frame();
 }
 

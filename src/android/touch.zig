@@ -190,7 +190,7 @@ fn carry(s: *Surface) void {
     const st = &s.touch;
     const c = &s.ctx;
     const f = c.focused_text orelse return;
-    if (f.ends == null) return;
+    if (!f.carry_selection or f.ends == null) return;
     c.input.mouse = st.last;
     c.updateHot();
     if (!handles.overText(c)) return;
@@ -255,11 +255,12 @@ fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     st.hold_until = null;
     st.handle_drag = null;
     st.held = false;
+    const carried = st.carry;
     st.carry = false;
     if (!st.scrolling and !st.stopper) {
         s.ctx.input.mouse = away;
         s.ctx.updateHot();
-        s.ctx.pointerUp();
+        if (carried) s.ctx.input.down = false else s.ctx.pointerUp();
         s.frame();
         if (s.dead) return;
     }
@@ -424,12 +425,13 @@ fn cancelled(s: *Surface) void {
     const st = &s.touch;
     if (st.finger == null) return;
     const pressing = !st.scrolling and !st.stopper;
+    const carried = st.carry;
     st.* = .{};
     edit_menu.cancelled(s);
     // The system took the touch (a gesture): nothing is clicked.
     s.ctx.input.mouse = away;
     s.ctx.updateHot();
-    if (pressing) s.ctx.pointerUp();
+    if (carried) s.ctx.input.down = false else if (pressing) s.ctx.pointerUp();
     s.frame();
 }
 

@@ -167,6 +167,8 @@ pub const FocusedText = struct {
     /// Optional hit target for a document editor that exposes a separate
     /// focused text ID to the input method.
     selection_hit: ?u64 = null,
+    /// The editor handles a touch hold and drag on its existing selection.
+    carry_selection: bool = false,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.

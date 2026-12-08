@@ -127,7 +127,7 @@ fn waited(ctx: ?*anyopaque) callconv(.c) void {
 fn carry(s: *Surface, p: types.Point) bool {
     const c = &s.ctx;
     const f = c.focused_text orelse return false;
-    if (f.ends == null) return false;
+    if (!f.carry_selection or f.ends == null) return false;
     c.input.mouse = p;
     c.updateHot();
     if (!handles.overText(c)) return false;
