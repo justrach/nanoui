@@ -24,8 +24,10 @@ pub const Options = struct {
     version: []const u8 = "1.0",
     /// Each release's must be higher than the last's.
     version_code: u32 = 1,
-    /// The launcher's icon (a PNG); Android's default without.
+    /// The launcher's bitmap icon (a PNG). Also the fallback below API 26.
     icon: ?std.Build.LazyPath = null,
+    /// An optional layered launcher icon on API 26 and newer.
+    adaptive_icon: ?AdaptiveIcon = null,
     /// What the app may do. nanoui.http needs the network.
     permissions: []const []const u8 = &.{"android.permission.INTERNET"},
     /// The Android the app is made for (its behaviors), whose platform
@@ -34,6 +36,15 @@ pub const Options = struct {
     /// A release's key; the debug key (Android Studio's, or one made for
     /// nanoui) when null.
     keystore: ?Keystore = null,
+};
+
+pub const AdaptiveIcon = struct {
+    /// A transparent PNG with the artwork centered in the adaptive safe area.
+    foreground: std.Build.LazyPath,
+    /// An opaque PNG covering the full adaptive layer.
+    background: std.Build.LazyPath,
+    /// Optional PNG alpha mask for themed launchers on API 33 and newer.
+    monochrome: ?std.Build.LazyPath = null,
 };
 
 pub const Keystore = struct {
@@ -272,6 +283,8 @@ pub fn linkNdk(b: *std.Build, lib: *std.Build.Step.Compile, sdk: Sdk) bool {
 /// `main`, as a path in the cache.
 pub fn apk(b: *std.Build, lib: *std.Build.Step.Compile, opts: Options) std.Build.LazyPath {
     const target = lib.root_module.resolved_target.?.result;
+    if (opts.adaptive_icon != null and target.os.version_range.linux.android < 26 and opts.icon == null)
+        return failed(b, lib, "adaptive_icon needs an icon bitmap fallback when min SDK is below 26");
     const sdk = Sdk.find(b) orelse return failed(b, lib, "no Android SDK (see above)");
     if (!linkNdk(b, lib, sdk)) return failed(b, lib, b.fmt("the NDK at {s} has no libraries for {s} at API level {d}", .{ sdk.ndk, @tagName(target.cpu.arch), target.os.version_range.linux.android }));
     if (opts.target_api < 34) return failed(b, lib, b.fmt("target_api {d}: 34 at least (the manifest's attributes are 34's)", .{opts.target_api}));
@@ -282,6 +295,15 @@ pub fn apk(b: *std.Build, lib: *std.Build.Step.Compile, opts: Options) std.Build
     const manifest = files.add("AndroidManifest.xml", manifestXml(b, lib.name, target, opts));
     _ = files.add("res/values/themes.xml", themes);
     if (opts.icon) |icon| _ = files.addCopyFile(icon, "res/mipmap/icon.png");
+    if (opts.adaptive_icon) |icon| {
+        _ = files.addCopyFile(icon.foreground, "res/drawable-nodpi/icon_foreground.png");
+        _ = files.addCopyFile(icon.background, "res/drawable-nodpi/icon_background.png");
+        _ = files.add("res/mipmap-anydpi-v26/icon.xml", adaptiveIconXml(false));
+        if (icon.monochrome) |mono| {
+            _ = files.addCopyFile(mono, "res/drawable-nodpi/icon_monochrome.png");
+            _ = files.add("res/mipmap-anydpi-v33/icon.xml", adaptiveIconXml(true));
+        }
+    }
     const compile = b.addSystemCommand(&.{ sdk.tool(b, "aapt2"), "compile", "--dir" });
     compile.addDirectoryArg(files.getDirectory().path(b, "res"));
     compile.addArg("-o");
@@ -382,6 +404,16 @@ const themes =
     \\
 ;
 
+fn adaptiveIconXml(comptime has_monochrome: bool) []const u8 {
+    return
+    \\<?xml version="1.0" encoding="utf-8"?>
+    \\<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    \\  <background android:drawable="@drawable/icon_background"/>
+    \\  <foreground android:drawable="@drawable/icon_foreground"/>
+    \\
+    ++ (if (has_monochrome) "  <monochrome android:drawable=\"@drawable/icon_monochrome\"/>\n" else "") ++ "</adaptive-icon>\n";
+}
+
 /// The manifest: NativeActivity (or the app's subclass of it) loading the
 /// app's library, every change of configuration the app's own (no restart
 /// on rotation or dark mode), Back the app's (Android 16 makes it the
@@ -422,7 +454,7 @@ fn manifestFor(gpa: std.mem.Allocator, lib_name: []const u8, min_api: u32, opts:
         permissions.items,
         label(gpa, opts.name),
         if (opts.activity != null) "true" else "false",
-        if (opts.icon != null) " android:icon=\"@mipmap/icon\"" else "",
+        if (opts.icon != null or opts.adaptive_icon != null) " android:icon=\"@mipmap/icon\"" else "",
         escape(gpa, if (opts.activity) |activity| activity.name else "android.app.NativeActivity"),
         escape(gpa, lib_name),
     }) catch @panic("OOM");
@@ -492,4 +524,29 @@ test "a custom activity is named in the manifest, with code" {
     try std.testing.expect(std.mem.indexOf(u8, custom, "android.app.NativeActivity") == null);
     // The library NativeActivity loads is the same either way.
     try std.testing.expect(std.mem.indexOf(u8, custom, "android:name=\"android.app.lib_name\" android:value=\"gallery\"") != null);
+}
+
+test "the manifest names the adaptive launcher icon without a legacy bitmap" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const xml = manifestFor(arena.allocator(), "gallery", 28, .{
+        .name = "Gallery",
+        .id = "dev.nanoui.gallery",
+        .adaptive_icon = .{
+            .foreground = .{ .cwd_relative = "foreground.png" },
+            .background = .{ .cwd_relative = "background.png" },
+        },
+    });
+    try std.testing.expect(std.mem.indexOf(u8, xml, "android:icon=\"@mipmap/icon\"") != null);
+}
+
+test "adaptive icons include a monochrome layer only in the themed variant" {
+    const standard = adaptiveIconXml(false);
+    const themed = adaptiveIconXml(true);
+    for ([_][]const u8{ standard, themed }) |xml| {
+        try std.testing.expect(std.mem.indexOf(u8, xml, "@drawable/icon_foreground") != null);
+        try std.testing.expect(std.mem.indexOf(u8, xml, "@drawable/icon_background") != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, standard, "monochrome") == null);
+    try std.testing.expect(std.mem.indexOf(u8, themed, "@drawable/icon_monochrome") != null);
 }
