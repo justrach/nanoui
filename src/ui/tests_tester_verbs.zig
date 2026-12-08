@@ -244,6 +244,7 @@ test "accessibility activation of a removed button preserves keyboard focus" {
 
 test "button focus: Tab skips disabled and default buttons; Return and Space activate once" {
     const Buttons = struct {
+        undo_disabled: bool = false,
         shown: [4]bool = @splat(false),
         ids: [4]u64 = @splat(0),
         clicks: [4]usize = @splat(0),
@@ -255,7 +256,7 @@ test "button focus: Tab skips disabled and default buttons; Return and Space act
                 .{ .label = "Save", .options = .{ .variant = .primary, .focusable = true } },
                 .{ .label = "Unavailable", .options = .{ .disabled = true, .focusable = true } },
                 .{ .label = "Default", .options = .{} },
-                .{ .label = "Undo", .options = .{ .focusable = true } },
+                .{ .label = "Undo", .options = .{ .focusable = true, .disabled = s.undo_disabled } },
             };
             for (controls, 0..) |control, i| {
                 const button = ui.button(c, control.label, control.options);
@@ -301,5 +302,15 @@ test "button focus: Tab skips disabled and default buttons; Return and Space act
     t.ctx.input.a11y_press = buttons.ids[1];
     t.frame();
     try testing.expectEqual([4]usize{ 2, 0, 0, 1 }, buttons.clicks);
+    try testing.expectEqual(buttons.ids[0], t.ctx.focus);
+
+    t.key(.tab);
+    try testing.expectEqual(buttons.ids[3], t.ctx.focus);
+    buttons.undo_disabled = true;
+    t.frame();
+    try testing.expect(!buttons.shown[3]);
+    t.key(.enter);
+    try testing.expectEqual([4]usize{ 2, 0, 0, 1 }, buttons.clicks);
+    t.key(.tab);
     try testing.expectEqual(buttons.ids[0], t.ctx.focus);
 }
