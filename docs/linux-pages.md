@@ -75,6 +75,33 @@ Each app has its own profile, `$XDG_DATA_HOME/<app>/webkit` and
 would otherwise share its storage. A hidden run (`--nanoui-hidden`,
 `--nanoui-eval`) keeps nothing.
 
+## Downloads
+
+`PageOptions.download` works as it does on macOS: `should_download` may
+refuse a download, `decide_destination` chooses a path now or later, and
+`on_complete` hears exactly one finished, failed or cancelled outcome for
+each download the app accepted, including those cancelled when the window
+closes. Navigating the page does not cancel a download. WebKitGTK writes
+into a staging directory beside the destination, and an existing file is
+replaced only when the transfer has finished. A body that ends short of its
+`Content-Length`, which WebKitGTK reports as finished, is reported failed and
+replaces nothing.
+
+On WebKitGTK the policy is asked once the response has arrived (so it has
+the suggested filename, MIME type and length). `is_main_frame` is false for
+an attachment a subframe loaded; a download a subframe starts with
+`<a download>` reports true, since WebKitGTK doesn't say which frame it came
+from. Like WKWebView, a page that takes downloads saves a response its main
+frame can't show, where WebKitGTK alone ignores it; a subframe's is still
+ignored, so a third-party frame can't start a download that way. Without
+`PageOptions.download` nanoui connects nothing, and WebKitGTK saves downloads
+to the user's Downloads folder itself.
+
+One known limit: a download whose `download-started` arrives just after its
+window closed (a navigation that became a download as the page went, while
+WebKit still holds the view) reaches no page's handler, so WebKitGTK may save
+it to the Downloads folder itself.
+
 ## What is not there yet
 
 - A page and native UI in the same window. As on Windows, pages get their whole

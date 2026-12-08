@@ -12,7 +12,7 @@ access to the system picker, filesystem and drag session.
 | Inbound file drop on a native view | `Context.acceptDrop` / `dropAt` | `Context.acceptDrop` / `dropAt` | Follow-up | Follow-up | Follow-up | DOM events in the embedding page |
 | Host interception over an embedded page | WKWebView | [#276][webview2-drop] | WebKitGTK | UIKit provider support needed | No embedded page backend | See DOM events above |
 | Prepared-file drag from an embedded page | WKWebView, copy only | Follow-up | Follow-up | Follow-up | No embedded page backend | Browser-managed download |
-| `PageOptions.download` | WKWebView | Follow-up | Follow-up | WKWebView | No embedded page backend | Browser-managed download |
+| `PageOptions.download` | WKWebView | [#309][desktop-downloads] | WebKitGTK | WKWebView | No embedded page backend | Browser-managed download |
 
 The table describes NanoUI entry points. File input and download behavior
 handled directly by a web engine is separate from NanoUI host interception.
@@ -35,10 +35,12 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   drag and drop. A successful outbound copy reports acceptance of the
   offer. Keep the prepared file available for a receiver that opens it
   later. [#275][prepared-drag] tracks this contract and Finder acceptance.
-- Use the download delegate for intercepted WKWebView downloads. An app
-  choosing a replacement destination needs the existing file preserved
-  through failure and cancellation. [#293][replacement] tracks that
-  behavior.
+- Use `PageOptions.download` for intercepted WKWebView and WebKitGTK
+  downloads. The engine writes into a staging directory beside the
+  chosen destination, and an existing file is replaced only when the
+  transfer finishes, so it survives failure and cancellation
+  ([#293][replacement]). WebKitGTK differences are in the
+  [Linux pages guide](linux-pages.md#downloads).
 
 ## Parity work
 
@@ -55,9 +57,9 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   extending the prepared-file contract beyond AppKit. Verify the receiving
   application can open files after acceptance, and test Escape and close.
 - **Downloads and export.** Qualify replacement on WKWebView with
-  [#303][download-fix]. Evaluate [WebView2 and WebKitGTK download adapters][desktop-downloads]
-  separately so each can use its engine's destination and cancellation
-  lifecycle. Mobile provider export and browser-managed download need
+  [#303][download-fix]. WebKitGTK has its own adapter; the
+  [WebView2 adapter][desktop-downloads] remains, with its engine's
+  destination and cancellation lifecycle. Mobile provider export and browser-managed download need
   their own destination contracts.
 
 [webview2-drop]: https://github.com/justrach/nanoui/issues/276

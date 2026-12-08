@@ -9,6 +9,7 @@ const page = @import("page.zig");
 const page_drop = @import("page_drop.zig");
 const page_request = @import("page_request.zig");
 const linux_drop = @import("linux/page_drop.zig");
+const page_download = @import("linux/page_download.zig");
 const window_mod = @import("linux/window.zig");
 const app_mod = @import("linux/app.zig");
 const ipc = @import("ipc.zig").ipc(window_mod.Window, app_mod.App);
@@ -31,6 +32,8 @@ pub const Page = struct {
     drop_session: page_drop.Session = .{},
     drop_gtk: linux_drop.State(Page) = .{},
     drop_busy: usize = 0,
+    downloads: page_download.Tracker = .{},
+    download_busy: usize = 0,
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
@@ -41,15 +44,31 @@ pub const Page = struct {
 
     pub fn leaveDrop(self: *Page) void {
         self.drop_busy -= 1;
-        if (self.drop_busy == 0 and self.queue.dead and !self.queue.dispatching) {
+        self.maybeFree();
+    }
+
+    pub fn enterDownload(self: *Page) void {
+        self.download_busy += 1;
+    }
+
+    pub fn leaveDownload(self: *Page) void {
+        self.download_busy -= 1;
+        self.maybeFree();
+    }
+
+    fn maybeFree(self: *Page) void {
+        if (self.queue.dead and !self.queue.dispatching and self.drop_busy == 0 and self.download_busy == 0)
             self.queue.gpa.destroy(self);
-        }
     }
 
     pub fn create(window: *Window, options: window_mod.PageOptions) !*Page {
         if (!wk.load()) return error.WebKitMissing;
         if (options.allow_request != null and !wk.has_request_api) {
             std.log.warn("nanoui: WebKitGTK lacks navigation policy APIs; page with allow_request is not loaded", .{});
+            return error.Unsupported;
+        }
+        if (options.download != null and !wk.has_download_api) {
+            std.log.warn("nanoui: WebKitGTK lacks download APIs; page with download is not loaded", .{});
             return error.Unsupported;
         }
         const app = window.app;
@@ -79,6 +98,7 @@ pub const Page = struct {
         self.load_changed_signal = gtk.api.g_signal_connect_data(view, "load-changed", @ptrCast(&onLoadChanged), self, null, 0);
         self.load_failed_signal = gtk.api.g_signal_connect_data(view, "load-failed", @ptrCast(&onLoadFailed), self, null, 0);
         self.drop_gtk.attach(self, view);
+        page_download.connect(self);
 
         if (!options.defer_initial_load) self.load(options.url);
         return self;
@@ -87,6 +107,7 @@ pub const Page = struct {
     pub fn destroy(self: *Page) void {
         self.drop_session.onClose();
         self.drop_gtk.detach();
+        page_download.close(self);
         if (self.flush_source != 0) _ = gtk.api.g_source_remove(self.flush_source);
         // The manager can outlive the view for a moment: it must not call
         // into a page that is gone.
@@ -98,16 +119,16 @@ pub const Page = struct {
         gtk.api.g_object_unref(self.view);
         self.scope.clear(self.queue.gpa);
         self.queue.deinit();
-        // Closed by a call or drop callback it is still answering: `freeClosed` /
-        // `leaveDrop` frees it when unwinding returns.
-        if (self.queue.dispatching or self.drop_busy > 0) return;
+        // Closed by a call, drop or download callback it is still answering:
+        // `freeClosed`, `leaveDrop` or `leaveDownload` frees it on return.
+        if (self.queue.dispatching or self.drop_busy > 0 or self.download_busy > 0) return;
         self.queue.gpa.destroy(self);
     }
 
     /// After `destroy`, once the call that closed the page has returned
     /// (its flush source is already gone).
     pub fn freeClosed(self: *Page) void {
-        if (self.drop_busy > 0) return;
+        if (self.drop_busy > 0 or self.download_busy > 0) return;
         self.queue.gpa.destroy(self);
     }
 
@@ -298,9 +319,10 @@ fn onTerminated(_: *anyopaque, reason: c_int, _: ?*anyopaque) callconv(.c) void 
 const GError = extern struct { domain: u32, code: c_int, message: ?[*:0]const u8 };
 
 fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, data: ?*anyopaque) callconv(.c) c_int {
-    // 0 = WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION, 1 = NEW_WINDOW_ACTION.
-    if ((decision_type != 0 and decision_type != 1) or !wk.has_request_api) return 0;
+    // 0 = WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION, 1 = NEW_WINDOW_ACTION, 2 = RESPONSE.
     const self: *Page = @ptrCast(@alignCast(data));
+    if (decision_type == 2) return page_download.responsePolicy(self, decision);
+    if ((decision_type != 0 and decision_type != 1) or !wk.has_request_api) return 0;
     var uri_buf: ?[]const u8 = null;
     if (self.queue.options.allow_request) |allow| {
         if (self.queue.dead) {
