@@ -1,0 +1,33 @@
+# Use a provider with kit.picker
+
+Use [Collection Picker](../examples/collection-picker/main.zig) for the
+query field, focus return and result roles. The [in-memory provider fixture](../src/kit/picker.zig)
+also covers a late answer, a disabled row, and IME input. It advances
+the provider with test frames so the order of replies is deterministic.
+
+## Own the query and its answers
+
+When a committed query changes, give the request a new revision and copy
+the query into storage the provider owns. Show Loading while it is
+pending. A callback hands its revision and results to the view owner on
+the UI thread. Accept the reply only if the picker is still open and the
+revision matches the current request. Release the reply either way.
+
+A successful reply can show matches or No results. A failed reply can
+show an error and offer Retry, which starts a new revision. Closing the
+picker invalidates its outstanding revision and returns focus to the
+trigger. Keep request lifetime and cancellation in the provider or
+controller instead of storing callback state in the frame arena.
+
+## Draw and activate results
+
+- Give rows stable IDs. Use `reconcile` to keep the highlighted row when
+  results are reordered, and `rowKey` to key a row with its ID and a
+  stable list revision for that result set.
+- Describe the result list as a listbox and describe each row as an
+  option. Set the selected and enabled states from the current result.
+  Activation requires a current reply and an enabled row.
+- Use `Composition.begin` before drawing the query and
+  `Composition.end` afterward. While input belongs to the text field,
+  leave composition and editing keys with the field. Enter must not
+  activate a stale row in the same frame that changes the query.
