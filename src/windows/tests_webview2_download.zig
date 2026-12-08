@@ -195,15 +195,20 @@ test "WebView2 downloads choose, decline, fail, and cancel exactly once" {
         } else try probe.wait(false);
         runFor(0.05);
         try testing.expectEqual(@as(usize, 1), probe.count);
-        if (mode == .interrupted or mode == .network_interruption) try testing.expect(probe.engine_interrupted);
+        if (mode == .interrupted) try testing.expect(probe.engine_interrupted);
         try testing.expectEqual(@as(?types.PageDownloadStatus, switch (mode) {
-            .save => .finished,
-            .locked_destination, .interrupted, .network_interruption => .failed,
+            .save, .network_interruption => .finished,
+            .locked_destination, .interrupted => .failed,
             else => .cancelled,
         }), probe.status);
-        const installed = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(payload.len + 1));
+        const installed = try tmp.dir.readFileAlloc(io, "export ü.bin", gpa, .limited(payload.len * 2 + 1));
         defer gpa.free(installed);
-        try testing.expectEqualStrings(if (mode == .save) &payload else previous, installed);
+        if (mode == .network_interruption) {
+            const remainder: [payload.len]u8 = @splat('R');
+            try testing.expectEqual(payload.len * 2, installed.len);
+            try testing.expectEqualSlices(u8, &payload, installed[0..payload.len]);
+            try testing.expectEqualSlices(u8, &remainder, installed[payload.len..]);
+        } else try testing.expectEqualStrings(if (mode == .save) &payload else previous, installed);
     }
 }
 
@@ -228,4 +233,5 @@ fn interruptAtOrigin(server: *AttachmentServer, operation: *wv.Com, probe: *Prob
     }
     try probe.wait(false);
     try testing.expect(server.interrupted_sent.load(.acquire));
+    try testing.expect(server.interrupted_hits.load(.acquire) >= 2);
 }

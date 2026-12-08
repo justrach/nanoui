@@ -119,7 +119,7 @@ pub const AttachmentServer = struct {
         const req = rbuf[0..used];
         if (req.len == 0 or self.stop.load(.acquire)) return;
         if (std.mem.startsWith(u8, req, "GET " ++ interrupted_route ++ " ")) {
-            self.interruptAttachment(st);
+            self.interruptAttachment(st, req);
             return;
         }
         const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
@@ -156,19 +156,32 @@ pub const AttachmentServer = struct {
     }
 
     /// Give the engine a real attachment to intercept and hold the origin
-    /// until the host has chosen a destination. Refuse every resume so the
-    /// engine cannot get stuck retrying the same truncated response.
-    fn interruptAttachment(self: *AttachmentServer, st: std.Io.net.Stream) void {
+    /// until the host has observed bytes. The retry can resume at the
+    /// boundary or restart with the full attachment.
+    fn interruptAttachment(self: *AttachmentServer, st: std.Io.net.Stream, req: []const u8) void {
         var buffer: [1024]u8 = undefined;
         var writer = st.writer(testing.io, &buffer);
         const out = &writer.interface;
-        if (self.interrupted_hits.fetchAdd(1, .acq_rel) != 0) {
-            out.writeAll("HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+        const headers = "Content-Type: application/octet-stream\r\n" ++
+            "Content-Disposition: attachment; filename=\"interrupted.bin\"\r\n" ++
+            "Accept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n";
+        const len = self.payload.len;
+        const retry = self.interrupted_hits.fetchAdd(1, .acq_rel) != 0;
+        var range_buf: [64]u8 = undefined;
+        const range = std.fmt.bufPrint(&range_buf, "range: bytes={d}-", .{len}) catch unreachable;
+        if (retry and std.ascii.indexOfIgnoreCase(req, range) != null) {
+            out.print("HTTP/1.1 206 Partial Content\r\n{s}Content-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\n\r\n", .{
+                headers, len, len, len * 2 - 1, len * 2,
+            }) catch return;
+        } else {
+            out.print("HTTP/1.1 200 OK\r\n{s}Content-Length: {d}\r\n\r\n", .{ headers, len * 2 }) catch return;
+            out.writeAll(self.payload) catch return;
+        }
+        if (retry) {
+            out.splatByteAll('R', len) catch return;
             out.flush() catch {};
             return;
         }
-        out.print("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"interrupted.bin\"\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{self.payload.len * 2}) catch return;
-        out.writeAll(self.payload) catch return;
         out.flush() catch return;
         self.finish_interrupted.waitUncancelable(testing.io);
         if (self.stop.load(.acquire)) return;
