@@ -24,18 +24,30 @@ const Basics = struct {
         s.card(c, "Haptics", c.print("{d} taps", .{s.taps}));
         const row = ui.div(c).row().wrapRows(8).gap(10);
         defer row.end();
-        inline for (.{ "Light", "Medium", "Heavy", "Select", "Done", "Warning", "Error" }) |label| {
+        const Effect = union(enum) {
+            impact: nanoui.haptics.Impact,
+            notice: nanoui.haptics.Notice,
+            selection,
+        };
+        const controls = [_]struct { label: []const u8, effect: Effect }{
+            .{ .label = "Light", .effect = .{ .impact = .light } },
+            .{ .label = "Medium", .effect = .{ .impact = .medium } },
+            .{ .label = "Heavy", .effect = .{ .impact = .heavy } },
+            .{ .label = "Select", .effect = .selection },
+            .{ .label = "Done", .effect = .{ .notice = .success } },
+            .{ .label = "Warning", .effect = .{ .notice = .warning } },
+            .{ .label = "Error", .effect = .{ .notice = .failure } },
+        };
+        for (controls) |control| {
             const b = ui.div(c).px(14).py(10).rounded(14).bg(.hex(0x111111));
-            ui.text(c, label, .{ .size = 15, .color = .white });
+            ui.text(c, control.label, .{ .size = 15, .color = .white });
             if (b.clicked()) {
                 s.taps += 1;
-                if (comptime std.mem.eql(u8, label, "Light")) nanoui.haptics.impact(.light);
-                if (comptime std.mem.eql(u8, label, "Medium")) nanoui.haptics.impact(.medium);
-                if (comptime std.mem.eql(u8, label, "Heavy")) nanoui.haptics.impact(.heavy);
-                if (comptime std.mem.eql(u8, label, "Select")) nanoui.haptics.selection();
-                if (comptime std.mem.eql(u8, label, "Done")) nanoui.haptics.notify(.success);
-                if (comptime std.mem.eql(u8, label, "Warning")) nanoui.haptics.notify(.warning);
-                if (comptime std.mem.eql(u8, label, "Error")) nanoui.haptics.notify(.failure);
+                switch (control.effect) {
+                    .impact => |weight| nanoui.haptics.impact(weight),
+                    .notice => |notice| nanoui.haptics.notify(notice),
+                    .selection => nanoui.haptics.selection(),
+                }
             }
             b.end();
         }
