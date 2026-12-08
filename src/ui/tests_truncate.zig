@@ -1,6 +1,6 @@
 //! Text too long for its box: cut before an ellipsis, or faded out toward
 //! the box's end; either way it gives room back in a row, so what follows
-//! it stays whole.
+//! it stays whole. A screen reader hears a cut line whole.
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");
@@ -59,6 +59,71 @@ test "a long line fades out or ends in an ellipsis, and what follows it stays wh
         // Faded: barely any ink in the last 3 points; an ellipsis is dark.
         if (how == .fade) try testing.expect(near_end < 80) else try testing.expect(near_end > 100);
     }
+}
+
+const path = "/Users/someone/Library/Application Support/Somewhere/deep/down/report-final.pdf";
+const note = "Bring the charger, the blue folder and the keys to the shed; the train leaves at nine and the next one not until noon.";
+
+/// Lines cut to fit, at their end, in their middle and after two lines,
+/// and lines that fit; a box that takes clicks holding a cut line, and a
+/// box labelled by the app holding another.
+const Heard = struct {
+    fn view(_: *Heard, c: *ui.Context) void {
+        const col = ui.div(c).column().w(160).gap(4);
+        defer col.end();
+        ui.text(c, title, .{ .size = 13, .truncate = .ellipsis });
+        ui.text(c, path, .{ .size = 13, .truncate = .middle });
+        ui.text(c, note, .{ .size = 13, .wrap = true, .max_lines = 2 });
+        ui.text(c, "Fits", .{ .size = 13, .truncate = .ellipsis });
+        ui.text(c, "Short note", .{ .size = 13, .wrap = true, .max_lines = 2 });
+        const open = ui.div(c).control();
+        _ = open.clicked();
+        ui.text(c, path, .{ .size = 13, .truncate = .middle });
+        open.end();
+        const report = ui.div(c);
+        ui.access.describe(c, report.index, .{ .label = "Report" });
+        ui.text(c, title, .{ .size = 13, .truncate = .ellipsis });
+        report.end();
+    }
+};
+
+/// Each element of the tree has the whole text as its label, though five
+/// lines are drawn cut.
+fn expectHeardWhole(t: *ui.Tester) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var els: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &els);
+    const want = [_][]const u8{ title, path, note, "Fits", "Short note", path, "Report" };
+    try testing.expectEqual(want.len, els.items.len);
+    for (want, els.items) |w, e| try testing.expectEqualStrings(w, e.label);
+    try testing.expectEqual(ui.access.Role.static_text, els.items[0].role);
+    try testing.expectEqual(ui.access.Role.button, els.items[5].role);
+    try testing.expect(els.items[5].implied);
+    try testing.expect(!els.items[6].implied);
+    var cut: usize = 0;
+    for (t.ctx.nodes.items) |n| if (n.content == .text) {
+        const tx = n.content.text;
+        const ellipsis = std.mem.indexOf(u8, tx.str, "…") != null;
+        if (tx.whole.len == 0) {
+            try testing.expect(!ellipsis);
+            continue;
+        }
+        cut += 1;
+        try testing.expect(ellipsis and tx.str.len < tx.whole.len);
+    };
+    try testing.expectEqual(@as(usize, 5), cut);
+}
+
+test "a line cut to fit is heard whole, and drawn cut" {
+    var s: Heard = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Heard.view), .{ .width = 300, .height = 300 });
+    defer t.deinit();
+    try expectHeardWhole(&t);
+    // Cut again from the cuts kept since the last frame (`Context.truncates`).
+    t.frame();
+    try expectHeardWhole(&t);
 }
 
 test "a line height in points spaces wrapped lines exactly" {
