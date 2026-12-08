@@ -203,7 +203,7 @@ pub const TextSystem = struct {
 
     /// Whether a family has a font and that font this character.
     pub fn familyHasChar(self: *TextSystem, name: []const u8, cp: u21) bool {
-        const st = self.stackOf(.{ .size = 16, .family = name }) orelse return false;
+        const st = self.stackOf(.{ .size = 16, .family = name, .system_font = true }) orelse return false;
         return st.pick(self.run_fonts.items, cp) != null;
     }
 
@@ -217,12 +217,17 @@ pub const TextSystem = struct {
         return buf[0..n];
     }
 
-    /// The fonts of a style that names families; null when it names none that exist.
+    /// An explicit family list wins over the frame's default. A system-font
+    /// style with no explicit family skips the default.
     pub fn stackOf(self: *TextSystem, style: types.TextStyle) ?*stacks.Stack {
-        const list = style.family orelse return null;
+        const default = if (style.system_font) null else if (style.mono) self.mono_family else self.family;
+        const list = style.family orelse default orelse return null;
         const fk = fontKey(style);
         if (self.stacks.get(fk)) |st| return st;
-        const st = stacks.build(self, list, style);
+        var st = stacks.build(self, list, style);
+        if (st == null and style.family != null) if (default) |fallback| {
+            st = stacks.build(self, fallback, style);
+        };
         self.stacks.put(self.gpa, fk, st) catch {};
         return st;
     }
@@ -285,7 +290,7 @@ pub const TextSystem = struct {
             f.id = st.entries[st.primary].id;
             tf = self.run_fonts.items[f.id].font;
         } else {
-            const face = self.db.match(if (style.mono) self.mono_family else if (style.system_font) null else self.family, weight, style.italic, style.mono);
+            const face = self.db.match(null, weight, style.italic, style.mono);
             if (face) |fc| if (self.db.load(fc)) |loaded| {
                 f.id = self.runFont(fc, size, style.italic, weight);
                 tf = loaded;

@@ -299,12 +299,26 @@ pub const raster = @import("raster.zig");
 
 /// What a window of native UI shows: `build` runs on every frame.
 pub const View = struct {
+    pub const FontDefaults = struct {
+        proportional: ?[]const u8 = null,
+        monospace: ?[]const u8 = null,
+    };
+
     ptr: *anyopaque,
     build: *const fn (ptr: *anyopaque, c: *Context) void,
     /// Called once after a completed CPU frame, including retained scroll
     /// frames. Does not imply GPU completion or presentation; must not
     /// mutate the UI tree.
     after_frame: ?*const fn (ptr: *anyopaque, c: *Context) void = null,
+    /// Fallback families when the active theme supplies no family. Keep these
+    /// strings valid for the lifetime of the mounted view.
+    font_defaults: FontDefaults = .{},
+
+    pub fn withFontDefaults(self: View, defaults: FontDefaults) View {
+        var view = self;
+        view.font_defaults = defaults;
+        return view;
+    }
 
     /// `View.init(&state, State.view)` where `fn view(s: *State, c: *ui.Context) void`.
     pub fn init(ptr: anytype, comptime build_fn: fn (@TypeOf(ptr), *Context) void) View {

@@ -390,3 +390,42 @@ test "the painted width aligns a rich ellipsized line" {
     const shaped = text_mod.rich.layout(t.text, painted.str[line.start..line.end], painted.style, painted.spans, line.start);
     try testing.expectApproxEqAbs(n.rect.w - shaped.width, Scene.left(&t) - start, 1.0);
 }
+
+test "view font defaults survive a live palette change" {
+    var s: Blank = .{};
+    var t: ui.Tester = undefined;
+    const configured = ui.View.init(&s, Blank.view).withFontDefaults(.{
+        .proportional = "default-serif",
+        .monospace = "default-mono",
+    });
+    defer ui.unregisterFontFamilies("default-serif");
+    defer ui.unregisterFontFamilies("default-mono");
+    defer ui.unregisterFontFamilies("default-override");
+    try add("default-serif", 500, .{ .family = "" });
+    try add("default-mono", 800, .{ .family = "" });
+    try add("default-override", 1000, .{ .family = "" });
+    try t.init(testing.allocator, configured, .{ .theme = ui.Theme.light });
+    defer t.deinit();
+
+    for ([_]ui.Theme{ ui.Theme.light, ui.Theme.dark_theme }) |theme| {
+        t.theme = theme;
+        t.frame();
+        try testing.expectEqual(theme.dark, t.ctx.theme.dark);
+        try testing.expectApproxEqAbs(@as(f32, 10), t.text.width("ab", .{ .size = 10 }), 0.01);
+        try testing.expectApproxEqAbs(@as(f32, 16), t.text.width("ab", .{ .size = 10, .mono = true }), 0.01);
+        try testing.expectApproxEqAbs(@as(f32, 20), t.text.width("ab", .{ .size = 10, .family = "default-override" }), 0.01);
+        try testing.expectApproxEqAbs(@as(f32, 10), t.text.width("ab", .{ .size = 10, .family = "Missing view font fixture" }), 0.01);
+        try testing.expect(!t.text.hasFamily("Missing view font fixture"));
+    }
+
+    t.theme.font = "default-override";
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 20), t.text.width("ab", .{ .size = 10 }), 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 16), t.text.width("ab", .{ .size = 10, .mono = true }), 0.01);
+
+    t.theme.font = "Missing view font fixture";
+    t.frame();
+    const fallback = t.text.width("ab", .{ .size = 10 });
+    const system = t.text.width("ab", .{ .size = 10, .system_font = true });
+    try testing.expectApproxEqAbs(system, fallback, 0.01);
+}
