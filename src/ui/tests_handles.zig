@@ -79,6 +79,31 @@ fn types_y(p: anytype) f32 {
     return p.y;
 }
 
+test "a custom editor can receive holds on a distinct selection hit target" {
+    const Context = ui.Context;
+    var text: @import("text.zig").TextSystem = undefined;
+    var c: Context = .init(testing.allocator, &text);
+    defer c.deinit();
+    c.focused_text = .{ .id = 4, .text = "a word", .caret = 0, .anchor = 0, .marked = null, .caret_rect = .{}, .selection_hit = 8 };
+    c.hot = 8;
+    try testing.expect(handles.overText(&c));
+    c.hot = 4;
+    try testing.expect(handles.overText(&c));
+    c.hot = 9;
+    try testing.expect(!handles.overText(&c));
+}
+
+test "dragging the start handle holds the far endpoint in either selection direction" {
+    const e: handles.Ends = .{ .start = .{ .x = 30, .y = 30, .w = 0, .h = 20 }, .end = .{ .x = 70, .y = 30, .w = 0, .h = 20 } };
+    const drag = handles.Drag.begin(e, .{ .x = 28, .y = 45 }).?;
+    try testing.expectEqual(handles.Which.start, drag.which);
+    try testing.expectEqual(@as(f32, 40), drag.position(.{ .x = 38, .y = 45 }).x);
+    const f: @import("input.zig").FocusedText = .{ .id = 1, .text = "hello world", .caret = 8, .anchor = 2, .marked = null, .caret_rect = .{} };
+    const range = drag.range(f).select;
+    try testing.expectEqual(@as(usize, 8), range.anchor);
+    try testing.expectEqual(@as(usize, 2), range.caret);
+}
+
 test "the handles are painted: a bar and a knob at each end" {
     var f: Field = .{};
     defer f.buf.deinit();
@@ -152,4 +177,146 @@ test "a selection across texts has its ends in both" {
     t.frame();
     const e = handles.ends(&t.ctx).?;
     try testing.expect(e.end.?.y > e.start.?.y);
+}
+
+test "secondary clicks in an area preserve a selected word and select another" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("alpha beta gamma");
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    const line = t.findText(s.buf.text()).?;
+    const style: @import("types.zig").TextStyle = .{ .size = 13 };
+    const x = t.text.width("alpha be", style);
+    t.secondaryClick(line.x + x, line.y + line.h / 2);
+    try testing.expectEqual(s.buf.last_id, t.ctx.focus);
+    const beta = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 6), beta.anchor);
+    try testing.expectEqual(@as(usize, 10), beta.caret);
+
+    s.buf.want_selection = .{ 10, 0 };
+    t.frame();
+    t.rightClick(line.x + x, line.y + line.h / 2);
+    const same = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 10), same.anchor);
+    try testing.expectEqual(@as(usize, 0), same.caret);
+
+    const gamma_x = t.text.width("alpha beta ga", style);
+    t.ctx.input.ctrl = true;
+    t.click(line.x + gamma_x, line.y + line.h / 2);
+    t.ctx.input.ctrl = false;
+    const ctrl = t.ctx.focused_text.?;
+    if (@import("keys.zig").mac) {
+        try testing.expectEqual(@as(usize, 11), ctrl.anchor);
+        try testing.expectEqual(@as(usize, 16), ctrl.caret);
+    } else {
+        try testing.expectEqual(ctrl.anchor, ctrl.caret);
+    }
+}
+
+test "a hold on a text area's selection selects the word under the finger" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set("alpha beta gamma");
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Area.view), .{});
+    defer t.deinit();
+    t.ctx.selection.touch = true;
+    s.buf.focus();
+    s.buf.want_selection = .{ 0, 16 };
+    t.settle(0.1);
+    try testing.expectEqual(s.buf.last_id, t.ctx.focus);
+    const line = t.findText(s.buf.text()).?;
+    const style: @import("types.zig").TextStyle = .{ .size = 13 };
+    const x = line.x + t.text.width("alpha beta ga", style);
+    // The finger landed on the selection, so it pressed nothing (iOS keeps
+    // the selection); then it held still, and the hold presses twice.
+    t.moveTo(x, line.y + line.h / 2);
+    try testing.expect(!t.ctx.input.down);
+    handles.holdPress(&t.ctx);
+    t.frame();
+    const word = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 11), word.anchor);
+    try testing.expectEqual(@as(usize, 16), word.caret);
+    t.ctx.pointerUp();
+    t.frame();
+}
+
+const tap_menu = @import("tap_menu.zig");
+
+/// A text area with a button beside it, for taps beside its selection.
+const AreaBeside = struct {
+    buf: ui.TextBuffer = .{},
+    button: u64 = 0,
+    fn view(s: *@This(), c: *ui.Context) void {
+        ui.row(c, .{ .padding = .all(10), .gap = 8 });
+        defer ui.end(c);
+        _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 160 } });
+        s.button = ui.button(c, "Go", .{}).id;
+    }
+};
+
+fn areaBeside(t: *ui.Tester, s: *AreaBeside) !void {
+    s.buf.set("one\ntwo\nthree");
+    try t.init(testing.allocator, .init(s, AreaBeside.view), .{ .width = 300, .height = 200 });
+    t.ctx.selection.touch = true;
+    s.buf.focus();
+    // From after "o" on the first line to after "thr" on the last.
+    s.buf.want_selection = .{ 1, 11 };
+    t.settle(0.1);
+}
+
+test "a tap beside a selection over lines presses what is there" {
+    var s: AreaBeside = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try areaBeside(&t, &s);
+    defer t.deinit();
+    const f = t.ctx.focused_text.?;
+    const e: handles.Ends = .{ .start = f.ends.?[0], .end = f.ends.?[1] };
+    const go = t.findText("Go").?;
+    const beside: @import("types.zig").Point = .{ .x = go.x + go.w / 2, .y = e.start.?.y + e.start.?.h * 1.5 };
+    // Between the selection's first and last lines, any x is on it.
+    try testing.expect(tap_menu.inside(e, beside));
+    var tap: tap_menu.Tap = .{};
+    try testing.expect(!tap_menu.landedOn(&tap, &t.ctx, beside, false));
+    try testing.expectEqual(s.button, t.ctx.hot);
+    try testing.expect(!tap.on_selection);
+    // On the field's middle line, the tap is the selection's.
+    const middle: @import("types.zig").Point = .{ .x = e.start.?.x, .y = beside.y };
+    try testing.expect(tap_menu.landedOn(&tap, &t.ctx, middle, false));
+    try testing.expect(tap.on_selection);
+}
+
+test "a finger takes a handle only over nothing or its own field" {
+    var s: AreaBeside = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try areaBeside(&t, &s);
+    defer t.deinit();
+    const f = t.ctx.focused_text.?;
+    t.ctx.hot = f.id;
+    try testing.expect(handles.takeable(&t.ctx));
+    t.ctx.hot = 0;
+    try testing.expect(handles.takeable(&t.ctx));
+    // A button within a handle's reach is pressed, not the handle.
+    t.ctx.hot = s.button;
+    try testing.expect(!handles.takeable(&t.ctx));
+    // A custom editor's own hit target is the field's.
+    t.ctx.focused_text.?.selection_hit = s.button;
+    try testing.expect(handles.takeable(&t.ctx));
 }

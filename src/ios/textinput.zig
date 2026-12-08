@@ -19,6 +19,8 @@ pub const State = struct {
     told: Snapshot = .{},
     /// Inside an edit UIKit made (or the keyboard's keys): not news to it.
     editing: bool = false,
+    /// A native selection gesture is between its delegate callbacks.
+    selecting: bool = false,
 
     pub fn deinit(st: *State) void {
         if (st.tokenizer) |t| objc.release(t);
@@ -326,7 +328,9 @@ fn ignore(_: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {}
 fn canPerform(obj: objc.Object, _: objc.SEL, action: objc.SEL, _: ?objc.Object) callconv(.c) objc.BOOL {
     const s = objc.getZig(Surface, obj) orelse return objc.NO;
     const f = s.ctx.focused_text orelse return objc.NO;
-    const selected = f.caret != f.anchor and !s.ctx.focused_password;
+    // A document editor mirrors one paragraph: a selection over several shows
+    // as its ends, with the paragraph's own caret and anchor maybe together.
+    const selected = (f.caret != f.anchor or f.ends != null) and !s.ctx.focused_password;
     if (action == objc.sel("copy:") or action == objc.sel("cut:")) return selected;
     if (action == objc.sel("selectAll:")) return f.text.len > 0;
     if (action == objc.sel("paste:")) {
@@ -346,6 +350,10 @@ fn cutAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
 
 fn selectAllAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     run(obj, &.{.{ .command = .select_all }});
+    // As iOS's own fields do: the menu comes back over what it selected.
+    const s = Surface.enter(obj) orelse return;
+    defer s.leave();
+    if (!s.dead) @import("selecting.zig").showMenu(s);
 }
 
 fn pasteAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
@@ -357,6 +365,32 @@ fn snapshot(s: *Surface) Snapshot {
     const f = s.ctx.focused_text orelse return .{};
     return .{ .id = f.id, .len = f.text.len, .hash = std.hash.Wyhash.hash(0, f.text), .caret = f.caret, .anchor = f.anchor };
 }
+
+pub const SelectionChange = struct {
+    delegate: objc.Object,
+    input_view: objc.Object,
+
+    /// UIKit can synchronously ask for the old range in selectionWillChange.
+    pub fn begin(s: *Surface) ?SelectionChange {
+        const st = &s.keys.text;
+        if (st.editing or st.selecting or s.ctx.focused_text == null) return null;
+        const d = st.delegate orelse return null;
+        const v = s.keys.input orelse return null;
+        const change: SelectionChange = .{ .delegate = objc.retain(d), .input_view = objc.retain(v) };
+        st.selecting = true;
+        objc.msg(void, d, "selectionWillChange:", .{v});
+        return change;
+    }
+
+    pub fn end(change: SelectionChange, s: *Surface) void {
+        defer objc.release(change.delegate);
+        defer objc.release(change.input_view);
+        const st = &s.keys.text;
+        st.selecting = false;
+        if (!s.dead and st.delegate == change.delegate and s.keys.input == change.input_view)
+            objc.msg(void, change.delegate, "selectionDidChange:", .{change.input_view});
+    }
+};
 
 /// After a frame: text or a selection the field changed itself (the app
 /// set it, a tap moved the caret) is news to the keyboard, which would
@@ -372,8 +406,58 @@ pub fn afterFrame(s: *Surface) void {
     if (now.hash != was.hash or now.id != was.id) {
         objc.msg(void, d, "textWillChange:", .{v});
         objc.msg(void, d, "textDidChange:", .{v});
-    } else {
+    } else if (!s.keys.text.selecting) {
         objc.msg(void, d, "selectionWillChange:", .{v});
         objc.msg(void, d, "selectionDidChange:", .{v});
     }
+}
+
+test "UIKit selection delegate sees the old and new ranges around a gesture" {
+    const Probe = struct {
+        surface: *Surface,
+        before: ?usize = null,
+        after: ?usize = null,
+        calls: usize = 0,
+
+        fn will(obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+            const p = objc.getZig(@This(), obj).?;
+            p.before = snapshot(p.surface).caret;
+            p.calls += 1;
+        }
+
+        fn did(obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+            const p = objc.getZig(@This(), obj).?;
+            p.after = snapshot(p.surface).caret;
+            p.calls += 1;
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const cls = objc.defineClass(.{ .name = "NanoUISelectionOrderProbe", .superclass = "NSObject", .methods = &.{
+        .{ .name = "selectionWillChange:", .imp = &Probe.will, .types = "v@:@" },
+        .{ .name = "selectionDidChange:", .imp = &Probe.did, .types = "v@:@" },
+    } });
+    const delegate = objc.msg(objc.Object, cls, "new", .{});
+    defer objc.release(delegate);
+    const input_view = objc.msg(objc.Object, objc.class("NSObject"), "new", .{});
+    defer objc.release(input_view);
+
+    var s: Surface = undefined;
+    s.dead = false;
+    s.keys.input = input_view;
+    s.keys.text = .{ .delegate = delegate };
+    s.ctx.focused_text = .{ .id = 1, .text = "alpha beta", .caret = 6, .anchor = 6, .marked = null, .caret_rect = .{} };
+    s.keys.text.told = snapshot(&s);
+    var p: Probe = .{ .surface = &s };
+    objc.setZig(delegate, &p);
+
+    const change = SelectionChange.begin(&s) orelse return error.ExpectedSelectionNotification;
+    const calls_before = p.calls;
+    s.ctx.focused_text.?.caret = 10;
+    afterFrame(&s);
+    change.end(&s);
+    try std.testing.expectEqual(@as(?usize, 6), p.before);
+    try std.testing.expectEqual(@as(usize, 1), calls_before);
+    try std.testing.expectEqual(@as(?usize, 10), p.after);
+    try std.testing.expectEqual(@as(usize, 2), p.calls);
 }

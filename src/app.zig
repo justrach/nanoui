@@ -8,6 +8,7 @@ const ipc = @import("ipc.zig").ipc(window_mod.Window, App);
 const menu_mod = @import("menu.zig");
 const tray_mod = @import("tray.zig");
 const Window = window_mod.Window;
+const launch_mod = @import("app_launch.zig");
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
@@ -97,6 +98,9 @@ pub const App = struct {
     /// Told when the app goes out of sight: it resigns active, or a window
     /// hides or is covered (an update waiting may go in).
     away_hook: ?AwayHook = null,
+    /// AppKit's launch: finished by `run`, or before it by a dialog
+    /// (`app_launch.zig`); its work (activation) is done once.
+    launch: launch_mod.State = .{},
 
     pub const AwayHook = struct {
         ctx: *anyopaque,
@@ -154,23 +158,7 @@ pub const App = struct {
         const flags = try dev.Flags.parse(init);
 
         const nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
-        const delegate_class = objc.defineClass(.{
-            .name = "NanoUIAppDelegate",
-            .protocols = &.{"NSApplicationDelegate"},
-            .methods = &.{
-                .{ .name = "applicationDidFinishLaunching:", .imp = &didFinishLaunching, .types = "v@:@" },
-                .{ .name = "applicationShouldTerminate:", .imp = &shouldTerminate, .types = "Q@:@" },
-                .{ .name = "applicationShouldHandleReopen:hasVisibleWindows:", .imp = &shouldReopen, .types = "c@:@c" },
-                .{ .name = "application:openURLs:", .imp = &openURLs, .types = "v@:@@" },
-                .{ .name = "applicationDockMenu:", .imp = &dockMenu, .types = "@@:@" },
-                .{ .name = "application:continueUserActivity:restorationHandler:", .imp = &continueActivity, .types = "c@:@@@?" },
-                .{ .name = "applicationDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
-                .{ .name = "applicationDidResignActive:", .imp = &resignedActive, .types = "v@:@" },
-                // The menu's About (`menu.zig`'s `.about` role).
-                .{ .name = "nanouiAbout:", .imp = &aboutAction, .types = "v@:@" },
-            },
-        });
-        const delegate = objc.msg(objc.Object, delegate_class, "new", .{});
+        const delegate = objc.msg(objc.Object, delegateClass(), "new", .{});
         objc.setZig(delegate, self);
 
         self.* = .{
@@ -316,6 +304,8 @@ pub const App = struct {
         var player: @import("play.zig").Player(App) = undefined;
         if (steps) |script| player.start(self, script);
         defer if (steps != null) player.stop();
+        // `run` finishes launching, unless a dialog already did (`app_launch.zig`).
+        self.launch.finished = true;
         objc.msg(void, self.nsapp, "run", .{});
         self.running = false;
     }
@@ -446,21 +436,24 @@ pub const App = struct {
     };
 };
 
-fn didFinishLaunching(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
-    if (objc.getZig(App, self_obj)) |app| {
-        if (app.flags.hidden) return;
-        // A menu bar app (launched at login, say) takes no focus until it
-        // shows a window with `Window.focus`.
-        if (app.options.activation == .accessory) return;
-        // Opened quietly by an update's restart: launching takes no focus,
-        // and windows made from now on come forward as usual.
-        if (app.quiet) {
-            app.quiet = false;
-            return;
-        }
-    }
-    const nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
-    objc.msg(void, nsapp, "activateIgnoringOtherApps:", .{objc.YES});
+/// The app's `NSApplicationDelegate`; its object carries the `App`.
+pub fn delegateClass() objc.Class {
+    return objc.defineClass(.{
+        .name = "NanoUIAppDelegate",
+        .protocols = &.{"NSApplicationDelegate"},
+        .methods = &.{
+            .{ .name = "applicationDidFinishLaunching:", .imp = &launch_mod.didFinishLaunching, .types = "v@:@" },
+            .{ .name = "applicationShouldTerminate:", .imp = &shouldTerminate, .types = "Q@:@" },
+            .{ .name = "applicationShouldHandleReopen:hasVisibleWindows:", .imp = &shouldReopen, .types = "c@:@c" },
+            .{ .name = "application:openURLs:", .imp = &openURLs, .types = "v@:@@" },
+            .{ .name = "applicationDockMenu:", .imp = &dockMenu, .types = "@@:@" },
+            .{ .name = "application:continueUserActivity:restorationHandler:", .imp = &continueActivity, .types = "c@:@@@?" },
+            .{ .name = "applicationDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
+            .{ .name = "applicationDidResignActive:", .imp = &resignedActive, .types = "v@:@" },
+            // The menu's About (`menu.zig`'s `.about` role).
+            .{ .name = "nanouiAbout:", .imp = &aboutAction, .types = "v@:@" },
+        },
+    });
 }
 
 fn shouldTerminate(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) objc.NSUInteger {

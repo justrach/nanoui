@@ -12,12 +12,15 @@ pub const MessageResult = dialog_types.MessageResult;
 pub const freePaths = dialog_types.freePaths;
 pub const Filter = dialog_types.Filter;
 const filters = @import("dialog_filters.zig");
+// Before `App.run`, each finishes the app's launch first, so it comes up key.
+const ensureLaunched = @import("app_launch.zig").ensureLaunched;
 
 /// The paths the user chose, or null if they canceled. Free with
 /// `freePaths`.
 pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     const pool = objc.Pool.push();
     defer pool.pop();
+    ensureLaunched();
     const panel = objc.msg(objc.Object, objc.class("NSOpenPanel"), "openPanel", .{});
     objc.msg(void, panel, "setCanChooseFiles:", .{opts.files});
     objc.msg(void, panel, "setCanChooseDirectories:", .{opts.directories});
@@ -45,6 +48,7 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
 pub fn save(gpa: std.mem.Allocator, opts: SaveOptions) !?[]u8 {
     const pool = objc.Pool.push();
     defer pool.pop();
+    ensureLaunched();
     const panel = objc.msg(objc.Object, objc.class("NSSavePanel"), "savePanel", .{});
     objc.msg(void, panel, "setCanCreateDirectories:", .{opts.create_directories});
     if (opts.name.len > 0) objc.msg(void, panel, "setNameFieldStringValue:", .{objc.nsString(opts.name)});
@@ -73,6 +77,7 @@ fn configure(panel: objc.Object, title: []const u8, button: []const u8, text: []
 pub fn message(opts: MessageOptions) MessageResult {
     const pool = objc.Pool.push();
     defer pool.pop();
+    ensureLaunched();
     const alert = objc.new("NSAlert");
     defer objc.release(alert);
     objc.msg(void, alert, "setMessageText:", .{objc.nsString(opts.title)});

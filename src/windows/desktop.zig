@@ -2,6 +2,7 @@
 //! opening URLs and files with the shell, the known folders, the theme.
 const std = @import("std");
 const w = @import("win32.zig");
+const open_url = @import("../open_url.zig");
 
 const CF_UNICODETEXT = 13;
 
@@ -60,6 +61,13 @@ fn shellOpen(target: []const u8) bool {
 pub const shell = struct {
     pub fn openUrl(url: []const u8) bool {
         return shellOpen(url);
+    }
+
+    /// Opens `url` as `openUrl` does and calls `done(ctx, opened)` with its
+    /// result before returning: the same call as on iOS, where the answer
+    /// comes later.
+    pub fn openUrlResult(url: []const u8, ctx: ?*anyopaque, done: open_url.Done) void {
+        done(ctx, openUrl(url));
     }
 
     pub fn openPath(file: []const u8) bool {

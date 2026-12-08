@@ -67,6 +67,9 @@ const assets = [_]@import("../window_types.zig").Asset{
 };
 
 test "a page window's fixed theme reaches GTK chrome" {
+    // As the other page tests: where bubblewrap can't run, loading 6.0
+    // without this would mark WebKitGTK missing for every later page test.
+    _ = setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
     const app = try makeApp(testing.allocator);
     defer app.destroy();
     if (!wk.load()) return error.SkipZigTest;

@@ -160,6 +160,7 @@ pub const Renderer = struct {
 
     /// The picture atlas on the GPU (`metal_images.zig`).
     pub const uploadImage = metal_images.uploadImage;
+    pub const reuseImages = metal_images.reuseImages;
     pub const syncImages = metal_images.syncImages;
 
     pub fn deinit(self: *Renderer) void {

@@ -71,6 +71,7 @@ lib fixed (`tools/ios/zig-lib.sh`), Android the Android SDK and NDK.
 src/nanoui.zig        the public API
 src/objc.zig          Objective-C runtime, runtime classes, blocks, libdispatch
 src/app.zig           lifecycle, activation (regular, or accessory: a menu bar app), menu bar, trays, services, client generation
+src/app_launch.zig    AppKit's launch, finished once: by App.run, or first by a dialog shown before it
 src/dev.zig           --nanoui-* flags: generate, snapshot, script, eval, hidden
 src/app_extras.zig    the About panel's options, recent documents, presentation options
 src/screens.zig       the Mac's screens: ids, frames, scales, names (App.screens)
@@ -131,7 +132,8 @@ src/ui/d3d11.zig      the Direct3D 11 renderer (Windows), shader.hlsl; d3d11_tex
                       d3d11_video: an app's ID3D11Texture2D (NV12/P010/BGRA) and the colour stage, texture_post.hlsl
 src/ui/frame_pace.zig a display-paced clock's decisions: gathered input, when to stop (Windows' vblank clock)
 src/ui/gl.zig         OpenGL's functions, loaded with dlopen
-src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas
+src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas;
+                      images_decode: from their sources; images_room: shelves, room made in place
 src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portable)
 src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)

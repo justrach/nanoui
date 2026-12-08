@@ -215,6 +215,8 @@ test {
     _ = @import("ios/key_repeat.zig");
     _ = @import("basics/kv_file.zig");
     _ = @import("http.zig");
+    // `shell.openUrlResult`'s answer, handed over once.
+    _ = @import("open_url.zig");
     _ = haptics;
     _ = location;
     _ = map;
@@ -233,6 +235,7 @@ test {
     // Linux renderer selection policy, platform-free model & tests.
     _ = @import("linux/renderer.zig");
     _ = @import("android/bars_model.zig");
+    _ = @import("android/haptics_model.zig");
     if (is_android) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
@@ -252,6 +255,7 @@ test {
             plat.desktop,
             plat.fdwatch,
         }) |m| std.testing.refAllDecls(m);
+        std.testing.refAllDecls(plat.desktop.shell);
         if (builtin.os.tag == .windows) {
             _ = @import("windows/d3d.zig");
             _ = @import("windows/tests_surface.zig");
@@ -325,6 +329,8 @@ test {
     _ = @import("app_extras.zig");
     // Windows opened while running and closed by the app, keys.
     _ = @import("tests_window_more.zig");
+    // AppKit's launch finished before `App.run`, by a dialog, once.
+    _ = @import("tests_app_launch.zig");
     // The drawable with fewer pixels than the display (`Options.render_scale`).
     _ = @import("tests_window_scale.zig");
     // The mouse buttons: the middle one, one press at a time.

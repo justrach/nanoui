@@ -25,6 +25,7 @@ const ui = @import("../ui/ui.zig");
 const Window = @import("window.zig").Window;
 const App = @import("app.zig").App;
 const touch = @import("touch.zig");
+const edit_menu = @import("edit_menu.zig");
 const keys = @import("keys.zig");
 
 pub const Surface = struct {
@@ -53,6 +54,8 @@ pub const Surface = struct {
     theme_chosen: ?Theme = null,
     full_bleed: bool,
     touch: touch.State = .{},
+    /// The edit menu over the selection or the caret (`edit_menu.zig`).
+    edit_menu: edit_menu.State = .{},
     keys: keys.State,
     /// A frame was wanted while none could run (no screen, covered, or
     /// during another frame: a dialog waits inside it). It runs when it can.
@@ -176,6 +179,7 @@ pub const Surface = struct {
         const a11y_action = @import("access.zig").apply(self);
         const c = &self.ctx;
         const now = clock.now();
+        touch.hold(self, now);
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         c.safe_area = self.safeArea();
@@ -197,6 +201,7 @@ pub const Surface = struct {
             if (self.depth == 0) self.free();
             return;
         }
+        if (c.selection.touch) @import("../ui/handles.zig").paint(self.gpa, &self.instances, c);
         // A dialog waited inside the frame, and another window may cover
         // this one since: the frame waits for it to show again.
         const app = self.app;
@@ -215,6 +220,8 @@ pub const Surface = struct {
         if (self.window.shown) {
             keys.syncFocus(self);
             keys.syncText(self);
+            // The edit menu goes when what it points at moved.
+            edit_menu.afterFrame(self);
         }
     }
 
@@ -309,6 +316,7 @@ pub const Surface = struct {
 
     /// The app went to the background: what moves stops, to go on later.
     pub fn stopMotion(self: *Surface) void {
+        self.touch.hold_until = null;
         self.touch.stop();
         self.pending = true;
     }
