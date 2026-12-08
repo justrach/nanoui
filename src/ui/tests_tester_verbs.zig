@@ -241,3 +241,61 @@ test "accessibility activation of a removed button preserves keyboard focus" {
     try testing.expectEqual(first, t.ctx.focus);
     try testing.expect(s.focus_visible[0]);
 }
+
+test "button focus: Tab skips disabled and default buttons; Return and Space activate once" {
+    const Buttons = struct {
+        shown: [4]bool = @splat(false),
+        ids: [4]u64 = @splat(0),
+        clicks: [4]usize = @splat(0),
+
+        fn view(s: *@This(), c: *ui.Context) void {
+            ui.column(c, .{ .gap = 8, .padding = .all(8) });
+            defer ui.end(c);
+            const labels = [_][]const u8{ "Save", "Unavailable", "Default", "Undo" };
+            for (labels, 0..) |label, i| {
+                const button = ui.button(c, label, .{
+                    .disabled = i == 1,
+                    .variant = if (i == 0) .primary else .secondary,
+                    .focusable = i != 2,
+                });
+                s.ids[i] = button.id;
+                s.shown[i] = button.focus_visible;
+                if (button.clicked) s.clicks[i] += 1;
+            }
+        }
+    };
+    var buttons: Buttons = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&buttons, Buttons.view), .{
+        .width = 260,
+        .height = 220,
+    });
+    defer t.deinit();
+    t.ctx.focus_ring = .{ .color = .hex(0xff0000), .width = 2 };
+    t.frame();
+
+    t.key(.tab);
+    try testing.expectEqual(buttons.ids[0], t.ctx.focus);
+    t.key(.enter);
+    t.key(.tab);
+    try testing.expectEqual(buttons.ids[3], t.ctx.focus);
+    try testing.expect(try renderHasRing(&t));
+    try testing.expect(t.shortcut(.{ .key = ' ' }));
+    try testing.expectEqual([4]usize{ 1, 0, 0, 1 }, buttons.clicks);
+
+    t.ctx.input.shift = true;
+    t.key(.tab);
+    t.ctx.input.shift = false;
+    try testing.expectEqual(buttons.ids[0], t.ctx.focus);
+
+    try testing.expect(buttons.shown[0]);
+    try t.clickText("Save");
+    try testing.expectEqual(buttons.ids[0], t.ctx.focus);
+    try testing.expect(!buttons.shown[0]);
+    try testing.expect(!try renderHasRing(&t));
+
+    t.ctx.input.a11y_press = buttons.ids[1];
+    t.frame();
+    try testing.expectEqual([4]usize{ 2, 0, 0, 1 }, buttons.clicks);
+    try testing.expectEqual(buttons.ids[0], t.ctx.focus);
+}
