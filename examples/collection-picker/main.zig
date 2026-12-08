@@ -7,6 +7,7 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const files = nanoui.file_picker;
+const picker = nanoui.kit.picker;
 const browser = @import("builtin").os.tag == .wasi;
 const file_options: files.Options = .{ .extensions = &.{"txt"}, .max_bytes = 32 * 1024 };
 
@@ -39,12 +40,12 @@ const Picker = struct {
     file_preview: ui.TextBuffer = .{},
     file_message: []const u8 = "",
     query: ui.TextBuffer = .{},
-    composition: nanoui.kit.picker.Composition = .{},
+    composition: picker.Composition = .{},
     open: bool = false,
     trigger: u64 = 0,
-    selected: usize = 0,
+    selected: ?picker.Id = null,
     chosen: ?usize = null,
-    results: [entries.len]usize = undefined,
+    results: [entries.len]picker.Id = undefined,
     count: usize = 0,
 
     fn deinit(s: *Picker) void {
@@ -55,16 +56,17 @@ const Picker = struct {
 
     fn update(s: *Picker) void {
         s.count = 0;
-        s.selected = 0;
         for (entries, 0..) |entry, i| if (matches(entry.label, s.query.text())) {
             s.results[s.count] = i;
             s.count += 1;
         };
+        _ = picker.reconcile(&s.selected, s.results[0..s.count], .first);
     }
 
     fn show(s: *Picker, c: *ui.Context) void {
         s.open = true;
         s.query.clear();
+        s.selected = null;
         s.composition = .{};
         s.query.focus();
         s.update();
@@ -177,16 +179,13 @@ const Picker = struct {
         const input = s.composition.begin(c);
         // The Escape shortcut also takes Android's Back.
         const query_focused = c.focus != 0 and c.focus == s.query.last_id;
-        if (input.quiet()) if (nanoui.kit.picker.keys(c, .{ .activate = query_focused, .consume = true })) |intent| switch (intent) {
+        if (input.quiet()) if (picker.keys(c, .{ .activate = query_focused, .consume = true })) |intent| switch (intent) {
             .dismiss => return s.close(c),
-            .activate => if (s.count != 0) return s.choose(c, s.results[s.selected]),
-            .next => if (s.count != 0) {
-                s.selected = (s.selected + 1) % s.count;
-            },
-            .previous => if (s.count != 0) {
-                s.selected = (s.selected + s.count - 1) % s.count;
-            },
+            .activate => if (s.selected) |index| return s.choose(c, @intCast(index)),
+            .next => _ = picker.step(&s.selected, s.results[0..s.count], .next, .wrap),
+            .previous => _ = picker.step(&s.selected, s.results[0..s.count], .previous, .wrap),
         };
+
         const result = ui.textField(c, &s.query, .{ .placeholder = "Search collections", .width = .fill });
         const field = s.query.last_id;
         _ = s.composition.end(c, &s.query);
@@ -197,12 +196,13 @@ const Picker = struct {
         const results = ui.div(c).column().wFull().gap(10);
         ui.access.describe(c, results.index, .{ .role = .listbox, .label = "Collections" });
         ui.access.controls(c, field, c.node(results.index).id);
-        for (s.results[0..s.count], 0..) |index, rank| {
+        for (s.results[0..s.count]) |id| {
+            const index: usize = @intCast(id);
             ui.key(c, entries[index].id);
             const row = ui.div(c).row().p(14).wFull().rounded(6)
-                .bg(if (rank == s.selected) c.theme.accent.alpha(0.18) else c.theme.surface).control();
+                .bg(if (id == s.selected) c.theme.accent.alpha(0.18) else c.theme.surface).control();
             defer row.end();
-            ui.access.describe(c, row.index, .{ .role = .option, .label = entries[index].label, .selected = rank == s.selected });
+            ui.access.describe(c, row.index, .{ .role = .option, .label = entries[index].label, .selected = id == s.selected });
             if (c.interact(row.index, .{ .focusable = true }).clicked) s.choose(c, index);
             ui.label(c, entries[index].label);
         }
@@ -218,21 +218,21 @@ const Picker = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    var picker: Picker = .{ .allocator = init.gpa, .io = init.io };
-    defer picker.deinit();
+    var state: Picker = .{ .allocator = init.gpa, .io = init.io };
+    defer state.deinit();
     if (comptime browser) {
         _ = nanoui.web.registerBundledFonts();
-        _ = try nanoui.web.mount(.init(&picker, Picker.view), .{});
+        _ = try nanoui.web.mount(.init(&state, Picker.view), .{});
         nanoui.web.run();
     }
     const app = try nanoui.App.create(init, .{ .name = "Collection Picker" });
     defer app.destroy();
-    picker.window = try app.newWindow(.{
+    state.window = try app.newWindow(.{
         .title = "Collection Picker",
         .width = 520,
         .height = 460,
-        .content = .{ .view = .init(&picker, Picker.view) },
-        .on_close = .{ .ctx = &picker, .func = Picker.closed },
+        .content = .{ .view = .init(&state, Picker.view) },
+        .on_close = .{ .ctx = &state, .func = Picker.closed },
     });
     try app.run();
 }
@@ -302,4 +302,45 @@ test "picker composes a query, chooses by keyboard and returns focus" {
     tester.settle(3);
     try std.testing.expect(!s.open);
     try std.testing.expectEqual(s.trigger, tester.ctx.focus);
+}
+
+test "picker preserves its accessible highlight as a query narrows and restores focus" {
+    const testing = std.testing;
+    var state: Picker = .{ .allocator = testing.allocator, .io = testing.io };
+    defer state.deinit();
+    var tester: ui.Tester = undefined;
+    try tester.init(testing.allocator, .init(&state, Picker.view), .{ .width = 360, .height = 440 });
+    defer tester.deinit();
+
+    try tester.clickText("Choose collection");
+    tester.key(.down);
+    tester.key(.down);
+    tester.settle(0.1);
+    try testing.expectEqual(@as(?picker.Id, 2), state.selected);
+    tester.typeText("i");
+    tester.settle(0.1);
+    try testing.expectEqual(@as(usize, 3), state.count);
+    try testing.expectEqual(@as(?picker.Id, 2), state.selected);
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&tester.ctx, arena.allocator(), &tree);
+    var selected: ?u64 = null;
+    var active: u64 = 0;
+    for (tree.items) |element| {
+        if (element.role == .text_field) active = element.active_descendant;
+        if (element.role == .option and element.selected) {
+            try testing.expectEqual(@as(?u64, null), selected);
+            try testing.expectEqualStrings("Design references", element.label);
+            try testing.expectEqual(@as(u32, 3), element.set_size);
+            selected = element.id;
+        }
+    }
+    try testing.expectEqual(selected orelse return error.MissingSelectedOption, active);
+    try testing.expectEqual(state.query.last_id, tester.ctx.focus);
+    tester.key(.enter);
+    tester.settle(0.1);
+    try testing.expectEqual(@as(?usize, 2), state.chosen);
+    try testing.expectEqual(state.trigger, tester.ctx.focus);
 }
