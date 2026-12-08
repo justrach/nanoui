@@ -36,8 +36,10 @@ visible views that built a frame without a drawable. These records have
 For a built frame, `wall_t` is the frame-start time on the host's monotonic
 clock. `target_t` is the display target in seconds, or zero when no target
 was supplied. Submitted records report the scheduled presentation target
-and use `presented_t` for Metal's observed presentation time. `passes`
-counts the passes in the final build. A retained redraw shares the
+and use `presented_t` for Metal's observed presentation time. The
+`presented_t` and `gpu_ms` fields can still be zero when their callbacks
+arrive after the flush. Use a nonzero `presented_t` for display-latency
+analysis. `passes` counts the passes in the final build. A retained redraw shares the
 `build_id` of the preceding build in the same window. Use a single window for
 a file-based trace. The log holds its original file open until teardown,
 even if that path is renamed or replaced.
