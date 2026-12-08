@@ -544,6 +544,7 @@ pub const App = struct {
     /// windows leave its UIWindow, free to go in the next one's.
     pub fn detach(self: *App) void {
         const win = self.uiwindow orelse return;
+        const share = @import("share_text.zig").primarySceneDetached();
         if (self.last_scene) |ls| if (objc.msg(?objc.Object, win, "windowScene", .{}) == ls) {
             self.last_scene = null;
         };
@@ -560,5 +561,6 @@ pub const App = struct {
         self.transitioning = false;
         self.awaiting = false;
         self.markShown();
+        if (share) |completion| completion.call();
     }
 };

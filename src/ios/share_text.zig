@@ -77,6 +77,16 @@ pub fn ownerClosed(window: *Window) ?Completion {
     return detach(request.id, .owner_closed);
 }
 
+/// The primary scene can disappear while its windows survive. Only the
+/// top window of that scene can present a share sheet.
+pub fn primarySceneDetached() ?Completion {
+    var next = pending;
+    while (next) |request| : (next = request.next) {
+        if (!request.window.own_scene) return detach(request.id, .owner_closed);
+    }
+    return null;
+}
+
 fn completed(token: *u8, _: ?objc.Object, success: objc.BOOL, _: ?objc.Object, err: ?objc.Object) void {
     const result: Result = if (err != null) .failed else if (success) .completed else .dismissed;
     if (detach(@intFromPtr(token), result)) |completion| completion.call();

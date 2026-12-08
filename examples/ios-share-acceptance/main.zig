@@ -9,6 +9,7 @@ pub const std_options: std.Options = nano.std_options;
 const Probe = struct {
     window: ?*nano.Window = null,
     automatic: bool,
+    detach_scene: bool,
     started: bool = false,
     calls: usize = 0,
     result: ?nano.shell.ShareTextResult = null,
@@ -51,8 +52,13 @@ const Probe = struct {
             std.debug.print("Share fixture never observed a native sheet\n", .{});
             std.process.exit(1);
         }
-        self.window = null;
-        owner.close();
+        if (self.detach_scene) {
+            owner.app.detach();
+            if (owner.text_share != null) std.process.exit(1);
+        } else {
+            self.window = null;
+            owner.close();
+        }
         // Drain late UIKit completions before checking the final count.
         nano.App.after(1000, self, report);
     }
@@ -75,12 +81,18 @@ const Probe = struct {
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const automatic = for (args) |arg| {
-        if (std.mem.eql(u8, arg, "--owner-close")) break true;
-    } else false;
+    var automatic = false;
+    var detach_scene = false;
+    for (args) |arg| {
+        if (std.mem.eql(u8, arg, "--owner-close")) automatic = true;
+        if (std.mem.eql(u8, arg, "--detach-scene")) {
+            automatic = true;
+            detach_scene = true;
+        }
+    }
     const app = try nano.App.create(init, .{ .name = "Share Acceptance", .quit_on_last_window_closed = false });
     defer app.destroy();
-    var probe: Probe = .{ .automatic = automatic };
+    var probe: Probe = .{ .automatic = automatic, .detach_scene = detach_scene };
     probe.window = try app.newWindow(.{ .title = "Share Acceptance", .content = .{ .view = .init(&probe, Probe.view) } });
     try app.run();
 }

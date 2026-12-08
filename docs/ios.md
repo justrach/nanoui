@@ -80,7 +80,7 @@ once on the main thread after a successful start.
 
 The result is `.completed` when UIKit reports the activity completed,
 `.dismissed` when it reports no completion, `.failed` when it reports an
-error, or `.owner_closed` when NanoUI closes the presenting window. Keep
+error, or `.owner_closed` when the presenting window closes or its scene disconnects. Keep
 the callback context valid until that result, including across the window's
 `on_close` callback.
 
