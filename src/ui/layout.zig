@@ -74,6 +74,13 @@ pub fn refitWidth(c: *Context, index: u32, width: f32) types.Size {
     return size;
 }
 
+/// Measures box `index` again at the `width` it is given. A wrapping row, or
+/// a box that grows from a fixed width, keeps its basis.
+fn remeasure(c: *Context, index: u32, width: f32) types.Size {
+    const st = &c.node(index).style;
+    return if (st.width == .px or wrap.gap(st) != null) refitWidth(c, index, width) else measure(c, index, width);
+}
+
 fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
     if (index == 0) c.building = false;
     const n = c.node(index);
@@ -182,7 +189,8 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
     if (flexible or (!st.clip and (content.w + st.padding.horizontal() > size.w + 0.01 or content.h + st.padding.vertical() > size.h + 0.01))) escape = true;
     n.measured = size;
     n.fit_w = fit_w;
-    n.flexible = flexible and st.width != .px;
+    // A fixed width holds its content's lines, unless the box grows from it.
+    n.flexible = flexible and (st.width != .px or st.grow > 0);
     n.paint_escape = escape;
     return size;
 }
@@ -300,7 +308,7 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
         // measured again: wrapped text needs more or fewer lines.
         const final_w = if (dir == .row) m else x;
         if (needsRefit(ch, final_w)) {
-            const s = if (wrap.gap(&ch.style) != null) refitWidth(c, child, final_w) else measure(c, child, final_w);
+            const s = remeasure(c, child, final_w);
             if (dir == .row and !stretch) x = s.h;
             if (dir == .column and len != .fill and !grows) m = s.h;
         }
@@ -365,7 +373,7 @@ fn fitRow(c: *Context, first: u32, gap: f32, inner_w: f32) FitRow {
             if (free < 0 and shrink_total > 0 and ch.flexible) m = @max(ch.style.min_width, m + free * m / shrink_total);
             m = @min(m, ch.style.max_width);
             if (needsRefit(ch, m)) {
-                ch_h = if (wrap.gap(&ch.style) != null) refitWidth(c, child, m).h else measure(c, child, m).h;
+                ch_h = remeasure(c, child, m).h;
                 refit = true;
             }
         }
