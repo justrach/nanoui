@@ -102,3 +102,8 @@ test "text on danger is white unless the theme sets danger_text" {
     // A badge in a color of its own keeps white.
     try testing.expectEqual(ui.Color.white, try textColor(&t, "7"));
 }
+
+test "a kit.Tokens literal that names no danger_foreground has white" {
+    const k: kit.Tokens = .{ .background = .white, .foreground = .black, .muted = .black, .border = .black, .surface = .white, .surface_hover = .white, .primary = .black, .primary_hover = .black, .primary_foreground = .white, .danger = .black, .success = .black, .warning = .black, .info = .black, .popover = .white, .overlay = .black, .shadow = .black };
+    try testing.expectEqual(ui.Color.white, k.danger_foreground);
+}

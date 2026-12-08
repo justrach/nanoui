@@ -131,8 +131,9 @@ pub const Tokens = struct {
     primary_hover: Color,
     primary_foreground: Color,
     danger: Color,
-    /// Text on a filled danger color: a danger button's, a badge's.
-    danger_foreground: Color,
+    /// The text on a filled danger color (a danger button, a badge): the
+    /// theme's `danger_text`, white when it sets none.
+    danger_foreground: Color = .white,
     success: Color,
     warning: Color,
     info: Color,
