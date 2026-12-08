@@ -74,6 +74,7 @@ pub const FrameLog = struct {
     records: std.ArrayList(Record) = .empty,
     path: ?[]u8 = null,
     file_offset: u64 = 0,
+    rollback_pending: bool = false,
     file: ?std.Io.File = null,
     include_held: bool = false,
     flushed: usize = 0,
@@ -225,12 +226,18 @@ pub const FrameLog = struct {
             break :blk created;
         };
         const actual_offset = file.length(io) catch return;
-        if (actual_offset != self.file_offset) return;
+        if (actual_offset != self.file_offset) {
+            if (!self.rollback_pending or actual_offset < self.file_offset) return;
+            file.setLength(io, self.file_offset) catch return;
+        }
+        self.rollback_pending = false;
         const bytes = aw.written();
         file.writePositionalAll(io, bytes, self.file_offset) catch {
-            // A short write can leave a partial record. Retry the batch
-            // from the last committed offset.
-            file.setLength(io, self.file_offset) catch {};
+            // A short write can leave a partial record. Keep the rollback
+            // pending if the filesystem also rejects this truncation.
+            file.setLength(io, self.file_offset) catch {
+                self.rollback_pending = true;
+            };
             return;
         };
         self.file_offset += bytes.len;
@@ -458,13 +465,21 @@ test "FrameLog retries failed writes and appends subsequent records" {
         try testing.expectEqualStrings(saved, replacement);
         try tmp.dir.rename("logs/old.jsonl", tmp.dir, "logs/frames.jsonl", testing.io);
     }
+    // Reproduce the on-disk state left when both the append and its
+    // immediate rollback failed. The next flush must recover the batch.
+    try log.file.?.writePositionalAll(testing.io, "partial", log.file_offset);
+    log.rollback_pending = true;
+    record.t = 3;
+    _ = log.append(record);
     log.flush();
+    try testing.expect(!log.rollback_pending);
     log.flush();
     const all = try tmp.dir.readFileAlloc(testing.io, "logs/frames.jsonl", gpa, .limited(4096));
     defer gpa.free(all);
     var lines = std.mem.splitScalar(u8, all, '\n');
     try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":4.000000,"));
     try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":2.000000,"));
+    try testing.expect(std.mem.startsWith(u8, lines.next().?, "{\"t\":3.000000,"));
     try testing.expectEqualStrings("", lines.next().?);
     try testing.expect(lines.next() == null);
 
