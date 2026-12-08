@@ -22,7 +22,8 @@ zig build web-demo
 node tools/web/serve.mjs
 ```
 
-Open the loopback address printed by the server. The browser branch
+Open `/index.html` at the loopback address printed by the server, for
+example `http://127.0.0.1:8080/index.html`. The browser branch
 registers bundled fonts, mounts the same view into the canvas, then
 runs the web host. The JavaScript shell schedules frames, resizes the
 canvas, and forwards input. A user gesture can give the canvas focus.
