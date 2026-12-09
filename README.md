@@ -206,7 +206,7 @@ where a box should be, and motion takes it there.
 - **Lists:** items can be staggered.
 - **Layout animation:** boxes the layout moves glide to their new place.
 - **Shared elements:** boxes that share a key glide across parents (`share`).
-- **Drag and snap:** a box follows the pointer, then springs to a point.
+- **Drag and snap:** a box follows the pointer, then springs to a point; [haptics](docs/haptics.md) click as it lands.
 - **Scroll-linked values:** a scroller's progress drives another number.
 - **Animated text:** letters or words enter, staggered.
 - **Keyframes:** they loop, or play there and back.
