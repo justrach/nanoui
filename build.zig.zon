@@ -14,7 +14,9 @@
     },
     .paths = .{
         "tools/web/build.zig",
-        "tools/fixtures/runtime_signal_policy.zig",
+        // build.zig builds the fixtures in its test step and imports
+        // startup_alert_build.zig to do it.
+        "tools/fixtures",
         "build.zig",
         "build.zig.zon",
         "src",
