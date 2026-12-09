@@ -38,6 +38,7 @@ const Payload = struct {
     surface: *Surface,
     id: u64,
     adjustable: bool = false,
+    role: access.Role = .group,
     /// Inside a listbox: its frame is converted from `rect`, as the
     /// container is an element rather than the view.
     nested: bool = false,
@@ -158,7 +159,7 @@ pub fn elements(s: *Surface) ?objc.Object {
     for (list.items) |e| {
         h.update(std.mem.asBytes(&e.id));
         h.update(e.label);
-        h.update(e.value);
+        access.hashLayoutValue(&h, e);
         h.update(&.{ @intFromBool(e.selected), @intFromBool(e.enabled) });
         h.update(std.mem.asBytes(&e.container));
         const gop = st.cache.getOrPut(s.gpa, e.id) catch continue;
@@ -176,6 +177,7 @@ pub fn elements(s: *Surface) ?objc.Object {
         const p = objc.getZig(Payload, el) orelse continue;
         p.seen = st.builds;
         p.adjustable = e.adjustable;
+        p.role = e.role;
         update(el, e);
         const listbox = e.role == .listbox;
         objc.msg(void, el, "setIsAccessibilityElement:", .{if (listbox) objc.NO else objc.YES});
@@ -226,7 +228,7 @@ pub fn traitsOf(e: access.Element) u64 {
         .button, .menu_button, .tab, .radio_button, .popover => UIAccessibilityTraitButton,
         .checkbox, .switch_toggle => UIAccessibilityTraitButton | toggleTrait(),
         .link => UIAccessibilityTraitLink,
-        .static_text => UIAccessibilityTraitStaticText,
+        .static_text, .progress_indicator => UIAccessibilityTraitStaticText,
         .image => UIAccessibilityTraitImage,
         .slider, .splitter => UIAccessibilityTraitAdjustable,
         .text_field, .group, .list, .row, .listbox, .option => 0,
@@ -261,7 +263,7 @@ fn prune(s: *Surface) void {
 fn activate(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
     const p = objc.getZig(Payload, obj) orelse return objc.NO;
     const s = p.surface;
-    if (s.dead) return objc.NO;
+    if (s.dead or p.role == .progress_indicator) return objc.NO;
     s.depth += 1;
     defer s.leave();
     s.ctx.a11yPress(p.id);

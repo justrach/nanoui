@@ -295,3 +295,52 @@ test "kit progress fill uses the track width on the first frame and on resize" {
     try testing.expectApproxEqAbs(@as(f32, 200), t.ctx.node(meter.track).rect.w, 0.01);
     try testing.expectApproxEqAbs(@as(f32, 50), t.ctx.node(meter.track + 1).rect.w, 0.01);
 }
+
+test "named kit progress exposes its real value and respects Reduce Motion" {
+    const Meter = struct {
+        value: ?f32 = 0.42,
+        fn view(m: *@This(), c: *ui.Context) void {
+            kit.progress(c, m.value, .{ .label = "Export", .width = .{ .px = 120 } });
+        }
+    };
+    var meter: Meter = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&meter, Meter.view), .{});
+    defer t.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    try testing.expectEqual(@as(usize, 1), tree.items.len);
+    try testing.expectEqual(ui.access.Role.progress_indicator, tree.items[0].role);
+    try testing.expectEqualStrings("Export", tree.items[0].label);
+    try testing.expectEqualStrings("42%", tree.items[0].value);
+    try testing.expectEqual(@as(?u8, 42), tree.items[0].progress_percent);
+    try testing.expect(!tree.items[0].adjustable);
+    var initial_hash: std.hash.Wyhash = .init(0);
+    ui.access.hashLayoutValue(&initial_hash, tree.items[0]);
+    meter.value = 0.6;
+    t.frame();
+    tree.clearRetainingCapacity();
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    var changed_hash: std.hash.Wyhash = .init(0);
+    ui.access.hashLayoutValue(&changed_hash, tree.items[0]);
+    try testing.expectEqualStrings("60%", tree.items[0].value);
+    try testing.expectEqual(initial_hash.final(), changed_hash.final());
+
+    meter.value = null;
+    t.frame();
+    try testing.expect(t.ctx.animating);
+    t.ctx.reduced_motion = true;
+    t.frame();
+    try testing.expect(!t.ctx.animating);
+    tree.clearRetainingCapacity();
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    try testing.expectEqual(@as(usize, 1), tree.items.len);
+    try testing.expectEqual(@as(?u8, null), tree.items[0].progress_percent);
+    try testing.expectEqualStrings("In progress", tree.items[0].value);
+    var busy_hash: std.hash.Wyhash = .init(0);
+    ui.access.hashLayoutValue(&busy_hash, tree.items[0]);
+    try testing.expect(busy_hash.final() != initial_hash.final());
+    try testing.expectEqual(@as(usize, 0), t.ctx.access.announcement_len);
+}

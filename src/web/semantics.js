@@ -1,6 +1,6 @@
 // DOM projection of the current Zig frame. The canvas owns layout and paint.
 const button = new Set(["button", "tab", "checkbox", "switch_toggle", "radio_button", "row", "option", "menu_button", "link"]);
-const roles = { checkbox: "checkbox", switch_toggle: "switch", radio_button: "radio", tab: "tab", option: "option", link: "link", menu_button: "button" };
+const roles = { checkbox: "checkbox", switch_toggle: "switch", radio_button: "radio", tab: "tab", option: "option", link: "link", menu_button: "button", progress_indicator: "progressbar" };
 const containers = new Set(["list", "listbox"]);
 const tagFor = (item, combobox) => item.role === "text_field" ? (item.password || combobox ? "input" : "textarea") :
   containers.has(item.role) ? "div" : button.has(item.role) ? "button" : "span";
@@ -192,6 +192,10 @@ export function createSemantics(canvas, send, pickFile) {
           const role = combobox ? "combobox" : item.role === "list" ? "group" : item.role === "listbox" ? "listbox" : roles[item.role];
           if (role) node.setAttribute("role", role);
           else node.removeAttribute("role");
+          if (item.role === "progress_indicator" && item.progress_percent != null) {
+            const value = String(item.progress_percent);
+            if (node.getAttribute("aria-valuenow") !== value) node.setAttribute("aria-valuenow", value);
+          } else node.removeAttribute("aria-valuenow");
           const checked = ["checkbox", "switch_toggle", "radio_button"].includes(item.role);
           const selectable = item.role === "tab" || item.role === "option";
           if (checked) node.setAttribute("aria-checked", String(item.selected));

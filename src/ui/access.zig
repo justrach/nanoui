@@ -19,7 +19,7 @@ const Theme = @import("theme.zig").Theme;
 /// `listbox` holds a picker's results and `option` is one of them. Like a
 /// `list`, a listbox does not swallow what is inside it (`holdsElements`): its
 /// options (and any headings among them) are published as its children.
-pub const Role = enum { button, tab, text_field, splitter, slider, checkbox, switch_toggle, radio_button, group, static_text, list, row, image, menu_button, popover, link, listbox, option };
+pub const Role = enum { button, tab, text_field, splitter, slider, checkbox, switch_toggle, radio_button, group, static_text, list, row, image, menu_button, popover, link, listbox, option, progress_indicator };
 
 pub const Item = struct {
     id: u64,
@@ -27,6 +27,8 @@ pub const Item = struct {
     role: Role,
     label: []const u8,
     value: []const u8 = "",
+    /// Whole percent for a determinate progress indicator. Null means indeterminate.
+    progress_percent: ?u8 = null,
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
     selected: bool = false,
@@ -131,6 +133,8 @@ pub const Describe = struct {
     role: Role = .button,
     label: []const u8 = "",
     value: []const u8 = "",
+    /// Whole percent for a determinate progress indicator. Null means indeterminate.
+    progress_percent: ?u8 = null,
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
     hint: []const u8 = "",
@@ -156,6 +160,7 @@ pub fn describe(c: *Context, index: u32, d: Describe) void {
     const it = &c.a11y_items.items[n];
     it.hint = if (d.hint.len > 0) (c.alloc().dupe(u8, d.hint) catch d.hint) else "";
     it.password = d.password;
+    it.progress_percent = d.progress_percent;
     it.header = d.header;
     it.level = @min(d.level, 6);
     it.controls = d.controls;
@@ -185,6 +190,8 @@ pub const Element = struct {
     role: Role,
     label: []const u8,
     value: []const u8 = "",
+    /// Whole percent for a determinate progress indicator. Null means indeterminate.
+    progress_percent: ?u8 = null,
     /// The control accepts a secret, even when it has no keyboard focus.
     password: bool = false,
     hint: []const u8 = "",
@@ -213,6 +220,16 @@ pub const Element = struct {
     position: u32 = 0,
     set_size: u32 = 0,
 };
+
+/// Progress values are queried from the current element. Changing the
+/// percentage is not a layout change, but becoming determinate is.
+pub fn hashLayoutValue(h: *std.hash.Wyhash, element: Element) void {
+    if (element.role == .progress_indicator) {
+        h.update(&.{@intFromBool(element.progress_percent != null)});
+    } else {
+        h.update(element.value);
+    }
+}
 
 /// Text this size or larger, outside any element, is a heading; from
 /// `top_heading_size` on, a first-level one.
@@ -277,7 +294,7 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             // before it on the same line name it.
             var label = if (it.label.len > 0) it.label else if (it.role == .text_field or holds) "" else try textOf(c, arena, @intCast(i));
             if (label.len == 0) label = takeCaption(out, vis);
-            try out.append(arena, .{ .id = it.id, .role = it.role, .label = label, .value = it.value, .password = it.password, .hint = it.hint, .rect = vis, .selected = it.selected, .enabled = it.enabled, .adjustable = it.adjustable, .header = it.header, .level = it.level, .container = container, .controls = it.controls, .position = if (it.position > 0) it.position else place, .set_size = it.set_size });
+            try out.append(arena, .{ .id = it.id, .role = it.role, .label = label, .value = it.value, .progress_percent = it.progress_percent, .password = it.password, .hint = it.hint, .rect = vis, .selected = it.selected, .enabled = it.enabled, .adjustable = it.adjustable, .header = it.header, .level = it.level, .container = container, .controls = it.controls, .position = if (it.position > 0) it.position else place, .set_size = it.set_size });
             // Only a published container is named: the rows of one clipped out
             // of view stand alone (or in the container around it).
             if (holds) containers[i] = it.id;

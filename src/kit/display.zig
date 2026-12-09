@@ -151,8 +151,14 @@ pub fn spinner(c: *ui.Context, opts: struct { size: f32 = 16, color: ?Color = nu
 }
 
 /// A bar `value` (0 to 1) full, easing there; null runs back and forth
-/// (indeterminate).
-pub fn progress(c: *ui.Context, value: ?f32, opts: struct { status: kit.Status = .neutral, height: f32 = 6, width: ui.Length = .fill }) void {
+/// (indeterminate). Set a label to expose the progress and its value to
+/// assistive technology.
+pub fn progress(c: *ui.Context, value: ?f32, opts: struct {
+    label: []const u8 = "",
+    status: kit.Status = .neutral,
+    height: f32 = 6,
+    width: ui.Length = .fill,
+}) void {
     const t = kit.tokens(c);
     const col = if (opts.status == .neutral) t.primary else kit.statusColor(t, opts.status);
     const track = ui.div(c).row().h(opts.height).roundedFull().bg(t.surface_hover.mix(t.border, 0.5)).clip();
@@ -161,11 +167,27 @@ pub fn progress(c: *ui.Context, value: ?f32, opts: struct { status: kit.Status =
     // preferred size independent of the current progress.
     c.node(track.index).style.width = if (opts.width == .auto) .{ .px = preferred_width } else opts.width;
     defer track.end();
-    if (value) |v| {
-        const shown = ui.motion.number(c, "progress", std.math.clamp(v, 0, 1), .{ .tween = .{ .duration = 0.35 } });
+    const fraction: ?f32 = if (value) |v| if (std.math.isNan(v)) null else std.math.clamp(v, 0, 1) else null;
+    if (opts.label.len != 0) {
+        const percent: ?u8 = if (fraction) |v| @intFromFloat(@round(v * 100)) else null;
+        ui.access.describe(c, track.index, .{
+            .role = .progress_indicator,
+            .label = opts.label,
+            .value = if (percent) |p| c.print("{d}%", .{p}) else "In progress",
+            .progress_percent = percent,
+        });
+    }
+    if (fraction) |v| {
+        const shown = ui.motion.number(c, "progress", v, .{ .tween = .{ .duration = 0.35 } });
         _ = c.leaf(.{ .grow = shown, .height = .fill, .radius = opts.height / 2, .background = col }, .none, null);
         _ = c.leaf(.{ .grow = 1 - shown }, .none, null);
     } else {
+        if (c.reduced_motion or c.reduce_motion) {
+            _ = c.leaf(.{ .grow = 0.3 }, .none, null);
+            _ = c.leaf(.{ .grow = 0.4, .height = .fill, .radius = opts.height / 2, .background = col }, .none, null);
+            _ = c.leaf(.{ .grow = 0.3 }, .none, null);
+            return;
+        }
         const w = (track.interaction().rect orelse ui.Rect{ .x = 0, .y = 0, .w = preferred_width, .h = 0 }).w;
         const u: f32 = @floatCast(@mod(c.time * 0.8, 1));
         const e = ui.motion.Easing.sample(.ease_in_out, u)[0];
