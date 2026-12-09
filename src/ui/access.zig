@@ -311,10 +311,11 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
         }
         switch (n.content) {
             .text => |t| {
-                if (vis.w <= 0 or vis.h <= 0 or std.mem.trim(u8, t.str, " \t\n").len == 0) continue;
+                // Heard whole, though it may be drawn cut to fit.
+                if (vis.w <= 0 or vis.h <= 0 or std.mem.trim(u8, t.says(), " \t\n").len == 0) continue;
                 const header = t.style.size >= heading_size;
                 const level: u8 = if (!header) 0 else if (t.style.size >= top_heading_size) 1 else 2;
-                try out.append(arena, .{ .id = n.id, .role = .static_text, .label = t.str, .rect = vis, .header = header, .level = level, .container = container, .implied = true });
+                try out.append(arena, .{ .id = n.id, .role = .static_text, .label = t.says(), .rect = vis, .header = header, .level = level, .container = container, .implied = true });
             },
             else => {},
         }
@@ -367,8 +368,9 @@ fn holdsControls(c: *Context, items: []const ?u32, i: u32) bool {
     return false;
 }
 
-/// The text inside box `i`, its pieces joined with ", "; an icon's name
-/// in words when there is no text ("Back" for a chevron.left).
+/// The text inside box `i`, its pieces whole (though drawn cut) and joined
+/// with ", "; an icon's name in words when there is no text ("Back" for a
+/// chevron.left).
 pub fn textOf(c: *Context, arena: std.mem.Allocator, i: u32) ![]const u8 {
     var buf: std.ArrayList(u8) = .empty;
     var icon: []const u8 = "";
@@ -382,7 +384,7 @@ fn collectText(c: *Context, arena: std.mem.Allocator, i: u32, buf: *std.ArrayLis
     if (n.style.opacity <= 0.01) return;
     switch (n.content) {
         .text => |t| {
-            const s = std.mem.trim(u8, t.str, " \t\n");
+            const s = std.mem.trim(u8, t.says(), " \t\n");
             if (s.len > 0) {
                 if (buf.items.len > 0) try buf.appendSlice(arena, ", ");
                 try buf.appendSlice(arena, s);

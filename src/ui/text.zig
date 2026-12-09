@@ -176,7 +176,7 @@ pub fn fit(c: *Context, index: u32, w: f32) void {
             const el = c.text.layout(ellipsis, t.style);
             t.cut_lay = sliceLayout(c, lay, el, cut);
         }
-        t.str = splice(c, t.str, cut);
+        cutTo(t, splice(c, t.str, cut));
         return;
     }
     const lay = c.text.layout(t.str, t.style);
@@ -188,7 +188,7 @@ pub fn fit(c: *Context, index: u32, w: f32) void {
     const cut = computeCut(lay, el.width, t.str, t.style.truncate == .middle, room);
     putCut(c, k, cut);
     if (!rich.styled(t.spans)) t.cut_lay = sliceLayout(c, lay, el, cut);
-    t.str = splice(c, t.str, cut);
+    cutTo(t, splice(c, t.str, cut));
 }
 
 /// Wrapped text box `index` cut to `TextStyle.max_lines`.
@@ -215,6 +215,13 @@ pub fn fitLines(c: *Context, index: u32, w: f32) void {
     @memcpy(str[0..last.start], t.str[0..last.start]);
     @memcpy(str[last.start..], tail);
     lines[lines.len - 1] = .{ .start = last.start, .end = str.len, .width = c.text.width(tail, t.style) };
-    t.str = str;
+    cutTo(t, str);
     t.lines = lines;
+}
+
+/// Puts `cut` in place of text `t`'s string, keeping the string it replaces
+/// for screen readers (`whole`): the first, if the text is cut again.
+fn cutTo(t: *@import("content.zig").Content.Text, cut: []const u8) void {
+    if (t.whole.len == 0) t.whole = t.str;
+    t.str = cut;
 }

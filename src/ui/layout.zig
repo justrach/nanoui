@@ -109,7 +109,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
             if (t.style.wrap) {
                 flexible = true;
                 t.lines = c.text.wrapAttributed(t.str, t.style, t.spans, inner_w);
-                // At most `max_lines`; `arrange` ends the last in "…" (`truncate.zig`).
+                // At most `max_lines`; `arrange` ends the last in "…" (`text.fitLines`).
                 if (t.style.max_lines > 0 and t.lines.len > t.style.max_lines) t.lines = t.lines[0..t.style.max_lines];
                 for (t.lines) |l| content.w = @max(content.w, l.width);
                 content.h = lh * @as(f32, @floatFromInt(t.lines.len));
@@ -118,7 +118,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
                 const w = if (rich.styled(t.spans)) rich.layout(c.text, t.str, t.style, t.spans, 0).width else c.text.width(t.str, t.style);
                 content.w = if (c.pixel_snap and c.pixel_snap_text) ceilDevice(w, c.scale) else @ceil(w);
                 content.h = if (c.pixel_snap and c.pixel_snap_text) ceilDevice(lh, c.scale) else lh;
-                // Cut or fade to fit (`truncate.zig`): a row may shrink it.
+                // Cut (`text.fit`) or faded to fit: a row may shrink it.
                 flexible = t.style.truncate != .none;
                 if (t.style.truncate != .none) content.w = @min(content.w, inner_w);
             }
