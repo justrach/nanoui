@@ -405,3 +405,44 @@ test "Dock reopen policy restores minimized windows and ignores spurious visible
     const ret_default = objc.msg(objc.BOOL, app.delegate, "applicationShouldHandleReopen:hasVisibleWindows:", .{ app.nsapp, objc.YES });
     try testing.expectEqual(objc.YES, ret_default);
 }
+
+test "page keys reach the view on key-down while text has focus" {
+    const Page = struct {
+        text: ui.TextBuffer = .{},
+        actions: usize = 0,
+        repeats: usize = 0,
+
+        fn view(p: *@This(), c: *ui.Context) void {
+            if (c.shortcut(.{ .key = ui.Shortcut.page_up }) or
+                c.shortcut(.{ .key = ui.Shortcut.page_down }))
+            {
+                p.actions += 1;
+                if (c.input.repeat) p.repeats += 1;
+            }
+            _ = ui.textArea(c, &p.text, .{});
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var page: Page = .{};
+    defer page.text.deinit();
+    page.text.focus();
+    const w = try app.newWindow(.{ .title = "page keys", .width = 320, .height = 200, .visible = false, .content = .{ .view = .init(&page, Page.view) } });
+    const surface = w.surface.?;
+    surface.frame();
+    try testing.expect(surface.ctx.focused_text != null);
+
+    const codes = [_]u16{ 116, 121 };
+    const chars = [_][]const u8{ "\u{F72C}", "\u{F72D}" };
+    for (codes, chars, 0..) |code, text, i| {
+        objc.msg(void, surface.nsview, "keyDown:", .{keyEvent(code, 0, text, text)});
+        try testing.expectEqual(i * 2 + 1, page.actions);
+        objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, code, 0, text, text, objc.YES)});
+        try testing.expectEqual(i * 2 + 2, page.actions);
+        try testing.expectEqual(i + 1, page.repeats);
+        objc.msg(void, surface.nsview, "keyUp:", .{keyEventOf(11, code, 0, text, text, objc.NO)});
+        try testing.expectEqual(i * 2 + 2, page.actions);
+    }
+}

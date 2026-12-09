@@ -170,7 +170,12 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
     if (ign.len > 0) {
         const cp = std.unicode.utf8Decode(ign[0..@min(ign.len, cf.seqLen(ign[0]))]) catch 0;
         const key = shortcutKey(event, code, cp, in.shift);
-        const special = key == 0xF700 or key == 0xF701 or key == '\t' or key == 0x1b;
+        // A custom editor can take paging on key-down before AppKit
+        // interprets the event as a text command.
+        const special = switch (key) {
+            input.Shortcut.up, input.Shortcut.down, input.Shortcut.page_up, input.Shortcut.page_down, '\t', 0x1b => true,
+            else => false,
+        };
         const no_field = s.ctx.focused_text == null;
         // Option too: a text field with Emacs's keys takes ⌥B, ⌥F, ⌥D.
         if (in.cmd or (!composing and (in.ctrl or in.alt or special or no_field))) {
