@@ -278,6 +278,9 @@ pub const ButtonOptions = struct {
     disabled: bool = false,
     /// An SF Symbol shown before the title (alone if the title is empty).
     icon: []const u8 = "",
+    /// Enabled buttons can take Tab focus and activate with Return or Space.
+    /// Visible keyboard focus uses the configured `Context.focus_ring`.
+    focusable: bool = false,
 };
 
 pub fn button(c: *Context, title: []const u8, opts: ButtonOptions) Interaction {
@@ -305,7 +308,7 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
         .control = true,
     }, null);
     defer c.end();
-    var it = c.interact(i, .{});
+    var it = c.interact(i, .{ .focusable = opts.focusable and !opts.disabled });
     c.addA11y(i, .button, if (title.len > 0) title else opts.icon, "", false, !opts.disabled);
     if (opts.disabled) {
         it.clicked = false;
@@ -324,7 +327,7 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
         },
         .secondary => {
             n.style.background = th.surface.mix(th.surface_hover, hover).mix(th.border, press * 0.5);
-            n.style.border = th.border;
+            if (!it.focus_visible or c.focus_ring == null) n.style.border = th.border;
             n.style.shadow = .{ .color = th.shadow.alpha(0.5), .blur = 2, .y = 1 };
         },
         .ghost => {
