@@ -9,16 +9,20 @@ const DragFixture = struct {
     close_after_start: bool = false,
     token: u64 = 0,
 
-    pub const nanoui_params = .{ .prepare = .{"closeAfterStart"} };
+    pub const nanoui_params = .{ .prepare = .{ "closeAfterStart", "waitForRelease" } };
     pub const PrepareResult = enum { scheduled, untrusted_page, page_closed, busy, no_live_press };
 
-    pub fn prepare(self: *DragFixture, call: *nanoui.Call, close_after_start: bool) PrepareResult {
+    pub fn prepare(self: *DragFixture, call: *nanoui.Call, close_after_start: bool, wait_for_release: bool) PrepareResult {
         const window = self.window orelse return .page_closed;
         if (call.window != window or !std.mem.eql(u8, call.origin(), "nanoui://localhost")) return .untrusted_page;
         if (self.pending != null) return .busy;
         self.pending = window.pageFileDragGesture() orelse return .no_live_press;
         self.close_after_start = close_after_start;
-        nanoui.App.soon(self, start);
+        if (wait_for_release) {
+            nanoui.App.after(1500, self, start);
+        } else {
+            nanoui.App.soon(self, start);
+        }
         return .scheduled;
     }
 
@@ -60,13 +64,14 @@ const html =
     \\<style>body{font:16px system-ui;margin:28px} button{padding:16px;cursor:grab}</style>
     \\<button draggable="true" data-close="false">Drag both files to Finder</button>
     \\<button draggable="true" data-close="true">Drag and close source</button>
+    \\<button draggable="true" data-close="false" data-stale>Test released gesture</button>
     \\<p id="status" role="status"></p>
     \\<script type="module">
     \\import { DragFixture } from '/nanoui.js';
     \\document.addEventListener('dragstart', event => {
     \\  event.preventDefault();
     \\  if (event.isTrusted && event.target.dataset.close !== undefined)
-    \\    DragFixture.prepare(event.target.dataset.close === 'true').then(result => {
+    \\    DragFixture.prepare(event.target.dataset.close === 'true', event.target.hasAttribute('data-stale')).then(result => {
     \\      if (result !== 'scheduled') document.querySelector('#status').textContent = result;
     \\    });
     \\});

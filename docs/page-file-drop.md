@@ -67,16 +67,24 @@ mkdir "$fixture/received"
 printf 'first export\n' > "$fixture/first export.txt"
 printf 'second export\n' > "$fixture/第二 export.txt"
 open "$fixture/received"
-zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt"
+zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt" 2>&1 | tee "$fixture/session.log"
 ```
 
 1. Drag **Drag both files to Finder** onto the receiving folder. Expect one
-   `copied` result. Close the source, then compare both received files with the
-   originals using `cmp`. Proving a receiver can defer its first read until
-   source exit requires a receiver that explicitly waits for that exit.
-2. Empty the receiving folder and repeat the drag. Press Escape before letting
-   go. Expect one `cancelled` result, no copies, and both originals intact.
-3. Relaunch with `--keep-alive` after the two file paths and use **Drag and
-   close source**. Expect the window to close after session start, with no
-   terminal callback to the closed page. Complete or cancel the native drag,
-   then stop the fixture from its terminal with Ctrl+C and check both originals again.
+   `copied` result. Compare both received files with the originals using
+   `cmp`. Confirm the originals remain readable after the source exits in
+   step 4. To prove a receiver defers its first read until source exit, use
+   a receiver that explicitly waits for that exit.
+2. Remove the two copies from the receiving folder. Repeat the drag and
+   press Escape before letting go. Expect one `cancelled` result, an empty
+   receiving folder, and both originals intact.
+3. Use **Test released gesture**. Start the drag, then release the mouse
+   promptly before the delayed handoff. Expect `NoFileDragGesture`, with no
+   `started` or `ended` line for that attempt. A later fresh drag should
+   succeed.
+4. Close the source and verify both originals remain readable. Relaunch
+   with `--keep-alive` after the two file paths and write this run to a
+   separate log. Use **Drag and close source**. Expect the window to close
+   after session start, with no terminal callback to the closed page.
+   Complete or cancel the native drag, stop the fixture from its terminal
+   with Ctrl+C, and check both originals again.
