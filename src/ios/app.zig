@@ -549,6 +549,12 @@ pub const App = struct {
         };
         // A dialog up goes with it, unanswered: its wait ends.
         @import("dialog.zig").scene_gone +%= 1;
+        for (self.windows.items) |window| {
+            if (window.own_scene) continue;
+            const request = window.scoped_document orelse continue;
+            window.scoped_document = null;
+            request.closeOwner();
+        }
         if (objc.msg(?objc.Object, win, "rootViewController", .{})) |root| {
             objc.msg(void, root, "dismissViewControllerAnimated:completion:", .{ objc.NO, @as(?*anyopaque, null) });
         }

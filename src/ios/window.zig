@@ -54,6 +54,7 @@ pub const Window = struct {
     page: ?*Page = null,
     page_host: ?objc.Object = null,
     pending_req: page_request.PendingState = .{},
+    scoped_document: ?*@import("document_read.zig").Request = null,
     theme: ?ui.Theme = null,
     full_bleed: bool = false,
     /// In a scene of its own on an iPad, beside the app's stack (`scenes.zig`).
@@ -207,6 +208,7 @@ pub const Window = struct {
             _ = self.app.pending_scenes.orderedRemove(i);
             break;
         };
+        if (self.scoped_document) |request| request.closeOwner();
         self.app.arrange();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.surface) |s| s.destroy();

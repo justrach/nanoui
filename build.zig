@@ -221,6 +221,8 @@ pub fn build(b: *std.Build) void {
     });
     b.step("ruler-replay", "Build the offscreen ruler replay").dependOn(&b.addInstallArtifact(ruler_replay, .{}).step);
 
+    if (os == .ios) addIosExample(b, "ios-provider-acceptance", target, optimize, nanoui);
+
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{};
     const tests = b.addTest(.{ .root_module = nanoui, .use_llvm = use_llvm, .filters = filters });
     tests.use_new_linker = new_linker;
@@ -353,7 +355,10 @@ fn addIosExample(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         .location_usage = if (std.mem.eql(u8, name, "basics") or std.mem.eql(u8, name, "map") or std.mem.eql(u8, name, "sgbus")) "The example shows where you are." else null,
     };
     const bundle = ios.app(b, exe, opts);
-    b.getInstallStep().dependOn(&b.addInstallDirectory(.{ .source_dir = bundle, .install_dir = .prefix, .install_subdir = b.fmt("ios/{s}.app", .{title}) }).step);
+    const install = b.addInstallDirectory(.{ .source_dir = bundle, .install_dir = .prefix, .install_subdir = b.fmt("ios/{s}.app", .{title}) });
+    b.getInstallStep().dependOn(&install.step);
+    if (std.mem.eql(u8, name, "ios-provider-acceptance"))
+        b.step(name, "Build the iOS provider acceptance fixture").dependOn(&install.step);
     const step = b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example in the booted Simulator", .{name}));
     if (target.result.abi == .simulator) {
         const run = ios.runInSimulator(b, bundle, opts, b.path("."));
