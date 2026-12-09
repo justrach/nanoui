@@ -356,6 +356,67 @@ test "native termination veto runs before stopping or termination callbacks" {
     try testing.expectEqual(@as(usize, 1), gate.terminated);
 }
 
+test "stock dialog buttons keep natural widths in a narrow native row" {
+    const Actions = struct {
+        cancel: ?ui.Rect = null,
+        remove: ?ui.Rect = null,
+
+        fn view(a: *@This(), c: *ui.Context) void {
+            const row = ui.div(c).row().wFull().justifyEnd().gap(8).p(8);
+            defer row.end();
+            a.cancel = ui.button(c, "Cancel", .{}).rect;
+            a.remove = ui.button(c, "Remove", .{ .variant = .primary }).rect;
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+
+    var narrow_width: ?f32 = null;
+    var narrow_buttons: Actions = .{};
+    for ([_]f32{ 210, 360 }) |width| {
+        var native: Actions = .{};
+        const window = try app.newWindow(.{
+            .title = "Confirmation",
+            .width = width,
+            .height = 180,
+            .visible = false,
+            .content = .{ .view = .init(&native, Actions.view) },
+        });
+        defer window.close();
+        const surface = window.surface.?;
+        surface.frame();
+        surface.frame();
+
+        var offscreen: Actions = .{};
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&offscreen, Actions.view), .{
+            .width = surface.size.w,
+            .height = surface.size.h,
+            .scale = surface.scale,
+        });
+        defer t.deinit();
+        t.frame();
+        try testing.expectApproxEqAbs(native.cancel.?.h, native.remove.?.h, 0.01);
+        try testing.expect(native.remove.?.w < surface.size.w / 2);
+        try testing.expect(native.cancel.?.w < surface.size.w / 2);
+        try testing.expectApproxEqAbs(native.cancel.?.h, offscreen.cancel.?.h, 0.01);
+        try testing.expectApproxEqAbs(native.remove.?.h, offscreen.remove.?.h, 0.01);
+        try testing.expectApproxEqAbs(native.cancel.?.w, offscreen.cancel.?.w, 0.01);
+        try testing.expectApproxEqAbs(native.remove.?.w, offscreen.remove.?.w, 0.01);
+
+        if (narrow_width) |narrow| {
+            try testing.expect(surface.size.w > narrow);
+            try testing.expectApproxEqAbs(narrow_buttons.cancel.?.w, native.cancel.?.w, 0.01);
+            try testing.expectApproxEqAbs(narrow_buttons.remove.?.w, native.remove.?.w, 0.01);
+        } else {
+            narrow_width = surface.size.w;
+            narrow_buttons = native;
+        }
+    }
+}
+
 test "Dock reopen policy restores minimized windows and ignores spurious visible flag" {
     const app_mod = @import("app.zig");
     try testing.expectEqual(app_mod.ReopenAction.keep_visible, app_mod.decideReopen(true, false, false));
