@@ -531,3 +531,55 @@ test "AppKit input preview uses the same visual line as the text area" {
     try t.expectEqual(rendered.caret, pending.caret);
     try t.expectEqual(rendered.anchor, pending.anchor);
 }
+
+test "wrapped text area paragraph commands agree with an offscreen NSTextView" {
+    const t = std.testing;
+    const ui = @import("ui.zig");
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 90 } });
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    _ = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
+    const native = objc.msg(objc.Object, objc.alloc("NSTextView"), "initWithFrame:", .{
+        objc.CGRect{ .size = .{ .width = 90, .height = 200 } },
+    });
+    defer objc.release(native);
+    const paragraph = "https://example.test/one/two/three";
+    const document = paragraph ++ "\n\nLast";
+    var s: Area = .{};
+    defer s.buf.deinit();
+    s.buf.set(document);
+    s.buf.focus();
+    var tester: ui.Tester = undefined;
+    try tester.init(t.allocator, .init(&s, Area.view), .{});
+    defer tester.deinit();
+
+    const cases = .{
+        .{ "moveToBeginningOfParagraph:", ui.Command.move_paragraph_start, 20 },
+        .{ "moveToEndOfParagraph:", ui.Command.move_paragraph_end, 4 },
+        .{ "moveToBeginningOfParagraphAndModifySelection:", ui.Command.select_paragraph_start, 20 },
+        .{ "moveToEndOfParagraphAndModifySelection:", ui.Command.select_paragraph_end, 4 },
+        .{ "deleteToEndOfParagraph:", ui.Command.delete_to_paragraph_end, 4 },
+        .{ "deleteToEndOfParagraph:", ui.Command.delete_to_paragraph_end, paragraph.len + 1 },
+    };
+    inline for (cases) |case| {
+        const caret: usize = case[2];
+        objc.msg(void, native, "setString:", .{objc.nsString(document)});
+        objc.msg(void, native, "setSelectedRange:", .{NSRange{ .location = caret, .length = 0 }});
+        objc.msg(void, native, case[0], .{});
+        const expected = objc.msg(NSRange, native, "selectedRange", .{});
+        s.buf.set(document);
+        s.buf.want_caret = caret;
+        tester.frame();
+        tester.textOps(&.{.{ .command = case[1] }});
+        const field = tester.ctx.focused_text.?;
+        errdefer std.debug.print("selector: {s} at byte {d}\n", .{ case[0], caret });
+        try t.expectEqual(expected.location, @min(field.anchor, field.caret));
+        try t.expectEqual(expected.length, @max(field.anchor, field.caret) - @min(field.anchor, field.caret));
+        try t.expectEqualStrings(objc.fromNSString(objc.msg(objc.Object, native, "string", .{})), s.buf.text());
+    }
+}
