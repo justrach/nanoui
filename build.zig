@@ -111,13 +111,22 @@ pub fn build(b: *std.Build) void {
     // would drag both into a `-gnu` binary.
     //
     // So the runtime dependency is that one DLL, and the build installs it
-    // beside the executable. `-Dwebview2=none` builds without it (pages then
-    // say the runtime is missing); `-Dwebview2=<folder>` uses a copy of your
-    // own instead of the SDK's.
+    // beside the executable, from the SDK for the target's architecture
+    // when one is found. Left at the default, a build without the SDK
+    // installs nothing and says nothing: an app without pages doesn't need
+    // it, and a page shown without it says the runtime is missing.
+    // `-Dwebview2=sdk`, asked for, warns when no SDK is found;
+    // `-Dwebview2=none` builds without it; `-Dwebview2=<folder>` uses a copy
+    // of your own instead of the SDK's.
     if (os == .windows) {
-        const webview2_dir = b.option([]const u8, "webview2", "WebView2's WebView2Loader.dll: 'sdk' (from the SDK), 'none', or a folder holding it") orelse "sdk";
+        const webview2 = b.option([]const u8, "webview2", "WebView2's WebView2Loader.dll: 'sdk' (from the SDK when found, the default; asked for, it warns when none is), 'none', or a folder holding it");
+        const webview2_sdk = b.option([]const u8, "webview2-sdk", "The WebView2 SDK's build/native/<arch> folder (x64, arm64 or x86)");
+        const webview2_dir = webview2 orelse "sdk";
         if (!std.mem.eql(u8, webview2_dir, "none")) {
-            const dir = if (std.mem.eql(u8, webview2_dir, "sdk")) webview2Sdk(b) else webview2_dir;
+            const dir = if (std.mem.eql(u8, webview2_dir, "sdk"))
+                webview2Sdk(b, target.result.cpu.arch, webview2_sdk, webview2 != null or webview2_sdk != null)
+            else
+                webview2_dir;
             if (dir) |d| {
                 const dll_path = b.pathJoin(&.{ d, "WebView2Loader.dll" });
                 // Installed beside every executable the build installs.
@@ -408,26 +417,27 @@ fn addAndroidExample(b: *std.Build, name: []const u8, target: std.Build.Resolved
     b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example on the device adb sees", .{name})).dependOn(&run.step);
 }
 
-/// The WebView2 SDK's native folder (`.../build/native/x64`), where its import
-/// and static libraries are: `-Dwebview2-sdk=` if given, else the newest in
-/// the NuGet cache, else the one an installation (the MSI, a NuGet restore)
-/// put under `CommonProgramFiles(x86)`.
-fn webview2Sdk(b: *std.Build) ?[]const u8 {
-    const abi = switch (b.graph.host.result.cpu.arch) {
-        .x86_64, .aarch64 => @tagName(b.graph.host.result.cpu.arch),
+/// The WebView2 SDK's native folder for the target's architecture
+/// (`.../build/native/x64`, `arm64` or `x86`), where its `WebView2Loader.dll`
+/// is: `sdk` (`-Dwebview2-sdk=`) if given, else the newest in the NuGet
+/// cache, else the one an installation (the MSI, a NuGet restore) put under
+/// `CommonProgramFiles(x86)`. Null when there is none; `asked` (an option
+/// passed for it) says so in a warning.
+fn webview2Sdk(b: *std.Build, arch: std.Target.Cpu.Arch, sdk: ?[]const u8, asked: bool) ?[]const u8 {
+    // The SDK names its folders as Windows does, not as Zig does.
+    const dir_name: []const u8 = switch (arch) {
+        .x86_64 => "x64",
+        .aarch64 => "arm64",
         .x86 => "x86",
-        else => return null,
+        else => {
+            if (asked) std.log.warn("nanoui: the WebView2 SDK has no WebView2Loader.dll for {s}", .{@tagName(arch)});
+            return null;
+        },
     };
-    const dir_name = if (b.graph.host.result.os.tag == .windows) blk: {
-        break :blk switch (b.graph.host.result.cpu.arch) {
-            .x86_64 => "x64",
-            .aarch64 => "arm64",
-            .x86 => "x86",
-            else => return null,
-        };
-    } else abi;
-    if (b.option([]const u8, "webview2-sdk", "The WebView2 SDK's build/native/<arch> folder")) |dir| {
-        return if (hasLoader(b, dir)) dir else null;
+    if (sdk) |dir| {
+        if (hasLoader(b, dir)) return dir;
+        std.log.warn("nanoui: no WebView2Loader.dll in -Dwebview2-sdk={s}: pages won't open", .{dir});
+        return null;
     }
     const env = &b.graph.environ_map;
     const candidates = [_][]const u8{ "USERPROFILE", "HOME" };
@@ -454,7 +464,7 @@ fn webview2Sdk(b: *std.Build) ?[]const u8 {
         const native = b.pathJoin(&.{ common, "Microsoft Shared", "WebView2", dir_name });
         if (hasLoader(b, native)) return native;
     }
-    std.log.warn("nanoui: no WebView2 SDK: pages can't be linked (pass -Dwebview2-sdk=<build/native/<arch>>)", .{});
+    if (asked) std.log.warn("nanoui: no WebView2 SDK for {s}: pages won't open (pass -Dwebview2-sdk=<build/native/{s}> or -Dwebview2=<folder>)", .{ dir_name, dir_name });
     return null;
 }
 
