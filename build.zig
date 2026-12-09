@@ -189,7 +189,6 @@ pub fn build(b: *std.Build) void {
         const run = b.addRunArtifact(exe);
         run.addPassthruArgs();
         b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example", .{name})).dependOn(&run.step);
-
         if (std.mem.eql(u8, name, "hello")) {
             const gen = b.addRunArtifact(exe);
             gen.addArg("--nanoui-generate=examples/hello/frontend");
@@ -220,9 +219,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     b.step("ruler-replay", "Build the offscreen ruler replay").dependOn(&b.addInstallArtifact(ruler_replay, .{}).step);
-
     if (os == .ios) addIosExample(b, "ios-provider-acceptance", target, optimize, nanoui);
-
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{};
     const tests = b.addTest(.{ .root_module = nanoui, .use_llvm = use_llvm, .filters = filters });
     tests.use_new_linker = new_linker;

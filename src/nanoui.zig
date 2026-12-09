@@ -82,7 +82,8 @@ pub const objc = if (mac or builtin.os.tag == .ios) @import("objc.zig") else str
 pub const ui = @import("ui/ui.zig");
 /// HTTP requests answered on the main thread (http.zig).
 pub const http = @import("http.zig");
-/// Haptic taps (iOS; nothing elsewhere).
+/// Haptic taps: the Mac's Force Touch trackpad, iOS, Android; nothing
+/// elsewhere. `haptics.Detents` says when a drag lands (docs/haptics.md).
 pub const haptics = @import("basics/haptics.zig");
 /// The device's location (iOS, Core Location).
 pub const location = @import("basics/location.zig");
