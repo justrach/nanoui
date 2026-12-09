@@ -8,6 +8,8 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("../ui/cf.zig");
 const Surface = @import("surface.zig").Surface;
+const input = @import("../ui/input.zig");
+const backspaceStart = @import("../ui/text_selection.zig").backspaceStart;
 
 const NSRange = extern struct { location: usize, length: usize };
 const not_found: usize = @as(usize, std.math.maxInt(isize));
@@ -19,6 +21,8 @@ pub const State = struct {
     told: Snapshot = .{},
     /// Inside an edit UIKit made (or the keyboard's keys): not news to it.
     editing: bool = false,
+    pending_selection: ?PendingSelection = null,
+    selection_flush_scheduled: bool = false,
     /// A native selection gesture is between its delegate callbacks.
     selecting: bool = false,
 
@@ -29,6 +33,20 @@ pub const State = struct {
 };
 
 const Snapshot = struct { id: u64 = 0, len: usize = 0, hash: u64 = 0, caret: usize = 0, anchor: usize = 0 };
+const PendingSelection = struct {
+    before: Snapshot,
+    bytes: [2]usize,
+
+    fn from(f: input.FocusedText, bytes: [2]usize) ?PendingSelection {
+        if (f.marked != null or f.caret != f.anchor or bytes[1] != f.caret or bytes[0] == bytes[1]) return null;
+        if (bytes[0] != backspaceStart(f.text, f.caret)) return null;
+        return .{ .before = snapshotOf(f), .bytes = bytes };
+    }
+
+    fn current(p: PendingSelection, f: input.FocusedText) bool {
+        return f.marked == null and std.meta.eql(p.before, snapshotOf(f));
+    }
+};
 
 const P = "@@:";
 const rect_t = "{CGRect={CGPoint=dd}{CGSize=dd}}";
@@ -144,19 +162,45 @@ fn len16(obj: objc.Object) usize {
     return u16Of(t, t.len);
 }
 
-/// Runs the operations as one frame, the edits UIKit made itself.
-fn run(obj: objc.Object, ops: []const @import("../ui/context.zig").TextOp) void {
-    const s = Surface.enter(obj) orelse return;
-    defer s.leave();
-    for (ops) |op| s.keys.ops.append(s.gpa, op) catch return;
-    s.ctx.input.ops = s.keys.ops.items;
-    s.keys.text.editing = true;
+/// Runs the operations as one frame, including a selection UIKit just set.
+pub fn apply(s: *Surface, ops: []const input.TextOp) void {
+    const st = &s.keys;
+    const queued = pendingSelection(s);
+    st.text.pending_selection = null;
+    if (queued == null and ops.len == 0) return;
+    st.ops.ensureUnusedCapacity(s.gpa, ops.len + @intFromBool(queued != null)) catch return;
+    if (queued) |bytes| st.ops.appendAssumeCapacity(.{ .select = .{ .anchor = bytes[0], .caret = bytes[1] } });
+    st.ops.appendSliceAssumeCapacity(ops);
+    if (st.ops.items.len == 0) return;
+    s.ctx.input.ops = st.ops.items;
+    st.text.editing = true;
     s.frame();
     if (s.dead) return;
-    s.keys.text.editing = false;
+    st.text.editing = false;
     s.ctx.input.ops = &.{};
-    s.keys.ops.clearRetainingCapacity();
-    _ = s.keys.arena.reset(.retain_capacity);
+    st.ops.clearRetainingCapacity();
+    _ = st.arena.reset(.retain_capacity);
+}
+
+fn run(obj: objc.Object, ops: []const input.TextOp) void {
+    const s = Surface.enter(obj) orelse return;
+    defer s.leave();
+    apply(s, ops);
+}
+
+fn pendingSelection(s: *Surface) ?[2]usize {
+    const pending = s.keys.text.pending_selection orelse return null;
+    const f = s.ctx.focused_text orelse return null;
+    return if (pending.current(f)) pending.bytes else null;
+}
+
+fn flushSelection(context: ?*anyopaque) callconv(.c) void {
+    const view: objc.Object = @ptrCast(context.?);
+    defer objc.release(view);
+    const s = Surface.enter(view) orelse return;
+    defer s.leave();
+    s.keys.text.selection_flush_scheduled = false;
+    apply(s, &.{});
 }
 
 fn dupe(obj: objc.Object, str: []const u8) []const u8 {
@@ -180,13 +224,30 @@ fn replaceRange(obj: objc.Object, _: objc.SEL, r: ?objc.Object, str: ?objc.Objec
 fn selectedTextRange(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
     const s = objc.getZig(Surface, obj) orelse return null;
     const f = s.ctx.focused_text orelse return null;
-    return range(u16Of(f.text, f.anchor), u16Of(f.text, f.caret));
+    const bytes = pendingSelection(s) orelse [2]usize{ f.anchor, f.caret };
+    return range(u16Of(f.text, bytes[0]), u16Of(f.text, bytes[1]));
 }
 
 fn setSelectedTextRange(obj: objc.Object, _: objc.SEL, r: ?objc.Object) callconv(.c) void {
     const b = bounds(r) orelse return;
-    const t = text(obj);
-    run(obj, &.{.{ .select = .{ .anchor = byteOf(t, b[0]), .caret = byteOf(t, b[1]) } }});
+    const s = Surface.enter(obj) orelse return;
+    defer s.leave();
+    const f = s.ctx.focused_text orelse return;
+    const bytes = [2]usize{ byteOf(f.text, b[0]), byteOf(f.text, b[1]) };
+    if (PendingSelection.from(f, bytes)) |selection| {
+        // The software keyboard can select the previous character and then
+        // delete it within the same event. Keep the range visible to UIKit
+        // immediately, but wait a turn before drawing it if no edit follows.
+        const state = &s.keys.text;
+        state.pending_selection = selection;
+        if (!state.selection_flush_scheduled) {
+            state.selection_flush_scheduled = true;
+            objc.dispatchMain(objc.retain(obj), flushSelection);
+        }
+        return;
+    }
+    s.keys.text.pending_selection = null;
+    apply(s, &.{.{ .select = .{ .anchor = bytes[0], .caret = bytes[1] } }});
 }
 
 fn markedTextRange(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
@@ -362,7 +423,10 @@ fn pasteAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void
 }
 
 fn snapshot(s: *Surface) Snapshot {
-    const f = s.ctx.focused_text orelse return .{};
+    return snapshotOf(s.ctx.focused_text orelse return .{});
+}
+
+fn snapshotOf(f: input.FocusedText) Snapshot {
     return .{ .id = f.id, .len = f.text.len, .hash = std.hash.Wyhash.hash(0, f.text), .caret = f.caret, .anchor = f.anchor };
 }
 
@@ -460,4 +524,29 @@ test "UIKit selection delegate sees the old and new ranges around a gesture" {
     try std.testing.expectEqual(@as(usize, 1), calls_before);
     try std.testing.expectEqual(@as(?usize, 10), p.after);
     try std.testing.expectEqual(@as(usize, 2), p.calls);
+}
+
+test "defer just the collapsed field's preceding grapheme and discard stale selections" {
+    const text_value = "a👩🏽‍💻";
+    var field: input.FocusedText = .{
+        .id = 4,
+        .text = text_value,
+        .caret = text_value.len,
+        .anchor = text_value.len,
+        .marked = null,
+        .caret_rect = .{},
+    };
+    const pending = PendingSelection.from(field, .{ 1, text_value.len }) orelse return error.ExpectedDeferredSelection;
+    try std.testing.expect(pending.current(field));
+    try std.testing.expect(PendingSelection.from(field, .{ 0, text_value.len }) == null);
+    field.marked = .{ 1, text_value.len };
+    try std.testing.expect(!pending.current(field));
+    try std.testing.expect(PendingSelection.from(field, .{ 1, text_value.len }) == null);
+    field.marked = null;
+    field.id = 5;
+    try std.testing.expect(!pending.current(field));
+    field.id = 4;
+    field.caret = 1;
+    try std.testing.expect(!pending.current(field));
+    try std.testing.expect(PendingSelection.from(field, .{ 1, text_value.len }) == null);
 }
