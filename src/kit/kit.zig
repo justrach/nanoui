@@ -131,6 +131,9 @@ pub const Tokens = struct {
     primary_hover: Color,
     primary_foreground: Color,
     danger: Color,
+    /// The text on a filled danger color (a danger button, a badge): the
+    /// theme's `danger_text`, white when it sets none.
+    danger_foreground: Color = .white,
     success: Color,
     warning: Color,
     info: Color,
@@ -154,9 +157,10 @@ pub fn tokens(c: *ui.Context) Tokens {
         .primary_hover = th.accent_hover,
         .primary_foreground = th.accent_text,
         .danger = th.danger,
+        .danger_foreground = th.danger_text orelse .white,
         .success = th.success,
-        .warning = if (th.dark) .hex(0xe0a33a) else .hex(0xc27c0e),
-        .info = if (th.dark) .hex(0x5aa8f0) else .hex(0x2f78c4),
+        .warning = th.warning orelse if (th.dark) .hex(0xe0a33a) else .hex(0xc27c0e),
+        .info = th.info orelse if (th.dark) .hex(0x5aa8f0) else .hex(0x2f78c4),
         .popover = th.surface,
         .overlay = Color.black.alpha(if (th.dark) 0.55 else 0.35),
         .shadow = th.shadow,
@@ -191,6 +195,7 @@ test {
     _ = @import("tests.zig");
     _ = @import("tests_timeline.zig");
     _ = @import("tests_menu.zig");
+    _ = @import("tests_theme.zig");
     _ = @import("kbd.zig");
     _ = @import("picker.zig");
     _ = @import("safe_triangle.zig");

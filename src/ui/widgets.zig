@@ -323,7 +323,7 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
         .primary, .danger => {
             const base = if (opts.variant == .primary) th.accent else th.danger;
             n.style.background = base.mix(th.accent_hover, hover * 0.6).mix(Color.black, press * 0.15);
-            fg = th.accent_text;
+            fg = if (opts.variant == .danger) th.danger_text orelse th.accent_text else th.accent_text;
         },
         .secondary => {
             n.style.background = th.surface.mix(th.surface_hover, hover).mix(th.border, press * 0.5);
