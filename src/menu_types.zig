@@ -11,6 +11,8 @@ pub const Role = enum {
     window_menu,
     // Items.
     about,
+    /// Settings… (⌘,), which calls `AppOptions.on_settings`.
+    settings,
     hide,
     hide_others,
     unhide,

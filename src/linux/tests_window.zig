@@ -486,6 +486,37 @@ test "should_terminate keeps app running until allowed" {
     try testing.expectEqual(@as(u32, 2), g.asked);
 }
 
+const Settings = struct {
+    opened: u32 = 0,
+    clicked: u32 = 0,
+    fn open(ctx: ?*anyopaque) void {
+        const s: *Settings = @ptrCast(@alignCast(ctx.?));
+        s.opened += 1;
+    }
+    fn click(s: *Settings, _: *@import("../menu_accel.zig").Item) void {
+        s.clicked += 1;
+    }
+};
+
+test "a .settings item's keys call on_settings, or its own click" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var s: Settings = .{};
+    try app.setMenu(&.{.{ .label = "Tools", .submenu = &.{
+        .{ .role = .settings, .accelerator = "CmdOrCtrl+," },
+        .{ .role = .settings, .accelerator = "CmdOrCtrl+Shift+,", .click = .of(&s, Settings.click) },
+    } }});
+    const keys: ui.Shortcut = .{ .key = ',', .ctrl = true };
+    // With nothing to call, the keys go on to the view.
+    try testing.expect(!app.accelerator(keys));
+    app.options.ctx = &s;
+    app.options.on_settings = Settings.open;
+    try testing.expect(app.accelerator(keys));
+    try testing.expect(app.accelerator(.{ .key = ',', .ctrl = true, .shift = true }));
+    try testing.expectEqual(@as(u32, 1), s.opened);
+    try testing.expectEqual(@as(u32, 1), s.clicked);
+}
+
 test "file choosers are modal for their owner and cancel when it closes" {
     // A native chooser opens a window of its own. Only run under Xvfb.
     if (std.c.getenv("NANOUI_TEST_NATIVE_FILE_CHOOSER") == null) return error.SkipZigTest;

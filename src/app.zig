@@ -38,6 +38,10 @@ pub const Options = struct {
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// What the About panel (the menu's `.about` role, `showAbout`) shows.
     about: extras.About = .{},
+    /// Settings… (⌘,), the menu's `.settings` role, calls this. Set, the
+    /// app menu has it after About; null, the app menu has none, and a
+    /// `.settings` item the menu bar names without a click is disabled.
+    on_settings: ?*const fn (ctx: ?*anyopaque) void = null,
     /// `.accessory`: a menu bar app (a tray, `LSUIElement`), with no Dock
     /// icon and no menu bar of its own, which can still show windows: it
     /// does not come forward at launch, and a window it shows comes
@@ -403,7 +407,10 @@ pub const App = struct {
 
     /// Replaces the menu bar with one built from `template`.
     pub fn setMenu(self: *App, template: []const menu_mod.MenuItem) !void {
-        const m = try menu_mod.Menu.create(self.gpa, self.options.name, template);
+        const settings = self.options.on_settings != null;
+        const m = try menu_mod.Menu.createWith(self.gpa, self.options.name, template, .{ .settings = settings });
+        // Settings… with nothing to call can't be chosen.
+        if (!settings) for (m.items.items) |it| if (it.role == .settings and it.click == null) it.setEnabled(false);
         objc.msg(void, self.nsapp, "setMainMenu:", .{m.ns});
         if (m.windows_menu) |w| objc.msg(void, self.nsapp, "setWindowsMenu:", .{w});
         if (self.main_menu) |old| old.destroy();
@@ -427,7 +434,8 @@ pub const App = struct {
         return t;
     }
 
-    /// The menu every app starts with: the app menu, Edit, View, Window.
+    /// The menu every app starts with: the app menu (with Settings… when
+    /// `Options.on_settings` is set), Edit, View, Window.
     pub const default_menu = [_]menu_mod.MenuItem{
         .{ .role = .app_menu },
         .{ .role = .edit_menu },
@@ -452,6 +460,8 @@ pub fn delegateClass() objc.Class {
             .{ .name = "applicationDidResignActive:", .imp = &resignedActive, .types = "v@:@" },
             // The menu's About (`menu.zig`'s `.about` role).
             .{ .name = "nanouiAbout:", .imp = &aboutAction, .types = "v@:@" },
+            // Its Settings… (`.settings`).
+            .{ .name = "nanouiSettings:", .imp = &settingsAction, .types = "v@:@" },
         },
     });
 }
@@ -554,6 +564,11 @@ fn becameActive(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c)
 fn aboutAction(self_obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     const app = objc.getZig(App, self_obj) orelse return;
     app.showAbout();
+}
+
+fn settingsAction(self_obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
+    const app = objc.getZig(App, self_obj) orelse return;
+    if (app.options.on_settings) |f| f(app.options.ctx);
 }
 
 fn resignedActive(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
