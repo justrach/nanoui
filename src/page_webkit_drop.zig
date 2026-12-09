@@ -85,7 +85,7 @@ pub fn readFileUrls(gpa: std.mem.Allocator, info: objc.Object) []const []const u
     for (0..n) |i| {
         const url = objc.msg(objc.Object, arr, "objectAtIndex:", .{i});
         if (!objc.msg(objc.BOOL, url, "isFileURL", .{})) continue;
-        const raw = objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
+        const raw = objc.fromNSURL(url);
         if (!page_drop.startsWithFileScheme(raw) or raw.len <= "file://".len) continue;
         const dup = gpa.dupe(u8, raw) catch continue;
         urls.append(gpa, dup) catch gpa.free(dup);

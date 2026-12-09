@@ -48,7 +48,7 @@ pub fn performDragOperation(obj: objc.Object, _: objc.SEL, info: objc.Object) ca
         const n = objc.msg(objc.NSUInteger, arr, "count", .{});
         for (0..n) |i| {
             const url = objc.msg(objc.Object, arr, "objectAtIndex:", .{@as(objc.NSUInteger, i)});
-            const str = a.dupe(u8, objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}))) catch continue;
+            const str = a.dupe(u8, objc.fromNSURL(url)) catch continue;
             urls.append(a, str) catch {};
         }
     }
