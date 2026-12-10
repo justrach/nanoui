@@ -111,12 +111,10 @@ const Item = struct {
         var retry_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
         var retry_dir: []const u8 = "";
         if (self.staging) |stage| {
-            if (stop) {
-                if (std.fs.path.dirname(stage.path)) |dir_path| {
-                    if (dir_path.len <= retry_buf.len) {
-                        @memcpy(retry_buf[0..dir_path.len], dir_path);
-                        retry_dir = retry_buf[0..dir_path.len];
-                    }
+            if (std.fs.path.dirname(stage.path)) |dir_path| {
+                if (dir_path.len <= retry_buf.len) {
+                    @memcpy(retry_buf[0..dir_path.len], dir_path);
+                    retry_dir = retry_buf[0..dir_path.len];
                 }
             }
             self.staging = null;
@@ -340,7 +338,7 @@ fn take(id: u64) ?*Item {
 const StagingRetry = struct {
     io: std.Io,
     path: []u8,
-    attempts: u8 = 4,
+    attempts: u8 = 30,
 
     fn schedule(io: std.Io, dir_path: []const u8) void {
         const copy = std.heap.c_allocator.dupe(u8, dir_path) catch return;

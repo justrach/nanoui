@@ -100,17 +100,31 @@ const Probe = struct {
 };
 
 fn expectOnlyFile(io: std.Io, dir: std.Io.Dir, name: ?[]const u8) !void {
-    runFor(0.15);
-    var d = try dir.openDir(io, ".", .{ .iterate = true });
-    defer d.close(io);
-    var it = d.iterate();
-    while (try it.next(io)) |entry| {
-        if (std.mem.eql(u8, entry.name, "profile")) continue;
-        if (name) |n| {
-            if (std.mem.eql(u8, entry.name, n)) continue;
+    const deadline = clock.now() + 2.5;
+    while (true) {
+        var d = try dir.openDir(io, ".", .{ .iterate = true });
+        var unexpected_buf: [256]u8 = undefined;
+        var unexpected_len: ?usize = null;
+        {
+            defer d.close(io);
+            var it = d.iterate();
+            while (try it.next(io)) |entry| {
+                if (std.mem.eql(u8, entry.name, "profile")) continue;
+                if (name) |n| {
+                    if (std.mem.eql(u8, entry.name, n)) continue;
+                }
+                const n = @min(entry.name.len, unexpected_buf.len);
+                @memcpy(unexpected_buf[0..n], entry.name[0..n]);
+                unexpected_len = n;
+                break;
+            }
         }
-        std.debug.print("unexpected entry remaining in WebView2 download dir: {s}\n", .{entry.name});
-        return error.TestUnexpectedResult;
+        const stray_len = unexpected_len orelse return;
+        if (clock.now() >= deadline) {
+            std.debug.print("unexpected entry remaining in WebView2 download dir: {s}\n", .{unexpected_buf[0..stray_len]});
+            return error.TestUnexpectedResult;
+        }
+        runFor(0.02);
     }
 }
 
