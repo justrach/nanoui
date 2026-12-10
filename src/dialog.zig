@@ -27,7 +27,7 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     objc.msg(void, panel, "setAllowsMultipleSelection:", .{opts.multiple});
     configure(panel, opts.title, opts.button, opts.message, opts.directory, opts.show_hidden);
     var one: [1]Filter = undefined;
-    var acc: filters.Accessory = .{ .panel = panel, .groups = dialog_types.groups(opts.filters, opts.extensions, &one) };
+    var acc: filters.Accessory = .{ .panel = panel, .groups = dialog_types.groups(opts.filters, opts.extensions, &one), .match_compound = true };
     acc.attach();
     defer acc.deinit();
     if (objc.msg(objc.NSInteger, panel, "runModal", .{}) != 1) return null;
