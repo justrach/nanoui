@@ -158,9 +158,11 @@ test "WebView2 downloads choose, decline, fail, retry, export blob, and leave un
         const ok_url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/ok", .{server.port});
         const plain = try app.newWindowImpl(.{ .title = "plain", .visible = false, .content = .{ .page = .{ .url = ok_url } } });
         defer plain.destroyNow();
+        plain.startPages();
         const deadline = clock.now() + 30;
         while (!plain.page.?.queue.dom_ready and clock.now() < deadline) runFor(0.01);
         try testing.expect(plain.page.?.queue.dom_ready);
+        try testing.expect(plain.page.?.webview != null);
         try testing.expect(plain.page.?.downloads.view4 == null);
     }
 
@@ -340,6 +342,7 @@ test "WebView2 downloads choose, decline, fail, retry, export blob, and leave un
             } },
         });
         defer window.destroyNow();
+        window.startPages();
         try probe.wait(true);
         probe.pending.?.choose(blob_final);
         try probe.wait(false);
