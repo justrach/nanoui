@@ -9,6 +9,11 @@ pub const Kind = enum {
     retained,
 };
 
+pub const Input = struct {
+    kind: enum { key, wheel },
+    received_t: f64,
+};
+
 pub const Record = struct {
     t: f64,
     wall_t: f64 = 0,
@@ -39,6 +44,7 @@ pub const Record = struct {
     instances: usize,
     atlas_reset: bool,
     animating: bool = false,
+    input: ?Input = null,
     queued: u8 = 0,
 
     pub fn cpuMs(r: Record) f64 {
@@ -80,6 +86,7 @@ pub const FrameLog = struct {
     flushed: usize = 0,
     last_t: f64 = 0,
     prev_last_t: f64 = 0,
+    pending_input: ?Input = null,
     buffered_since_flush: usize = 0,
     lock: std.atomic.Value(bool) = .init(false),
 
@@ -212,14 +219,15 @@ pub const FrameLog = struct {
         defer aw.deinit();
         for (self.records.items[self.flushed..]) |r| {
             aw.writer.print(
-                "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d},\"wall_t\":{d:.6},\"target_t\":{d:.6},\"passes\":{d},\"held\":{},\"build_id\":{d}}}\n",
+                "{{\"t\":{d:.6},\"kind\":\"{s}\",\"interval_ms\":{d:.3},\"duration\":{d:.6},\"dt\":{d:.6},\"build_ms\":{d:.3},\"layout_ms\":{d:.3},\"paint_ms\":{d:.3},\"after_frame_ms\":{d:.3},\"drawable_wait_ms\":{d:.3},\"encode_ms\":{d:.3},\"sync\":{},\"gpu_ms\":{d:.3},\"presented_t\":{d:.6},\"nodes\":{d},\"instances\":{d},\"atlas_reset\":{},\"queued\":{d},\"wall_t\":{d:.6},\"target_t\":{d:.6},\"passes\":{d},\"held\":{},\"build_id\":{d},\"animating\":{},\"input_kind\":\"{s}\",\"input_t\":{d:.6}}}\n",
                 .{
-                    r.t,              @tagName(r.kind),   r.interval_ms, r.duration,
-                    r.dt,             r.build_ms,         r.layout_ms,   r.paint_ms,
-                    r.after_frame_ms, r.drawable_wait_ms, r.encode_ms,   r.sync,
-                    r.gpu_ms,         r.presented_t,      r.nodes,       r.instances,
-                    r.atlas_reset,    r.queued,           r.wall_t,      r.target_t,
-                    r.passes,         r.held,             r.build_id,
+                    r.t,                                               @tagName(r.kind),                             r.interval_ms, r.duration,
+                    r.dt,                                              r.build_ms,                                   r.layout_ms,   r.paint_ms,
+                    r.after_frame_ms,                                  r.drawable_wait_ms,                           r.encode_ms,   r.sync,
+                    r.gpu_ms,                                          r.presented_t,                                r.nodes,       r.instances,
+                    r.atlas_reset,                                     r.queued,                                     r.wall_t,      r.target_t,
+                    r.passes,                                          r.held,                                       r.build_id,    r.animating,
+                    if (r.input) |event| @tagName(event.kind) else "", if (r.input) |event| event.received_t else 0,
                 },
             ) catch return;
         }

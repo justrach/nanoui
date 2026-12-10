@@ -384,6 +384,7 @@ test {
     _ = @import("tests_scroll_api.zig");
     _ = @import("markdown.zig");
     _ = @import("tests_tester_verbs.zig");
+    _ = @import("wake_trace.zig");
     _ = @import("tester_script.zig");
     _ = @import("tests_gradient.zig");
     _ = @import("layout.zig");

@@ -425,25 +425,7 @@ pub const Surface = struct {
         self.updatePacing(now, r.hot_changed);
     }
 
-    pub fn updatePacing(self: *Surface, now: f64, hot_changed: bool) void {
-        const c = &self.ctx;
-        const more = self.resizeStepping() or c.animating or hot_changed or c.input.down or self.scroll.active(now);
-        if (self.display_link != null) {
-            if (more) {
-                self.setRate(null);
-                self.setPaced(true);
-            } else if (c.frame_in != null) {
-                wake.at(self, self.frame_in_due); // not a slowed link: see there
-            } else if (c.time_driven != .none) {
-                self.setRate(if (c.time_driven == .fast) null else 1.0 / 24.0);
-                self.setPaced(true);
-            } else self.setPaced(false);
-        } else if (more or c.frame_in != null or c.time_driven != .none) self.scheduleTick();
-        if (!c.animating) {
-            self.last_frame_time = 0;
-            if (self.frame_log) |*fl| fl.last_t = 0;
-        }
-    }
+    pub const updatePacing = link_pace.updatePacing;
 
     pub const resizeStepping = link_pace.resizeStepping;
     pub const resizeSyncEnabled = link_pace.resizeSyncEnabled;
@@ -513,10 +495,14 @@ pub const Surface = struct {
             rec.interval_ms = if (fl.last_t > 0) @max(0, (now - fl.last_t) * 1000) else 0;
             rec.build_id = c.frame;
             rec.atlas_reset = atlas_reset;
+            rec.input = fl.pending_input;
             const idx = fl.appendPending(rec);
             const ds = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, fl, idx);
             presented = ds.presented;
-            if (presented) fl.setDraw(idx, ds.drawable_wait_ms, ds.encode_ms, ds.sync, ds.queued) else fl.dropLast();
+            if (presented) {
+                fl.pending_input = null;
+                fl.setDraw(idx, ds.drawable_wait_ms, ds.encode_ms, ds.sync, ds.queued);
+            } else fl.dropLast();
         } else {
             presented = self.renderer.drawLogged(self.instances.items, self.atlasTexture(), self.size, clear, null, 0).presented;
         }

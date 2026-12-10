@@ -409,7 +409,8 @@ pub fn requestClose(c: *Context) void {
 
 /// Asks for another frame as soon as the display can show it: for views that
 /// animate from `time` every frame.
-pub fn animationFrame(c: *Context) void {
+pub noinline fn animationFrame(c: *Context) void {
+    if (c.wake_trace) |trace| trace.note(@returnAddress(), .animation, 0);
     c.animating = true;
 }
 
@@ -431,6 +432,7 @@ pub fn requestFrameFromAnyThread(c: *const Context) void {
 
 /// Asks for another frame within `seconds`: for what changes now and then (a
 /// spinner's step, a clock's second), without drawing every refresh between.
-pub fn frameIn(c: *Context, seconds: f32) void {
+pub noinline fn frameIn(c: *Context, seconds: f32) void {
+    if (c.wake_trace) |trace| trace.note(@returnAddress(), .timer, seconds);
     c.frame_in = if (c.frame_in) |f| @min(f, seconds) else seconds;
 }

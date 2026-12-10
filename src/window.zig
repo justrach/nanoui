@@ -42,6 +42,9 @@ fn setAppIcon(icon: []const u8) void {
 }
 
 pub const Window = struct {
+    pub const Timer = @import("apple_window_timer.zig").Timer;
+    pub const after = @import("apple_window_timer.zig").after;
+
     app: *App,
     nswindow: objc.Object,
     delegate: objc.Object,
@@ -486,6 +489,7 @@ pub const Window = struct {
 
     fn teardown(self: *Window) void {
         self.closed = true;
+        @import("apple_window_timer.zig").close(self);
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.page) |p| p.destroy();
         for (self.docked.items) |p| p.destroy();

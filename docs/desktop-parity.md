@@ -91,3 +91,16 @@ Keep the callback context alive until `app.unregisterGlobalShortcut` or
 until the app is destroyed. Handle registration errors such as a chord
 already held by another app, and keep an in-window route to the same action.
 Other NanoUI hosts currently offer in-window shortcuts.
+
+## Windows UI Automation
+
+Native NanoUI windows expose their drawn buttons to Windows UI Automation.
+The fragment reports the button label, bounds and enabled state, and
+supports Invoke for enabled buttons. Set `ui.ButtonOptions.focusable` if
+the button should take Tab focus and keyboard activation. Disabled
+buttons remain discoverable without taking focus or accepting Invoke.
+
+The provider uses the window's UI thread and discards queued actions
+whose button has gone away or become disabled. Closing the window
+invalidates its fragment. Edit and value patterns, text ranges and
+list selection are separate provider work.

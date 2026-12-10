@@ -88,3 +88,25 @@ zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt" 2
    after session start, with no terminal callback to the closed page.
    Complete or cancel the native drag, stop the fixture from its terminal
    with Ctrl+C, and check both originals again.
+
+## WebView2 inbound acceptance
+
+Run `zig build run-page-drop` in a Windows desktop session with the
+WebView2 runtime. Use a disposable file and perform the same drag for
+each route. The fixture shows separate host and browser counters. Use
+**Refresh host counts** after a drag that ends outside the page.
+
+| Trial | Expected with host interception |
+| --- | --- |
+| Host route, release on the page | Host offers and exactly one host drop. No browser drop. |
+| Browser route, release on the page | Exactly one browser drop. No host drop. |
+| Reject route, release on the page | Neither drop counter changes. |
+| Host route, drag away or cancel | One host cancellation. No drop. |
+| Host route, navigate or close while hovering | The old offer ends. A release must never reach the old document. |
+
+WebView2 currently follows the browser route in all three modes. The
+fixture can establish that baseline on stock NanoUI. WebView2's
+windowed controller owns its native drag target. The public drag-forwarding
+API is on [the composition controller](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2compositioncontroller3),
+where the host owns the OLE target and can forward browser-bound offers.
+The fixture is ready to compare both paths when that backend is available.

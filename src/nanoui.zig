@@ -103,6 +103,8 @@ pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
+/// Foreground state reported by the iOS and Android App options.
+pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
 pub const WindowOptions = plat.window.Options;
 /// A material the system draws behind a window's client area (Windows 11's
@@ -218,6 +220,7 @@ test {
     _ = @import("http.zig");
     // `shell.openUrlResult`'s answer, handed over once.
     _ = @import("open_url.zig");
+    _ = @import("mobile_activity.zig");
     _ = haptics;
     _ = location;
     _ = map;
@@ -243,7 +246,8 @@ test {
         return;
     }
     if (builtin.os.tag == .ios) {
-        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig") }) |m| std.testing.refAllDecls(m);
+        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig"), @import("ios/access.zig") }) |m| std.testing.refAllDecls(m);
+        _ = @import("ios/access.zig");
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("ios/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
@@ -301,6 +305,7 @@ test {
             // desktop of its own.
             _ = @import("windows/task_dialog.zig");
             _ = @import("windows/tests_task_dialog.zig");
+            _ = @import("windows/automation.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");

@@ -13,6 +13,7 @@
         },
     },
     .paths = .{
+        "tools/build_helpers.zig",
         "tools/web/build.zig",
         // build.zig builds the fixtures in its test step and imports
         // startup_alert_build.zig to do it.

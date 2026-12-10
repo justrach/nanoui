@@ -7,6 +7,7 @@ const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const pacing = @import("pacing.zig");
 const wake = @import("surface_wake.zig");
+const thread_wake = @import("surface_thread_wake.zig");
 const Surface = @import("surface.zig").Surface;
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
@@ -166,4 +167,24 @@ pub fn setPaced(self: *Surface, on: bool) void {
     self.paced = on;
     if (!on and self.frame_log != null) self.frame_log.?.last_t = 0;
     if (self.display_link) |link| objc.msg(void, link, "setPaused:", .{!on});
+}
+
+pub fn updatePacing(self: *Surface, now: f64, hot_changed: bool) void {
+    const c = &self.ctx;
+    const more = self.resizeStepping() or c.animating or hot_changed or c.input.down or self.scroll.active(now);
+    if (self.display_link != null) {
+        if (more) {
+            self.setRate(null);
+            self.setPaced(true);
+        } else if (c.frame_in != null) {
+            wake.at(self, self.frame_in_due); // not a slowed link: see there
+        } else if (c.time_driven != .none) {
+            self.setRate(if (c.time_driven == .fast) null else 1.0 / 24.0);
+            self.setPaced(true);
+        } else self.setPaced(false);
+    } else if (more or c.frame_in != null or c.time_driven != .none) thread_wake.scheduleTick(self);
+    if (!c.animating) {
+        self.last_frame_time = 0;
+        if (self.frame_log) |*fl| fl.last_t = 0;
+    }
 }

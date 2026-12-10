@@ -205,11 +205,13 @@ fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object,
     const win = objc.msg(objc.Object, objc.alloc("UIWindow"), "initWithWindowScene:", .{scene});
     defer objc.release(win);
     app.attach(win);
+    if (!app.active) app.setActive(false);
 }
 
 fn sceneDisconnect(_: objc.Object, _: objc.SEL, scene: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
     if (app.last_scene == scene) app.last_scene = null;
+    defer if (App.shared() == app and !anyForeground(scene)) app.setActive(false);
     if (app.uiwindow) |win| if (objc.msg(?objc.Object, win, "windowScene", .{}) == scene) return app.detach();
     // The person closed it: its window goes with it, its owner told.
     for (app.windows.items) |w| {
@@ -230,17 +232,19 @@ fn becameActive(_: objc.Object, _: objc.SEL, obj: objc.Object) callconv(.c) void
 fn enteredBackground(_: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
     // One window going to the background isn't the app going there.
-    if (!anyForeground()) app.setActive(false);
+    if (!anyForeground(null)) app.setActive(false);
 }
 
 /// Whether a scene of the app is on screen: UISceneActivationState
 /// foregroundActive 0, foregroundInactive 1, background 2.
-fn anyForeground() bool {
+fn anyForeground(leaving: ?objc.Object) bool {
     const scenes = objc.msg(objc.Object, sharedApplication(), "connectedScenes", .{});
     const all = objc.msg(objc.Object, scenes, "allObjects", .{});
     for (0..objc.msg(objc.NSUInteger, all, "count", .{})) |i| {
         const scene = objc.msg(objc.Object, all, "objectAtIndex:", .{i});
-        if (objc.msg(objc.NSInteger, scene, "activationState", .{}) < 2) return true;
+        if (scene == leaving) continue;
+        const state = objc.msg(objc.NSInteger, scene, "activationState", .{});
+        if (state == 0 or state == 1) return true;
     }
     return false;
 }
