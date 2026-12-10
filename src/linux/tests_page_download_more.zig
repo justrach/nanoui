@@ -268,3 +268,118 @@ test "a download-started arriving after its window closed is cancelled while Web
     view_released = true;
     try testing.expectEqual(@as(usize, 0), page_download.orphanCount());
 }
+
+test "synchronous dest.cancel settles once and leaves the existing file intact" {
+    const gpa = testing.allocator;
+    const srv = try AttachmentServer.init(gpa, &t.expected_bytes);
+    defer srv.deinit();
+    const app = try t.makeApp(gpa);
+    defer app.destroy();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try t.tempBase(tmp);
+    defer gpa.free(base);
+    const dest_path = try t.join(base, "keep.bin");
+    defer gpa.free(dest_path);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "keep.bin", .data = "keep-sync-cancel" });
+
+    var cap: t.Capture = .{ .gpa = gpa, .target_path = "" };
+    defer cap.deinit();
+    var buf: [128]u8 = undefined;
+    const win = try app.newWindow(.{ .title = "sync-cancel", .content = .{ .page = .{
+        .url = try t.serverUrl(&buf, srv, "/dl"),
+        .private = true,
+        .download = cap.options(),
+    } } });
+    defer win.close();
+    try t.waitCompletions(&cap, 1);
+    runFor(0.2);
+    try testing.expectEqual(@as(usize, 1), cap.should_calls);
+    try testing.expectEqual(@as(usize, 1), cap.decide_calls);
+    try testing.expectEqual(@as(usize, 1), cap.completions);
+    try testing.expectEqual(wt.PageDownloadStatus.cancelled, cap.last_status.?);
+    const kept = try tmp.dir.readFileAlloc(testing.io, "keep.bin", gpa, .limited(64));
+    defer gpa.free(kept);
+    try testing.expectEqualStrings("keep-sync-cancel", kept);
+    try t.expectOnlyFile(tmp, "keep.bin");
+}
+
+test "network failure reports failed, preserves existing file, and retry on the same window succeeds" {
+    const gpa = testing.allocator;
+    const srv = try AttachmentServer.init(gpa, &t.expected_bytes);
+    defer srv.deinit();
+    const app = try t.makeApp(gpa);
+    defer app.destroy();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try t.tempBase(tmp);
+    defer gpa.free(base);
+    const dest_path = try t.join(base, "retry.bin");
+    defer gpa.free(dest_path);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "retry.bin", .data = "previous-data" });
+
+    var cap: t.Capture = .{ .gpa = gpa, .defer_decision = true, .target_path = dest_path };
+    defer cap.deinit();
+    var b1: [128]u8 = undefined;
+    var b2: [128]u8 = undefined;
+    const win = try app.newWindow(.{ .title = "network-fail", .content = .{ .page = .{
+        .url = try t.serverUrl(&b1, srv, AttachmentServer.network_fail_route),
+        .private = true,
+        .download = cap.options(),
+    } } });
+    defer win.close();
+    try t.waitPending(&cap);
+    cap.answer(dest_path);
+    srv.releaseNetworkFail();
+    try t.waitCompletions(&cap, 1);
+    runFor(0.2);
+    try testing.expect(srv.network_fail_hits.load(.acquire) >= 1);
+    try testing.expectEqual(@as(usize, 1), cap.completions);
+    try testing.expectEqual(wt.PageDownloadStatus.failed, cap.last_status.?);
+    const kept = try tmp.dir.readFileAlloc(testing.io, "retry.bin", gpa, .limited(64));
+    defer gpa.free(kept);
+    try testing.expectEqualStrings("previous-data", kept);
+    try t.expectOnlyFile(tmp, "retry.bin");
+
+    win.setPageUrl(try t.serverUrl(&b2, srv, "/dl"));
+    try t.waitPending(&cap);
+    cap.answer(dest_path);
+    try t.waitCompletions(&cap, 2);
+    runFor(0.2);
+    try testing.expectEqual(@as(usize, 2), cap.completions);
+    try testing.expectEqual(wt.PageDownloadStatus.finished, cap.last_status.?);
+    const written = try tmp.dir.readFileAlloc(testing.io, "retry.bin", gpa, .limited(4096));
+    defer gpa.free(written);
+    try testing.expectEqualSlices(u8, &t.expected_bytes, written);
+    try t.expectOnlyFile(tmp, "retry.bin");
+}
+
+test "cancellation matching checks domain and missing download APIs fail closed" {
+    const Lookup = struct {
+        fn find(name: [*:0]const u8) callconv(.c) u32 {
+            const s = std.mem.span(name);
+            if (std.mem.eql(u8, s, "WebKitDownloadError")) return 11;
+            if (std.mem.eql(u8, s, "WebKitNetworkError")) return 22;
+            return 0;
+        }
+    };
+    try testing.expect(page_download.matchesCancellation(11, 400, Lookup.find));
+    try testing.expect(page_download.matchesCancellation(22, 302, Lookup.find));
+    try testing.expect(!page_download.matchesCancellation(11, 302, Lookup.find));
+    try testing.expect(!page_download.matchesCancellation(0, 400, Lookup.find));
+    try testing.expect(!page_download.matchesCancellation(99, 400, Lookup.find));
+
+    if (!gtk.ready()) return error.SkipZigTest;
+    const app = try t.makeApp(testing.allocator);
+    defer app.destroy();
+    const saved = wk.has_download_api;
+    wk.has_download_api = false;
+    defer wk.has_download_api = saved;
+    var cap: t.Capture = .{ .gpa = testing.allocator };
+    defer cap.deinit();
+    try testing.expectError(error.Unsupported, app.newWindow(.{ .title = "unsupported", .content = .{ .page = .{
+        .url = "/index.html",
+        .assets = &t.export_assets,
+        .download = cap.options(),
+    } } }));
+}

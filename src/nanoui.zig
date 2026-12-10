@@ -209,7 +209,7 @@ test {
     _ = @import("page_request.zig");
     _ = @import("page_drop.zig");
     // Where an intercepted page download waits before it replaces anything.
-    if (mac or (builtin.os.tag == .linux and !is_android)) _ = @import("page_download_staging.zig");
+    if (mac or builtin.os.tag == .windows or (builtin.os.tag == .linux and !is_android)) _ = @import("page_download_staging.zig");
     std.testing.refAllDecls(kit);
     _ = @import("menu_types.zig");
     _ = @import("update.zig");
@@ -288,6 +288,7 @@ test {
             _ = @import("windows/tests_webview2_lifetime.zig");
             _ = @import("windows/tests_webview2_security.zig");
             _ = @import("windows/tests_webview2_download.zig");
+            _ = @import("windows/tests_webview2_download_unit.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);

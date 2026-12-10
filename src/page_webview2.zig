@@ -501,10 +501,7 @@ pub const Page = struct {
     }
 
     fn downloadsUnavailable(self: *Page) void {
-        if (self.queue.dead) return;
-        self.filter_blocked = true;
-        self.pending_req.close(self.queue.gpa);
-        nav.reportError(self, self.queue.current_url, "WebView2 download interception is unavailable");
+        handlers.blockFilteredPage(self, "WebView2 download interception is unavailable");
     }
 
     /// Places a docked page (points, the window's client coordinates). Call

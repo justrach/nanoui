@@ -141,13 +141,14 @@ pub const PageDownloadDestination = struct {
 pub const PageDownload = struct {
     ctx: ?*anyopaque = null,
     /// Optional policy filter called when the webview detects an eligible
-    /// download. Returning `false` cancels it (`null` allows all eligible).
+    /// download. Returning `false` cancels it before `decide_destination` and
+    /// without calling `on_complete` (`null` allows all eligible).
     should_download: ?*const fn (ctx: ?*anyopaque, request: PageDownloadRequest) bool = null,
     /// Required destination chooser. Invoke `dest.choose(path)` or
     /// `dest.cancel()` synchronously or asynchronously on the main thread.
     decide_destination: *const fn (ctx: ?*anyopaque, request: PageDownloadRequest, dest: *PageDownloadDestination) void,
     /// Optional completion callback invoked once on the main thread for every
-    /// accepted or cancelled download, including cancellation when the window closes.
+    /// accepted download, including cancellation when the window closes.
     on_complete: ?*const fn (ctx: ?*anyopaque, result: PageDownloadResult) void = null,
 };
 

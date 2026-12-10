@@ -75,6 +75,7 @@ const Item = struct {
     next_pending: ?*Item = null,
     depth: usize = 0,
     settled: bool = false,
+    notify: bool = true,
     url: []u8,
     filename: []u8,
     chosen_path: ?[]u8 = null,
@@ -107,8 +108,23 @@ const Item = struct {
         } else if (stop) {
             _ = api.Operation.cancel(self.operation);
         }
-        if (self.staging) |stage| stage.deinit(self.gpa, self.io);
-        if (self.config.on_complete) |done| done(self.config.ctx, .{
+        var retry_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        var retry_dir: []const u8 = "";
+        if (self.staging) |stage| {
+            if (stop) {
+                if (std.fs.path.dirname(stage.path)) |dir_path| {
+                    if (dir_path.len <= retry_buf.len) {
+                        @memcpy(retry_buf[0..dir_path.len], dir_path);
+                        retry_dir = retry_buf[0..dir_path.len];
+                    }
+                }
+            }
+            self.staging = null;
+            if (!stage.deinitCheck(self.gpa, self.io) and retry_dir.len > 0) {
+                StagingRetry.schedule(self.io, retry_dir);
+            }
+        }
+        if (self.notify) if (self.config.on_complete) |done| done(self.config.ctx, .{
             .status = status,
             .url = self.url,
             .suggested_filename = self.filename,
@@ -126,7 +142,7 @@ const Item = struct {
     }
 };
 
-const Started = struct {
+pub const Started = struct {
     pub fn cancel(_: ?*Com, args: ?*Com) void {
         if (args) |a| _ = api.StartingArgs.setCancel(a);
     }
@@ -186,6 +202,7 @@ const Started = struct {
             const allowed = allow(config.ctx, request);
             if (item.settled) return wv.S_OK;
             if (!allowed) {
+                item.notify = false;
                 item.settle(.cancelled, "", true);
                 return wv.S_OK;
             }
@@ -242,7 +259,7 @@ fn readString(gpa: std.mem.Allocator, com: *Com, comptime get: fn (*Com, *wv.PWS
     return std.unicode.utf16LeToUtf8Alloc(gpa, if (raw) |wide| std.mem.span(wide) else &.{});
 }
 
-const StateChanged = struct {
+pub const StateChanged = struct {
     pub fn invoke(p: *Page, sender: ?*Com, _: ?*Com) callconv(.winapi) wv.HRESULT {
         const op = sender orelse return wv.S_OK;
         for (p.downloads.items.items) |item| {
@@ -283,7 +300,7 @@ fn finish(item: *Item) void {
     item.settle(.finished, "", false);
 }
 
-fn resolve(id: u64, path: ?[]const u8) void {
+pub fn resolve(id: u64, path: ?[]const u8) void {
     const item = take(id) orelse return;
     item.enter();
     defer item.leave();
@@ -319,3 +336,32 @@ fn take(id: u64) ?*Item {
     }
     return null;
 }
+
+const StagingRetry = struct {
+    io: std.Io,
+    path: []u8,
+    attempts: u8 = 4,
+
+    fn schedule(io: std.Io, dir_path: []const u8) void {
+        const copy = std.heap.c_allocator.dupe(u8, dir_path) catch return;
+        const retry = std.heap.c_allocator.create(StagingRetry) catch {
+            std.heap.c_allocator.free(copy);
+            return;
+        };
+        retry.* = .{ .io = io, .path = copy };
+        @import("windows/app.zig").App.after(40, retry, onTimer);
+    }
+
+    fn onTimer(ctx: ?*anyopaque) callconv(.c) void {
+        const retry: *StagingRetry = @ptrCast(@alignCast(ctx.?));
+        std.Io.Dir.cwd().deleteTree(retry.io, retry.path) catch |err| {
+            if (err != error.FileNotFound and retry.attempts > 0) {
+                retry.attempts -= 1;
+                @import("windows/app.zig").App.after(50, retry, onTimer);
+                return;
+            }
+        };
+        std.heap.c_allocator.free(retry.path);
+        std.heap.c_allocator.destroy(retry);
+    }
+};

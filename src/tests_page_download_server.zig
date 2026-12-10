@@ -14,6 +14,8 @@ pub const AttachmentServer = struct {
     finish_truncated: std.Io.Event = .unset,
     interrupted_hits: std.atomic.Value(u32) = .init(0),
     interrupted_sent: std.atomic.Value(bool) = .init(false),
+    network_fail_hits: std.atomic.Value(u32) = .init(0),
+    finish_network_fail: std.Io.Event = .unset,
     finish_interrupted: std.Io.Event = .unset,
     mu: std.Io.Mutex = .init,
     conns: std.ArrayList(std.Io.net.Stream) = .empty,
@@ -22,6 +24,7 @@ pub const AttachmentServer = struct {
 
     pub const truncated_route = "/truncated";
     pub const interrupted_route = "/interrupted";
+    pub const network_fail_route = "/network-fail";
     pub const raw_route = "/raw.bin";
     /// A page whose two iframes load `raw_route` and `/dl`.
     pub const frames_route = "/frames";
@@ -41,6 +44,7 @@ pub const AttachmentServer = struct {
     pub fn deinit(self: *AttachmentServer) void {
         self.stop.store(true, .release);
         self.releaseTruncated();
+        self.releaseNetworkFail();
         self.releaseInterrupted();
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
         if (addr.connect(testing.io, .{ .mode = .stream })) |st| st.close(testing.io) else |_| {}
@@ -61,6 +65,10 @@ pub const AttachmentServer = struct {
 
     pub fn releaseInterrupted(self: *AttachmentServer) void {
         self.finish_interrupted.set(testing.io);
+    }
+
+    pub fn releaseNetworkFail(self: *AttachmentServer) void {
+        self.finish_network_fail.set(testing.io);
     }
 
     fn removeConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
@@ -120,6 +128,10 @@ pub const AttachmentServer = struct {
         if (req.len == 0 or self.stop.load(.acquire)) return;
         if (std.mem.startsWith(u8, req, "GET " ++ interrupted_route ++ " ")) {
             self.interruptAttachment(st, req);
+            return;
+        }
+        if (std.mem.startsWith(u8, req, "GET " ++ network_fail_route ++ " ")) {
+            self.networkFailAttachment(st);
             return;
         }
         const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
@@ -187,5 +199,38 @@ pub const AttachmentServer = struct {
         if (self.stop.load(.acquire)) return;
         st.shutdown(testing.io, .both) catch return;
         self.interrupted_sent.store(true, .release);
+    }
+
+    /// Incomplete chunked transfer without Accept-Ranges so HTTP engines reject
+    /// resumption and report a real network failure.
+    fn networkFailAttachment(self: *AttachmentServer, st: std.Io.net.Stream) void {
+        var buffer: [1024]u8 = undefined;
+        var writer = st.writer(testing.io, &buffer);
+        const out = &writer.interface;
+        const retry = self.network_fail_hits.fetchAdd(1, .acq_rel) != 0;
+        if (retry) {
+            out.print("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{}) catch return;
+            out.flush() catch {};
+            return;
+        }
+        const pad = if (self.payload.len < truncated_body) truncated_body - self.payload.len else 0;
+        out.print(
+            "HTTP/1.1 200 OK\r\n" ++
+                "Content-Type: application/octet-stream\r\n" ++
+                "Content-Disposition: attachment; filename=\"network-fail.bin\"\r\n" ++
+                "Transfer-Encoding: chunked\r\n" ++
+                "Accept-Ranges: none\r\n" ++
+                "Connection: close\r\n\r\n{x}\r\n",
+            .{self.payload.len + pad},
+        ) catch return;
+        out.writeAll(self.payload) catch return;
+        out.splatByteAll(0, pad) catch return;
+        out.writeAll("\r\n") catch return;
+        out.flush() catch return;
+        self.finish_network_fail.waitUncancelable(testing.io);
+        if (self.stop.load(.acquire)) return;
+        out.writeAll("10\r\nabc") catch {};
+        out.flush() catch {};
+        st.shutdown(testing.io, .both) catch {};
     }
 };
