@@ -2,8 +2,6 @@
 //! bounded set. Nothing logs or schedules additional frames while idle.
 const std = @import("std");
 
-extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
-
 const Kind = enum { animation, timer };
 
 pub const Trace = struct {
@@ -15,7 +13,7 @@ pub const Trace = struct {
 
     pub fn fromEnvironment(gpa: std.mem.Allocator) ?*Trace {
         if (comptime @import("builtin").os.tag != .macos) return null;
-        const value = getenv("NANOUI_DEBUG_WAKES") orelse return null;
+        const value = std.c.getenv("NANOUI_DEBUG_WAKES") orelse return null;
         if (!std.mem.eql(u8, std.mem.span(value), "1")) return null;
         const trace = gpa.create(Trace) catch return null;
         trace.* = .{};
@@ -34,7 +32,10 @@ pub const Trace = struct {
 
     pub fn note(trace: *Trace, address: usize, kind: Kind, seconds: f32) void {
         if (!trace.remember(address, kind)) return;
-        std.debug.print("nanoui wake {s} at 0x{x} in {d}s\n", .{ @tagName(kind), address, seconds });
+        // Apps using the precompiled runtime can omit Zig's debug I/O.
+        var buffer: [128]u8 = undefined;
+        const line = std.fmt.bufPrint(&buffer, "nanoui wake {s} at 0x{x} in {d}s\n", .{ @tagName(kind), address, seconds }) catch return;
+        _ = std.c.write(std.c.STDERR_FILENO, line.ptr, line.len);
     }
 };
 
