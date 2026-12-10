@@ -229,10 +229,11 @@ fn becameActive(_: objc.Object, _: objc.SEL, obj: objc.Object) callconv(.c) void
     app.setActive(true);
 }
 
-fn enteredBackground(_: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) void {
+fn enteredBackground(_: objc.Object, _: objc.SEL, obj: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
     // One window going to the background isn't the app going there.
-    if (!anyForeground(null)) app.setActive(false);
+    const leaving: ?objc.Object = if (objc.msg(objc.BOOL, obj, "isKindOfClass:", .{objc.class("UIScene")})) obj else null;
+    if (!anyForeground(leaving)) app.setActive(false);
 }
 
 /// Whether a scene of the app is on screen: UISceneActivationState

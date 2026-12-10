@@ -105,6 +105,8 @@ pub const App = struct {
     }
 
     pub fn destroy(self: *App) void {
+        self.running = false;
+        self.stopping = true;
         while (self.windows.items.len > 0) self.windows.items[self.windows.items.len - 1].close();
         self.windows.deinit(self.gpa);
         self.pending_scenes.deinit(self.gpa);

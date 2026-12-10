@@ -37,6 +37,9 @@ pub const NativeView = window_types.NativeView;
 pub const Frame = struct { x: f64, y: f64, width: f64, height: f64 };
 
 pub const Window = struct {
+    pub const Timer = @import("window_timer.zig").Timer;
+    pub const after = @import("window_timer.zig").after;
+
     app: *App,
     surface: ?*Surface = null,
     view: ui.View,
@@ -86,6 +89,7 @@ pub const Window = struct {
     pub fn close(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        @import("window_timer.zig").close(self);
         const share = @import("share_text.zig").ownerClosed(self);
         self.wanted = false;
         const app = self.app;

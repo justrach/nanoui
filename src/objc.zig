@@ -309,9 +309,47 @@ pub fn BlockRet(comptime Ctx: type, comptime Args: []const type, comptime Ret: t
 }
 
 pub const dispatch_semaphore_t = *opaque {};
+pub const dispatch_source_t = *opaque {};
+pub const dispatch_source_type_t = *const opaque {};
+pub const DISPATCH_TIME_NOW: u64 = 0;
+extern "c" var _dispatch_source_type_timer: opaque {};
+extern "c" fn dispatch_source_create(kind: dispatch_source_type_t, handle: usize, mask: usize, queue: ?dispatch_queue_t) ?dispatch_source_t;
+extern "c" fn dispatch_source_set_timer(source: dispatch_source_t, start: u64, interval: u64, leeway: u64) void;
+extern "c" fn dispatch_source_set_event_handler_f(source: dispatch_source_t, handler: ?*const fn (?*anyopaque) callconv(.c) void) void;
+extern "c" fn dispatch_set_context(object: *anyopaque, context: ?*anyopaque) void;
+extern "c" fn dispatch_resume(object: *anyopaque) void;
+extern "c" fn dispatch_source_cancel(source: dispatch_source_t) void;
 pub extern "c" fn dispatch_semaphore_create(value: isize) dispatch_semaphore_t;
 pub extern "c" fn dispatch_semaphore_wait(sem: dispatch_semaphore_t, timeout: u64) isize;
 pub extern "c" fn dispatch_semaphore_signal(sem: dispatch_semaphore_t) isize;
 pub extern "c" fn dispatch_release(obj: *anyopaque) void;
 pub const DISPATCH_TIME_FOREVER: u64 = std.math.maxInt(u64);
 pub extern "c" fn NSAccessibilityPostNotificationWithUserInfo(element: Object, notification: Object, user_info: ?Object) void;
+
+pub fn dispatchTime(when: u64, delta: i64) u64 {
+    return dispatch_time(when, delta);
+}
+
+pub fn dispatchSourceTimerCreate(queue: ?dispatch_queue_t) ?dispatch_source_t {
+    return dispatch_source_create(@ptrCast(&_dispatch_source_type_timer), 0, 0, queue);
+}
+
+pub fn dispatchSourceSetTimer(source: dispatch_source_t, start: u64, interval: u64, leeway: u64) void {
+    dispatch_source_set_timer(source, start, interval, leeway);
+}
+
+pub fn dispatchSourceSetEventHandler(source: dispatch_source_t, handler: ?*const fn (?*anyopaque) callconv(.c) void) void {
+    dispatch_source_set_event_handler_f(source, handler);
+}
+
+pub fn dispatchSetContext(object: *anyopaque, context: ?*anyopaque) void {
+    dispatch_set_context(object, context);
+}
+
+pub fn dispatchResume(object: *anyopaque) void {
+    dispatch_resume(object);
+}
+
+pub fn dispatchSourceCancel(source: dispatch_source_t) void {
+    dispatch_source_cancel(source);
+}
