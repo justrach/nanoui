@@ -95,6 +95,27 @@ pub const PageOptions = struct {
     /// attachment there: see docs/linux-pages.md), and a runtime
     /// without the download APIs does not load the page.
     download: ?PageDownload = null,
+    /// Opt-in composed navigation policy callback consulted on navigations,
+    /// redirects, subframes, and new-window actions across WKWebView, WebView2,
+    /// and WebKitGTK while keeping NanoUI's scoped headers and downloads intact.
+    navigation_policy: ?PageNavigationPolicy = null,
+};
+
+/// Host navigation decision returned from `PageNavigationPolicy.decide`.
+pub const PageNavigationDecision = enum { allow, cancel };
+
+/// Metadata describing a web page navigation or new-window request.
+pub const PageNavigationRequest = struct {
+    url: []const u8,
+    is_main_frame: bool = true,
+    is_redirect: bool = false,
+    is_new_window: bool = false,
+};
+
+/// Opt-in composed navigation policy callback for `PageOptions.navigation_policy`.
+pub const PageNavigationPolicy = struct {
+    ctx: ?*anyopaque = null,
+    decide: *const fn (ctx: ?*anyopaque, request: PageNavigationRequest) PageNavigationDecision,
 };
 
 /// Metadata describing an eligible download from a web page.

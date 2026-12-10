@@ -304,6 +304,26 @@ pub const WebView = struct {
         return w.slot(*const fn (*Com, i64) callconv(.winapi) HRESULT, 16)(w, token);
     }
 
+    /// 17: `add_FrameNavigationStarting(handler, token)`.
+    pub fn addFrameNavigationStarting(w: *Com, handler: *Com, token: ?*i64) HRESULT {
+        return w.slot(*const fn (*Com, *Com, ?*i64) callconv(.winapi) HRESULT, 17)(w, handler, token);
+    }
+
+    /// 18: `remove_FrameNavigationStarting(token)`.
+    pub fn removeFrameNavigationStarting(w: *Com, token: i64) HRESULT {
+        return w.slot(*const fn (*Com, i64) callconv(.winapi) HRESULT, 18)(w, token);
+    }
+
+    /// 44: `add_NewWindowRequested(handler, token)`.
+    pub fn addNewWindowRequested(w: *Com, handler: *Com, token: ?*i64) HRESULT {
+        return w.slot(*const fn (*Com, *Com, ?*i64) callconv(.winapi) HRESULT, 44)(w, handler, token);
+    }
+
+    /// 45: `remove_NewWindowRequested(token)`.
+    pub fn removeNewWindowRequested(w: *Com, token: i64) HRESULT {
+        return w.slot(*const fn (*Com, i64) callconv(.winapi) HRESULT, 45)(w, token);
+    }
+
     /// 57: `AddWebResourceRequestedFilter(uri, resourceContext)`.
     pub fn addResourceFilter(w: *Com, uri: [*:0]const u16, context: u32) HRESULT {
         return w.slot(*const fn (*Com, [*:0]const u16, u32) callconv(.winapi) HRESULT, 57)(w, uri, context);
@@ -394,6 +414,18 @@ pub const NavigationStartingArgs = struct {
 
     pub fn setCancel(a: *Com, cancel: BOOL) HRESULT {
         return a.slot(*const fn (*Com, BOOL) callconv(.winapi) HRESULT, 8)(a, cancel);
+    }
+};
+
+/// `ICoreWebView2NewWindowRequestedEventArgs`:
+/// 3 = `get_Uri`, 6 = `put_Handled`.
+pub const NewWindowRequestedArgs = struct {
+    pub fn uri(a: *Com, out: *PWSTR) HRESULT {
+        return a.slot(*const fn (*Com, *PWSTR) callconv(.winapi) HRESULT, 3)(a, out);
+    }
+
+    pub fn setHandled(a: *Com, handled: BOOL) HRESULT {
+        return a.slot(*const fn (*Com, BOOL) callconv(.winapi) HRESULT, 6)(a, handled);
     }
 };
 

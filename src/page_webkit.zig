@@ -38,6 +38,8 @@ pub const Page = struct {
     file_drag_slot: file_drag.Slot = .{},
     scope: page_request.ActiveScope = .{},
     scope_nav: ?objc.Object = null,
+    nav_busy: usize = 0,
+    provisional_nav: bool = false,
     drop_session: page_drop.Session = .{},
     drop_busy: usize = 0,
     downloads: nav_download.Tracker = .{},
@@ -51,9 +53,18 @@ pub const Page = struct {
     }
 
     fn maybeFree(self: *Page) void {
-        if (self.queue.dead and !self.queue.flush_scheduled and !self.queue.dispatching and self.drop_busy == 0 and self.download_busy == 0) {
+        if (self.queue.dead and !self.queue.flush_scheduled and !self.queue.dispatching and self.drop_busy == 0 and self.download_busy == 0 and self.nav_busy == 0) {
             self.queue.gpa.destroy(self);
         }
+    }
+
+    pub fn enterNav(self: *Page) void {
+        self.nav_busy += 1;
+    }
+
+    pub fn leaveNav(self: *Page) void {
+        self.nav_busy -= 1;
+        self.maybeFree();
     }
 
     pub fn enterDrop(self: *Page) void {
@@ -290,6 +301,7 @@ pub const Page = struct {
         self.invalidateFileDragGesture();
         self.drop_session.onNavigate();
         self.clearScope();
+        self.provisional_nav = false;
         self.queue.setCurrent(url);
         // An absolute `http(s)://` URL loads as it is, as WebView2's does;
         // only a path is the app's own, served from its assets.

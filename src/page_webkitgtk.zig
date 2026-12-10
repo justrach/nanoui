@@ -34,6 +34,7 @@ pub const Page = struct {
     drop_busy: usize = 0,
     downloads: page_download.Tracker = .{},
     download_busy: usize = 0,
+    nav_busy: usize = 0,
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
@@ -56,15 +57,24 @@ pub const Page = struct {
         self.maybeFree();
     }
 
+    pub fn enterNav(self: *Page) void {
+        self.nav_busy += 1;
+    }
+
+    pub fn leaveNav(self: *Page) void {
+        self.nav_busy -= 1;
+        self.maybeFree();
+    }
+
     fn maybeFree(self: *Page) void {
-        if (self.queue.dead and !self.queue.dispatching and self.drop_busy == 0 and self.download_busy == 0)
+        if (self.queue.dead and !self.queue.dispatching and self.drop_busy == 0 and self.download_busy == 0 and self.nav_busy == 0)
             self.queue.gpa.destroy(self);
     }
 
     pub fn create(window: *Window, options: window_mod.PageOptions) !*Page {
         if (!wk.load()) return error.WebKitMissing;
-        if (options.allow_request != null and !wk.has_request_api) {
-            std.log.warn("nanoui: WebKitGTK lacks navigation policy APIs; page with allow_request is not loaded", .{});
+        if ((options.allow_request != null or options.navigation_policy != null) and !wk.has_request_api) {
+            std.log.warn("nanoui: WebKitGTK lacks navigation policy APIs; page with navigation policy is not loaded", .{});
             return error.Unsupported;
         }
         if (options.download != null and !wk.has_download_api) {
@@ -119,16 +129,16 @@ pub const Page = struct {
         gtk.api.g_object_unref(self.view);
         self.scope.clear(self.queue.gpa);
         self.queue.deinit();
-        // Closed by a call, drop or download callback it is still answering:
-        // `freeClosed`, `leaveDrop` or `leaveDownload` frees it on return.
-        if (self.queue.dispatching or self.drop_busy > 0 or self.download_busy > 0) return;
+        // Closed by a call, drop, download, or policy callback it is still answering:
+        // `freeClosed`, `leaveDrop`, `leaveDownload`, or `leaveNav` frees it on return.
+        if (self.queue.dispatching or self.drop_busy > 0 or self.download_busy > 0 or self.nav_busy > 0) return;
         self.queue.gpa.destroy(self);
     }
 
     /// After `destroy`, once the call that closed the page has returned
     /// (its flush source is already gone).
     pub fn freeClosed(self: *Page) void {
-        if (self.drop_busy > 0 or self.download_busy > 0) return;
+        if (self.drop_busy > 0 or self.download_busy > 0 or self.nav_busy > 0) return;
         self.queue.gpa.destroy(self);
     }
 
@@ -323,28 +333,56 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
     const self: *Page = @ptrCast(@alignCast(data));
     if (decision_type == 2) return page_download.responsePolicy(self, decision);
     if ((decision_type != 0 and decision_type != 1) or !wk.has_request_api) return 0;
-    var uri_buf: ?[]const u8 = null;
-    if (self.queue.options.allow_request) |allow| {
-        if (self.queue.dead) {
+    self.enterNav();
+    defer self.leaveNav();
+    if (self.queue.dead) {
+        wk.req_api.webkit_policy_decision_ignore(decision);
+        return 1;
+    }
+    const nav_policy = self.queue.options.navigation_policy;
+    const allow = self.queue.options.allow_request;
+    const need_uri = nav_policy != null or allow != null or (decision_type == 0 and self.scope.origin_url != null);
+    if (!need_uri) return 0;
+    const action = wk.req_api.webkit_navigation_policy_decision_get_navigation_action(decision) orelse {
+        if (nav_policy != null or allow != null) {
             wk.req_api.webkit_policy_decision_ignore(decision);
             return 1;
         }
-        const action = wk.req_api.webkit_navigation_policy_decision_get_navigation_action(decision) orelse {
+        return 0;
+    };
+    const req = wk.req_api.webkit_navigation_action_get_request(action) orelse {
+        if (nav_policy != null or allow != null) {
             wk.req_api.webkit_policy_decision_ignore(decision);
             return 1;
-        };
-        const req = wk.req_api.webkit_navigation_action_get_request(action) orelse {
+        }
+        return 0;
+    };
+    const uri_z = wk.req_api.webkit_uri_request_get_uri(req) orelse {
+        if (nav_policy != null or allow != null) {
             wk.req_api.webkit_policy_decision_ignore(decision);
             return 1;
-        };
-        const uri_z = wk.req_api.webkit_uri_request_get_uri(req) orelse {
-            wk.req_api.webkit_policy_decision_ignore(decision);
-            return 1;
-        };
-        const uri = std.mem.span(uri_z);
-        uri_buf = uri;
+        }
+        return 0;
+    };
+    const uri = std.mem.span(uri_z);
+    if (nav_policy) |policy| {
         if (!page.ownUrl(uri)) {
-            const ok = allow(self.queue.options.allow_request_ctx, uri);
+            const is_redir = if (wk.nav_is_redirect) |f| f(action) != 0 else false;
+            const verdict = policy.decide(policy.ctx, .{
+                .url = uri,
+                .is_main_frame = decision_type == 0,
+                .is_redirect = is_redir,
+                .is_new_window = decision_type == 1,
+            });
+            if (verdict == .cancel or self.queue.dead) {
+                wk.req_api.webkit_policy_decision_ignore(decision);
+                return 1;
+            }
+        }
+    }
+    if (allow) |allow_cb| {
+        if (!page.ownUrl(uri)) {
+            const ok = allow_cb(self.queue.options.allow_request_ctx, uri);
             if (!ok or self.queue.dead) {
                 wk.req_api.webkit_policy_decision_ignore(decision);
                 return 1;
@@ -352,12 +390,6 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
         }
     }
     if (decision_type != 0 or self.queue.dead or self.scope.origin_url == null) return 0;
-    const uri = uri_buf orelse blk: {
-        const action = wk.req_api.webkit_navigation_policy_decision_get_navigation_action(decision) orelse return 0;
-        const req = wk.req_api.webkit_navigation_action_get_request(action) orelse return 0;
-        const uri_z = wk.req_api.webkit_uri_request_get_uri(req) orelse return 0;
-        break :blk std.mem.span(uri_z);
-    };
     if (self.scope.allowsHeadersFor(uri)) return 0;
     const gpa = self.queue.gpa;
     const copy = gpa.dupe(u8, uri) catch uri;

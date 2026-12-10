@@ -58,6 +58,8 @@ pub const Page = struct {
     token_message: i64 = 0,
     token_nav: i64 = 0,
     token_nav_start: ?i64 = null,
+    token_frame_nav: ?i64 = null,
+    token_new_window: ?i64 = null,
     downloads: download.Tracker = .{},
     pending_req: page_request.PendingState = .{},
     scope: page_request.ActiveScope = .{},
@@ -195,6 +197,8 @@ pub const Page = struct {
             if (self.token_message != 0) _ = wv.WebView.removeWebMessageReceived(v, self.token_message);
             if (self.token_nav != 0) _ = wv.WebView.removeNavigationCompleted(v, self.token_nav);
             if (self.token_nav_start) |token| _ = wv.WebView.removeNavigationStarting(v, token);
+            if (self.token_frame_nav) |token| _ = wv.WebView.removeFrameNavigationStarting(v, token);
+            if (self.token_new_window) |token| _ = wv.WebView.removeNewWindowRequested(v, token);
             v.release();
         }
         if (self.controller) |c| {
@@ -469,6 +473,8 @@ pub const Page = struct {
             if (wv.WebView.addNavigationStarting(v, h, &token) >= 0) self.token_nav_start = token;
             _ = wv.Com.release(h);
         } else |_| {}
+        if (self.queue.dead) return;
+        handlers.installNavigationPolicy(self, v);
         if (self.queue.dead) return;
 
         if (self.queue.options.download != null) {
