@@ -64,12 +64,16 @@ fn clearTimers() void {
     };
 }
 
+const global_shortcuts = @import("global_shortcuts.zig");
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     options: Options,
     windows: std.ArrayList(*Window) = .empty,
     main_menu: ?*menu_mod.Menu = null,
+    global_shortcuts: global_shortcuts.Registry = .{},
+    thread_id: u32 = 0,
     /// Icons in the notification area (`newTray`), destroyed with the app.
     trays: std.ArrayList(*tray_mod.Tray) = .empty,
     flags: dev.Flags = .{},
@@ -125,6 +129,7 @@ pub const App = struct {
         errdefer gpa.destroy(self);
         const flags = try dev.Flags.parse(init);
         self.* = .{ .gpa = gpa, .io = init.io, .options = options, .flags = flags, .debug = init.environ_map.get("NANOUI_DEBUG") != null };
+        self.thread_id = w.GetCurrentThreadId();
         if (init.environ_map.get("LOCALAPPDATA")) |v| self.local_appdata = v;
         if (init.environ_map.get("NANOUI_WEBVIEW_PROFILE")) |v| self.webview_profile = v;
         self.gui = flags.snapshot == null and flags.generate_dir == null;
@@ -167,6 +172,7 @@ pub const App = struct {
         // No timer outlives the app: one that fired after this would call its
         // function with a context that is already gone.
         clearTimers();
+        self.global_shortcuts.deinit(self.gpa);
         while (self.trays.items.len > 0) self.trays.items[self.trays.items.len - 1].destroy();
         self.trays.deinit(self.gpa);
         // `destroyNow`, not `close`: `close` only posts the request and waits for
@@ -375,6 +381,24 @@ pub const App = struct {
     /// Files the system asks the app to open: on macOS only; here a file
     /// is named on the command line, which the app reads itself.
     pub fn onOpenFiles(_: *App, _: *anyopaque, _: *const fn (ctx: *anyopaque, paths: []const []const u8) void) void {}
+
+    pub const GlobalShortcut = global_shortcuts.Registration;
+    pub const GlobalShortcutCallback = global_shortcuts.Callback;
+
+    /// Registers a Windows system shortcut on the app thread.
+    /// The callback context remains owned by the caller through cancellation
+    /// or app destruction. A collision returns error.ShortcutUnavailable.
+    pub fn registerGlobalShortcut(self: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
+        if (self.thread_id != w.GetCurrentThreadId()) return error.WrongThread;
+        if (!self.gui or self.flags.hidden or self.stopping) return error.GlobalShortcutsUnavailable;
+        return self.global_shortcuts.register(self.gpa, shortcut, callback);
+    }
+
+    /// Releases the registration on the app thread. Repeated calls are safe.
+    pub fn unregisterGlobalShortcut(self: *App, registration: GlobalShortcut) !void {
+        if (self.thread_id != w.GetCurrentThreadId()) return error.WrongThread;
+        self.global_shortcuts.unregister(registration);
+    }
 
     /// From any thread: calls `func(ctx)` on the main thread soon. False
     /// when it never will: the message window is not made yet or

@@ -79,3 +79,15 @@ keyboard modality can hide it until the pointer resumes.
 Hints schedule a frame for the remaining delay rather than polling. Custom
 content is laid out outside the owner's normal flow. `Tester.hoverText`,
 `tooltipText`, and `tooltipRect` support offscreen interaction assertions.
+
+## Global shortcuts
+
+On Windows, call `app.registerGlobalShortcut` on the app thread with a
+`ui.Shortcut` and a callback. Use Control, Alt or Shift to qualify the key.
+The callback runs on the app thread even while the app's windows are
+unfocused. A chord held down triggers once until released.
+
+Keep the callback context alive until `app.unregisterGlobalShortcut` or
+until the app is destroyed. Handle registration errors such as a chord
+already held by another app, and keep an in-window route to the same action.
+Other NanoUI hosts currently offer in-window shortcuts.
