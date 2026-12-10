@@ -218,9 +218,9 @@ pub const TextSystem = struct {
     }
 
     /// An explicit family list wins over the frame's default. A system-font
-    /// style with no explicit family skips the default.
+    /// style skips the proportional default but keeps the monospace default.
     pub fn stackOf(self: *TextSystem, style: types.TextStyle) ?*stacks.Stack {
-        const default = if (style.system_font) null else if (style.mono) self.mono_family else self.family;
+        const default = if (style.mono) self.mono_family else if (style.system_font) null else self.family;
         const list = style.family orelse default orelse return null;
         const fk = fontKey(style);
         if (self.stacks.get(fk)) |st| return st;
