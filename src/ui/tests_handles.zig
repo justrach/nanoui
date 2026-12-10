@@ -62,11 +62,15 @@ test "a multiline field's ends are on their own lines" {
     try testing.expectEqual(@as(f32, 2) * e.start.?.h, e.end.?.y - e.start.?.y);
 }
 
-test "a finger takes the handle it's nearest, within Apple's target" {
+test "a finger takes a handle it's nearest, within Apple's target" {
     const e: handles.Ends = .{ .start = .{ .x = 100, .y = 50, .w = 0, .h = 20 }, .end = .{ .x = 130, .y = 50, .w = 0, .h = 20 } };
-    try testing.expectEqual(handles.Which.start, handles.at(e, .{ .x = 110, .y = 60 }).?);
-    try testing.expectEqual(handles.Which.end, handles.at(e, .{ .x = 120, .y = 60 }).?);
+    try testing.expectEqual(handles.Which.start, handles.at(e, .{ .x = 106, .y = 60 }).?);
+    try testing.expectEqual(handles.Which.end, handles.at(e, .{ .x = 124, .y = 60 }).?);
     try testing.expectEqual(handles.Which.start, handles.at(e, .{ .x = 80, .y = 40 }).?);
+    try testing.expectEqual(handles.Which.end, handles.at(e, .{ .x = 150, .y = 60 }).?);
+    // Inside the selection, past a handle's own reach, a finger is on the
+    // words: holding there picks them up to move them.
+    try testing.expect(handles.at(e, .{ .x = 112, .y = 60 }) == null);
     try testing.expect(handles.at(e, .{ .x = 170, .y = 60 }) == null);
     try testing.expect(handles.at(e, .{ .x = 100, .y = 100 }) == null);
     // The grip is the line's middle, wherever the finger landed on it.
@@ -300,6 +304,27 @@ test "a tap beside a selection over lines presses what is there" {
     const middle: @import("types.zig").Point = .{ .x = e.start.?.x, .y = beside.y };
     try testing.expect(tap_menu.landedOn(&tap, &t.ctx, middle, false));
     try testing.expect(tap.on_selection);
+}
+
+test "a tap and hold recognize a composing editor's separate hit target" {
+    var s: AreaBeside = .{};
+    defer s.buf.deinit();
+    var t: ui.Tester = undefined;
+    try areaBeside(&t, &s);
+    defer t.deinit();
+    const f = &t.ctx.focused_text.?;
+    f.selection_hit = s.button;
+    f.marked = .{ 0, 3 };
+    const go = t.findText("Go").?;
+    const p: @import("types.zig").Point = .{ .x = go.x + go.w / 2, .y = f.ends.?[0].y + f.ends.?[0].h * 1.5 };
+    var tap: tap_menu.Tap = .{};
+    try testing.expect(tap_menu.landedOn(&tap, &t.ctx, p, false));
+    try testing.expect(handles.overText(&t.ctx));
+    try testing.expect(handles.takeable(&t.ctx));
+    try testing.expect(!t.ctx.input.down);
+    handles.holdPress(&t.ctx);
+    try testing.expect(t.ctx.input.pressed and t.ctx.input.down);
+    try testing.expectEqual(@as(u32, 2), t.ctx.input.click_count);
 }
 
 test "a finger takes a handle only over nothing or its own field" {
