@@ -374,6 +374,10 @@ fn handle(s: *Surface, key: objc.Object) bool {
         if (in.cmd and editShortcut(s, base)) return true;
     }
     if (focused) {
+        if (@import("../ui/apple_key_commands.zig").textCommand(special, base, in.cmd, in.ctrl, in.alt, in.shift)) |cmd| {
+            push(s, .{ .command = cmd });
+            return true;
+        }
         // Typed text, Return, Delete and Tab come as the field's text
         // (UIKeyInput); the keys that move the caret come here.
         const k = special orelse return false;
