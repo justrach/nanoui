@@ -30,6 +30,18 @@ const max_subframe_urls = 16;
 var next_pending_id: u64 = 0;
 var pending_head: ?*Item = null;
 
+const Orphan = struct {
+    gpa: std.mem.Allocator,
+    view: *anyopaque,
+    source: ?*anyopaque,
+    signal: c_ulong = 0,
+    next: ?*Orphan = null,
+    prev: ?*Orphan = null,
+};
+
+var orphan_head: ?*Orphan = null;
+var orphan_count: usize = 0;
+
 /// The downloads a page's view started, and its `download-started` handler.
 pub const Tracker = struct {
     items: std.ArrayList(*Item) = .empty,
@@ -110,8 +122,12 @@ pub fn connect(p: *Page) void {
 /// The page is closing, its view still alive: no more downloads reach it,
 /// and each one still waiting or running is cancelled and settled.
 pub fn close(p: *Page) void {
-    if (p.downloads.source) |s| gtk.api.g_signal_handler_disconnect(s, p.downloads.signal);
+    if (p.downloads.source) |s| {
+        gtk.api.g_signal_handler_disconnect(s, p.downloads.signal);
+        watchOrphan(p.queue.gpa, p.view, s);
+    }
     p.downloads.source = null;
+    p.downloads.signal = 0;
     while (p.downloads.items.pop()) |item| {
         item.stop();
         settle(item, .cancelled, "");
@@ -372,4 +388,73 @@ fn takePendingById(id: u64) ?*Item {
 fn unlinkPending(item: *Item) void {
     if (item.pending_id == 0) return;
     _ = takePendingById(item.pending_id);
+}
+
+/// Number of post-close `WebKitWebView` orphan download guards still active.
+pub fn orphanCount() usize {
+    return orphan_count;
+}
+
+/// Releases any remaining orphan guards before the app drops its web context or network session.
+pub fn sweepOrphans() void {
+    while (orphan_head) |o| detachAndFreeOrphan(o, true, true);
+}
+
+fn linkOrphan(o: *Orphan) void {
+    o.prev = null;
+    o.next = orphan_head;
+    if (orphan_head) |h| h.prev = o;
+    orphan_head = o;
+    orphan_count += 1;
+}
+
+fn unlinkOrphan(o: *Orphan) void {
+    if (o.prev) |p| p.next = o.next else orphan_head = o.next;
+    if (o.next) |n| n.prev = o.prev;
+    o.prev = null;
+    o.next = null;
+    orphan_count -= 1;
+}
+
+fn watchOrphan(gpa: std.mem.Allocator, view: *anyopaque, source: *anyopaque) void {
+    const o = gpa.create(Orphan) catch return;
+    o.* = .{
+        .gpa = gpa,
+        .view = view,
+        .source = source,
+    };
+    linkOrphan(o);
+    o.signal = gtk.api.g_signal_connect_data(source, "download-started", @ptrCast(&onOrphanStarted), o, null, 0);
+    gtk.api.g_object_weak_ref(view, @ptrCast(&onOrphanViewFinalized), o);
+    gtk.api.g_object_weak_ref(source, @ptrCast(&onOrphanSourceFinalized), o);
+}
+
+fn detachAndFreeOrphan(o: *Orphan, view_alive: bool, source_alive: bool) void {
+    unlinkOrphan(o);
+    if (source_alive) {
+        if (o.source) |s| {
+            if (o.signal != 0) gtk.api.g_signal_handler_disconnect(s, o.signal);
+            gtk.api.g_object_weak_unref(s, @ptrCast(&onOrphanSourceFinalized), o);
+        }
+    }
+    o.source = null;
+    o.signal = 0;
+    if (view_alive) gtk.api.g_object_weak_unref(o.view, @ptrCast(&onOrphanViewFinalized), o);
+    o.gpa.destroy(o);
+}
+
+fn onOrphanStarted(_: *anyopaque, download: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+    const o: *Orphan = @ptrCast(@alignCast(data));
+    const view = wk.dl_api.webkit_download_get_web_view(download) orelse return;
+    if (view == o.view) wk.dl_api.webkit_download_cancel(download);
+}
+
+fn onOrphanViewFinalized(data: ?*anyopaque, _: *anyopaque) callconv(.c) void {
+    const o: *Orphan = @ptrCast(@alignCast(data));
+    detachAndFreeOrphan(o, false, true);
+}
+
+fn onOrphanSourceFinalized(data: ?*anyopaque, _: *anyopaque) callconv(.c) void {
+    const o: *Orphan = @ptrCast(@alignCast(data));
+    detachAndFreeOrphan(o, true, false);
 }

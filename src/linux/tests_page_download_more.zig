@@ -4,6 +4,8 @@
 //! adapter's pure decisions.
 const std = @import("std");
 const testing = std.testing;
+const gtk = @import("gtk.zig");
+const wk = @import("webkit.zig");
 const t = @import("tests_page_download.zig");
 const page_download = @import("page_download.zig");
 const wt = @import("../window_types.zig");
@@ -143,4 +145,126 @@ test "a window closed from on_complete closes once, with nothing left behind" {
     try testing.expectEqual(wt.PageDownloadStatus.finished, cap.last_status.?);
     try testing.expectEqual(before - 1, app.windows.items.len);
     try t.expectOnlyFile(tmp, "last.bin");
+}
+
+test "a download-started arriving after its window closed is cancelled while WebKit holds the view" {
+    const gpa = testing.allocator;
+    const app = try t.makeApp(gpa);
+    defer app.destroy();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try t.tempBase(tmp);
+    defer gpa.free(base);
+    const dest_path = try t.join(base, "late.bin");
+    defer gpa.free(dest_path);
+
+    var cap: t.Capture = .{ .gpa = gpa, .target_path = dest_path };
+    defer cap.deinit();
+    const win = try app.newWindow(.{ .title = "late", .content = .{ .page = .{
+        .url = "/index.html",
+        .assets = &t.export_assets,
+        .download = cap.options(),
+    } } });
+    try t.waitReady(win);
+
+    const view = win.page.?.view;
+    const source = win.page.?.downloads.source.?;
+    // Simulate WebKit holding an extra ref across win.close().
+    _ = gtk.api.g_object_ref_sink(view);
+    var view_released = false;
+    defer if (!view_released) gtk.api.g_object_unref(view);
+
+    const Observer = struct {
+        view: *anyopaque,
+        source: *anyopaque,
+        started_signal: c_ulong = 0,
+        download: ?*anyopaque = null,
+        decide_signal: c_ulong = 0,
+        finished_signal: c_ulong = 0,
+        failed_signal: c_ulong = 0,
+        started: usize = 0,
+        decide_calls: usize = 0,
+        finished_without_failed: bool = false,
+        failed_calls: usize = 0,
+
+        fn detachDownload(self: *@This()) void {
+            const dl = self.download orelse return;
+            if (self.decide_signal != 0) gtk.api.g_signal_handler_disconnect(dl, self.decide_signal);
+            if (self.finished_signal != 0) gtk.api.g_signal_handler_disconnect(dl, self.finished_signal);
+            if (self.failed_signal != 0) gtk.api.g_signal_handler_disconnect(dl, self.failed_signal);
+            self.decide_signal = 0;
+            self.finished_signal = 0;
+            self.failed_signal = 0;
+            gtk.api.g_object_unref(dl);
+            self.download = null;
+        }
+
+        fn deinit(self: *@This()) void {
+            self.detachDownload();
+            if (self.started_signal != 0) {
+                gtk.api.g_signal_handler_disconnect(self.source, self.started_signal);
+                self.started_signal = 0;
+            }
+        }
+
+        fn onStarted(_: *anyopaque, download: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            const v = wk.dl_api.webkit_download_get_web_view(download) orelse return;
+            if (v != self.view) return;
+            self.started += 1;
+            self.detachDownload();
+            self.download = gtk.api.g_object_ref_sink(download);
+            self.decide_signal = gtk.api.g_signal_connect_data(download, "decide-destination", @ptrCast(&onDecide), self, null, 0);
+            self.finished_signal = gtk.api.g_signal_connect_data(download, "finished", @ptrCast(&onFinished), self, null, 0);
+            self.failed_signal = gtk.api.g_signal_connect_data(download, "failed", @ptrCast(&onFailed), self, null, 0);
+        }
+
+        fn onDecide(_: *anyopaque, _: ?[*:0]const u8, data: ?*anyopaque) callconv(.c) c_int {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            self.decide_calls += 1;
+            return 1;
+        }
+
+        fn onFinished(_: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            if (self.failed_calls == 0) self.finished_without_failed = true;
+        }
+
+        fn onFailed(_: *anyopaque, _: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(data));
+            self.failed_calls += 1;
+        }
+    };
+
+    var obs: Observer = .{ .view = view, .source = source };
+    defer obs.deinit();
+    obs.started_signal = gtk.api.g_signal_connect_data(source, "download-started", @ptrCast(&Observer.onStarted), &obs, null, 0);
+
+    t.trigger(win);
+    win.close();
+
+    if (gtk.v4) {
+        try testing.expect(page_download.orphanCount() >= 1);
+        try t.until(&obs, struct {
+            fn done(o: *Observer) bool {
+                return o.started >= 1 and o.failed_calls >= 1;
+            }
+        }.done);
+        runFor(0.25);
+        try testing.expectEqual(@as(usize, 1), obs.started);
+        try testing.expectEqual(@as(usize, 0), obs.decide_calls);
+        try testing.expect(!obs.finished_without_failed);
+        try testing.expect(obs.failed_calls >= 1);
+    } else {
+        runFor(0.25);
+    }
+    try testing.expectEqual(@as(usize, 0), cap.should_calls);
+    try testing.expectEqual(@as(usize, 0), cap.decide_calls);
+    try testing.expectEqual(@as(usize, 0), cap.completions);
+    try t.expectOnlyFile(tmp, null);
+
+    obs.detachDownload();
+    gtk.api.g_object_unref(view);
+    view_released = true;
+    try testing.expectEqual(@as(usize, 0), page_download.orphanCount());
 }
