@@ -122,22 +122,12 @@ try {
 
     await fileButton.focus();
     await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Choose text file");
-    let large;
-    try {
-      [large] = await Promise.all([
-        page.waitForEvent("filechooser"),
-        page.keyboard.press("Enter"),
-      ]);
-    } catch (error) {
-      const diag = await page.evaluate(() => ({
-        active: document.activeElement?.tagName,
-        label: document.activeElement?.getAttribute("aria-label"),
-        activation: navigator.userActivation?.isActive,
-        text: document.querySelector("[data-nanoui-semantics]")?.textContent,
-      }));
-      console.error("picker_browser Enter filechooser failure diag:", JSON.stringify(diag));
-      throw error;
-    }
+    // Fence Playwright's async Page.setInterceptFileChooserDialog RPC before
+    // dispatching Enter so headless-shell never auto-cancels the file chooser.
+    const largePromise = page.waitForEvent("filechooser");
+    await page.title();
+    await fileButton.press("Enter");
+    const large = await largePromise;
     await large.setFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(32769, 65) });
     await page.getByText("The file exceeds 32 KiB", { exact: true }).waitFor();
     await Promise.all([
