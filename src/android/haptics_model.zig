@@ -16,6 +16,19 @@ pub const Effect = enum(i32) {
 /// The first API level with CONFIRM and REJECT.
 pub const confirm_api: i32 = 30;
 
+/// Android 11 added Vibrator.areEffectsSupported.
+pub const effect_support_api: i32 = 30;
+
+/// VibrationEffect's click, double-click, and tick IDs.
+pub const standard_vibration_effects = [_]i32{ 0, 1, 2 };
+
+/// Preserve the requested view effect when support is mixed or unknown.
+pub fn needsCoarseFeedback(support: [standard_vibration_effects.len]i32) bool {
+    const unsupported = 2; // Vibrator.VIBRATION_EFFECT_SUPPORT_NO.
+    for (support) |value| if (value != unsupported) return false;
+    return true;
+}
+
 pub fn ofImpact(weight: haptics.Impact) Effect {
     return switch (weight) {
         .soft, .light => .tick,
@@ -67,4 +80,10 @@ test "android haptics: confirm and reject fall back below API 30" {
         try testing.expectEqual(@backingInt(e), constant(e, 29));
         try testing.expectEqual(@backingInt(e), constant(e, 34));
     }
+}
+
+test "android haptics: use coarse feedback only when all standard effects are unsupported" {
+    try testing.expect(needsCoarseFeedback(.{ 2, 2, 2 }));
+    try testing.expect(!needsCoarseFeedback(.{ 2, 1, 2 }));
+    try testing.expect(!needsCoarseFeedback(.{ 0, 2, 2 }));
 }
