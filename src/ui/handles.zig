@@ -17,6 +17,9 @@ const knob: f32 = 10;
 /// How far from a handle a finger still takes it: Apple's 44-point target.
 const reach_x: f32 = 22;
 const reach_y: f32 = 14;
+/// Toward the selected words a handle reaches only its knob and a little:
+/// past it a finger is on the words, which a hold picks up to move.
+const reach_in: f32 = 8;
 
 pub fn ends(c: *const Context) ?Ends {
     if (c.focused_text) |f| if (f.ends) |e| {
@@ -46,15 +49,19 @@ fn visibleEnd(r: types.Rect, viewport: types.Rect) ?types.Rect {
 /// The handle under `p`, if any: the nearer, when both reach it.
 pub fn at(e: Ends, p: types.Point) ?Which {
     const near = struct {
-        fn f(rect: ?types.Rect, q: types.Point) ?f32 {
+        /// `inward`: the side the selected words are on, -1 or 1.
+        fn f(rect: ?types.Rect, q: types.Point, inward: f32) ?f32 {
             const r = rect orelse return null;
             const dx = @abs(q.x - r.x);
-            if (dx > reach_x or q.y < r.y - reach_y or q.y > r.y + r.h + reach_y) return null;
+            const reach = if ((q.x - r.x) * inward > 0) reach_in else reach_x;
+            if (dx > reach or q.y < r.y - reach_y or q.y > r.y + r.h + reach_y) return null;
             return dx;
         }
     }.f;
-    const a = near(e.start, p);
-    const b = near(e.end, p);
+    // Both ends on one line: the words lie between them. On their own
+    // lines, each end's words run on to the far edge.
+    const a = near(e.start, p, 1);
+    const b = near(e.end, p, -1);
     if (a != null and b != null) return if (a.? < b.?) .start else .end;
     if (a != null) return .start;
     return if (b != null) .end else null;
@@ -97,15 +104,12 @@ pub fn takeable(c: *const Context) bool {
     const hot = c.hot;
     if (hot == 0 or hot == c.focus) return true;
     const f = c.focused_text orelse return false;
-    return hot == f.id or (f.selection_hit != null and hot == f.selection_hit.?);
+    return f.ownsHit(hot);
 }
 
 /// A hold becomes a double press only over a field or selectable text.
 pub fn overText(c: *const Context) bool {
-    if (c.focused_text) |f| {
-        if (c.hot == f.id) return true;
-        if (f.selection_hit) |id| if (c.hot == id) return true;
-    }
+    if (c.focused_text) |f| if (f.ownsHit(c.hot)) return true;
     for (c.selection.lines.items) |r| if (r.contains(c.input.mouse)) return true;
     return false;
 }

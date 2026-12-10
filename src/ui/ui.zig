@@ -288,6 +288,8 @@ pub const scrollToEnd = @import("scroll_x.zig").scrollToEnd;
 pub const markdown = @import("markdown.zig");
 /// What a drop from another app brought (`Context.dropAt`).
 pub const Drop = @import("input.zig").Drop;
+pub const Swipe = @import("input.zig").Swipe;
+pub const trackSwipe = @import("swipe.zig").track;
 pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
 /// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).
@@ -488,4 +490,9 @@ test {
         _ = @import("tests_menu.zig");
         _ = @import("tests_a11y.zig");
     }
+}
+
+test {
+    _ = @import("swipe.zig");
+    _ = @import("scroll_x.zig");
 }
