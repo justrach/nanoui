@@ -339,6 +339,7 @@ test {
     // Windows opened while running and closed by the app, keys.
     _ = @import("tests_window_more.zig");
     _ = @import("tests_mac_keys.zig");
+    _ = @import("tests_mac_layout.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");
     // The drawable with fewer pixels than the display (`Options.render_scale`).

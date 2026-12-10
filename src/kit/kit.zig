@@ -193,6 +193,7 @@ pub fn statusIcon(s: Status) []const u8 {
 
 test {
     _ = @import("tests.zig");
+    _ = @import("tests_dialog.zig");
     _ = @import("tests_timeline.zig");
     _ = @import("tests_menu.zig");
     _ = @import("tests_theme.zig");
