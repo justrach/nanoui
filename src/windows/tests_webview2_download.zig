@@ -316,6 +316,10 @@ test "WebView2 downloads choose, decline, fail, retry, export blob, and leave un
             };
             try testing.expectEqualStrings(if (wrote_payload) &payload else previous, installed);
         }
+        if (locked) |h| {
+            _ = CloseHandle(h);
+            locked = null;
+        }
         try tmp.dir.deleteFile(io, "export ü.bin");
     }
 
