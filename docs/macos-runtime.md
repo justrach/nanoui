@@ -11,6 +11,19 @@ control any handler installed before `main`.
 host. Use an app-owned `std.Options.logFn` or debug I/O if the app needs
 standard-library logging.
 
+## Find frame requests
+
+Set `NANOUI_DEBUG_WAKES=1` before creating a macOS window to trace
+`Context.frameIn` and `Context.animationFrame`. The trace prints a
+request kind, a return address, and the requested delay to stderr.
+It prints each distinct return address at most once per UI context and
+stops at 64 entries. In optimized builds, a tail call may attribute a
+request to an outer caller. Resolve an address in the running process with a debugger,
+for example `image lookup --address` in LLDB.
+
+This diagnostic samples calls made while a view is running. It never
+requests a frame of its own.
+
 ## Render scale
 
 A native UI window draws every pixel of its display by default. A window

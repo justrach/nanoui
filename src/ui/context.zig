@@ -303,12 +303,14 @@ pub const Context = struct {
     text_warmed: bool = false,
     time_driven: enum { none, slow, fast } = .none,
     painting_group: bool = false,
+    wake_trace: ?*@import("wake_trace.zig").Trace = null,
 
     pub fn init(gpa: std.mem.Allocator, ts: *text.TextSystem) Context {
-        return .{ .gpa = gpa, .arena = .init(gpa), .text = ts };
+        return .{ .gpa = gpa, .arena = .init(gpa), .text = ts, .wake_trace = @import("wake_trace.zig").Trace.fromEnvironment(gpa) };
     }
 
     pub fn deinit(c: *Context) void {
+        if (c.wake_trace) |trace| c.gpa.destroy(trace);
         c.input.pending_key_ups.deinit(c.gpa);
         c.arena.deinit();
         c.textures.deinit(c.gpa);
