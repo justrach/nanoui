@@ -33,29 +33,35 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     var depth: u8 = 0;
     var color: u8 = 0;
     var interlace: u8 = 0;
+    var has_palette = false;
     var palette: [256][4]u8 = @splat(.{ 0, 0, 0, 255 });
     var trns_gray: ?u16 = null;
     var trns_rgb: ?[3]u16 = null;
     var idat: std.ArrayList(u8) = .empty;
     defer idat.deinit(gpa);
-    while (pos + 12 <= bytes.len) {
+    var ended = false;
+    while (bytes.len - pos >= 12) {
         const len = be32(bytes[pos..]);
+        if (len > bytes.len - pos - 12) return error.Corrupt;
         const kind = bytes[pos + 4 .. pos + 8];
-        if (pos + 12 + len > bytes.len) return error.Corrupt;
+        if (pos == signature.len and !std.mem.eql(u8, kind, "IHDR")) return error.Corrupt;
         const data = bytes[pos + 8 .. pos + 8 + len];
-        pos += 12 + len;
+        pos += 12 + @as(usize, len);
         if (std.mem.eql(u8, kind, "IHDR")) {
-            if (len < 13) return error.Corrupt;
+            if (len != 13 or width != 0) return error.Corrupt;
             width = be32(data);
             height = be32(data[4..]);
             depth = data[8];
             color = data[9];
+            if (data[10] != 0 or data[11] != 0) return error.Unsupported;
             interlace = data[12];
             if (width == 0 or height == 0) return error.Corrupt;
             if (@as(u64, width) * height > max_pixels) return error.TooLarge;
         } else if (std.mem.eql(u8, kind, "PLTE")) {
-            var i: usize = 0;
-            while (i < 256 and i * 3 + 2 < len) : (i += 1) palette[i] = .{ data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 255 };
+            if (has_palette or len == 0 or len > 3 * palette.len or len % 3 != 0) return error.Corrupt;
+            has_palette = true;
+            for (palette[0 .. len / 3], 0..) |*entry, i|
+                entry.* = .{ data[i * 3], data[i * 3 + 1], data[i * 3 + 2], 255 };
         } else if (std.mem.eql(u8, kind, "tRNS")) {
             switch (color) {
                 3 => for (data, 0..) |a, i| if (i < 256) {
@@ -70,10 +76,15 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
                 else => {},
             }
         } else if (std.mem.eql(u8, kind, "IDAT")) {
+            if (color == 3 and !has_palette) return error.Corrupt;
             try idat.appendSlice(gpa, data);
-        } else if (std.mem.eql(u8, kind, "IEND")) break;
+        } else if (std.mem.eql(u8, kind, "IEND")) {
+            if (len != 0) return error.Corrupt;
+            ended = true;
+            break;
+        }
     }
-    if (width == 0) return error.Corrupt;
+    if (width == 0 or !ended) return error.Corrupt;
     const channels: u8 = switch (color) {
         0 => 1,
         2 => 3,
@@ -90,34 +101,59 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     }
     if (interlace > 1) return error.Unsupported;
 
-    // Inflate the zlib stream of every IDAT.
+    const bits_pp: usize = @as(usize, channels) * depth;
+    const bpp: usize = @max(1, bits_pp / 8);
+    // Adam7 contains seven sub-images. A non-interlaced image has just one
+    // sub-image with unit steps in each direction.
+    const adam7 = [_][4]u32{
+        .{ 0, 0, 8, 8 }, .{ 4, 0, 8, 8 }, .{ 0, 4, 4, 8 }, .{ 2, 0, 4, 4 },
+        .{ 0, 2, 2, 4 }, .{ 1, 0, 2, 2 }, .{ 0, 1, 1, 2 },
+    };
+    const grids: []const [4]u32 = if (interlace == 0) &.{.{ 0, 0, 1, 1 }} else &adam7;
+    var passes: [adam7.len]SubImage = undefined;
+    var pass_count: usize = 0;
+    var scan_bytes: usize = 0;
+    for (grids) |grid| {
+        if (grid[0] >= width or grid[1] >= height) continue;
+        const sub: SubImage = .{
+            .grid = grid,
+            .width = (width - grid[0] + grid[2] - 1) / grid[2],
+            .height = (height - grid[1] + grid[3] - 1) / grid[3],
+        };
+        passes[pass_count] = sub;
+        pass_count += 1;
+        scan_bytes += (rowBytes(sub.width, bits_pp) + 1) * sub.height;
+    }
+
     var input: std.Io.Reader = .fixed(idat.items);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var z: std.compress.flate.Decompress = .init(&input, .zlib, &window);
-    const raw = z.reader.allocRemaining(gpa, .limited(max_pixels * 8 + height * 8)) catch return error.Corrupt;
+    const raw = z.reader.allocRemaining(gpa, .limited(scan_bytes + 1)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.Corrupt,
+    };
     defer gpa.free(raw);
+    if (raw.len != scan_bytes) return error.Corrupt;
 
-    const bits_pp: usize = @as(usize, channels) * depth;
-    const bpp: usize = @max(1, bits_pp / 8);
     const out = try gpa.alloc(u8, @as(usize, width) * height * 4);
     errdefer gpa.free(out);
     const pass = Pass{ .palette = &palette, .trns_gray = trns_gray, .trns_rgb = trns_rgb, .color = color, .depth = depth, .channels = channels, .out = out, .width = width };
-
     var at: usize = 0;
-    if (interlace == 0) {
-        at = try pass.run(gpa, raw, at, width, height, bits_pp, bpp, 0, 0, 1, 1);
-    } else {
-        // Adam7: seven sub-images, each a grid of every so many pixels.
-        const starts = [7][2]u32{ .{ 0, 0 }, .{ 4, 0 }, .{ 0, 4 }, .{ 2, 0 }, .{ 0, 2 }, .{ 1, 0 }, .{ 0, 1 } };
-        const steps = [7][2]u32{ .{ 8, 8 }, .{ 8, 8 }, .{ 4, 8 }, .{ 4, 4 }, .{ 2, 4 }, .{ 2, 2 }, .{ 1, 2 } };
-        for (starts, steps) |s, st| {
-            if (s[0] >= width or s[1] >= height) continue;
-            const pw = (width - s[0] + st[0] - 1) / st[0];
-            const ph = (height - s[1] + st[1] - 1) / st[1];
-            at = try pass.run(gpa, raw, at, pw, ph, bits_pp, bpp, s[0], s[1], st[0], st[1]);
-        }
+    for (passes[0..pass_count]) |sub| {
+        const grid = sub.grid;
+        at = try pass.run(gpa, raw, at, sub.width, sub.height, bits_pp, bpp, grid[0], grid[1], grid[2], grid[3]);
     }
     return .{ .width = width, .height = height, .bgra = out };
+}
+
+const SubImage = struct {
+    grid: [4]u32,
+    width: u32,
+    height: u32,
+};
+
+fn rowBytes(width: u32, bits_pp: usize) usize {
+    return @intCast((@as(u64, width) * bits_pp + 7) / 8);
 }
 
 const Pass = struct {
@@ -133,7 +169,7 @@ const Pass = struct {
     /// Unfilters a (sub-)image of `w`×`h` from `raw` at `at` and writes its
     /// pixels at (x0 + x·dx, y0 + y·dy); returns where the next one starts.
     fn run(p: Pass, gpa: std.mem.Allocator, raw: []const u8, at_in: usize, w: u32, h: u32, bits_pp: usize, bpp: usize, x0: u32, y0: u32, dx: u32, dy: u32) Error!usize {
-        const stride = (@as(usize, w) * bits_pp + 7) / 8;
+        const stride = rowBytes(w, bits_pp);
         const prev = try gpa.alloc(u8, stride);
         defer gpa.free(prev);
         @memset(prev, 0);
@@ -293,4 +329,21 @@ fn adler(data: []const u8) [4]u8 {
     var out: [4]u8 = undefined;
     std.mem.writeInt(u32, &out, b << 16 | a, .big);
     return out;
+}
+
+test "Adam7 scanline bounds include filters for each nonempty pass" {
+    const bytes = [_]u8{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
+        0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+        0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x01, 0x05,
+        0xb1, 0x3d, 0xb2, 0x00, 0x00, 0x00, 0x16, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x46, 0x40,
+        0x82, 0xe1, 0x7f, 0xc3, 0xff, 0xff, 0xff, 0x19, 0x00, 0x48,
+        0x4d, 0x08, 0x79, 0x12, 0xd3, 0x92, 0x0e, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    const gpa = std.testing.allocator;
+    const image = try decode(gpa, &bytes);
+    defer image.deinit(gpa);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255, 0, 255, 0, 255, 128, 0, 0, 128, 0, 0, 0, 0 }, image.bgra);
 }

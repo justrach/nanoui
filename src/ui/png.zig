@@ -1,8 +1,16 @@
-//! PNG files from rendered frames, in Zig alone: rows unfiltered, stored
+//! Encode and decode PNGs in Zig. The encoder writes rows unfiltered and stores them
 //! in uncompressed deflate blocks (larger files, no dependencies), for
 //! screenshots where there is no ImageIO.
 const std = @import("std");
 const gpu = @import("gpu.zig");
+const decoder = @import("png_decode.zig");
+
+pub const Decoded = decoder.Decoded;
+
+/// Decodes up to 64 Mi pixels without using a renderer. The caller owns the
+/// premultiplied BGRA pixels and releases them with `Decoded.deinit`.
+/// The decoder checks chunk framing and image bounds. It skips chunk CRCs.
+pub const decode = decoder.decode;
 
 fn crc(parts: []const []const u8) u32 {
     var c = std.hash.Crc32.init();
@@ -87,4 +95,55 @@ test "a PNG's signature, header and size" {
     try std.testing.expectEqualStrings("\x89PNG", bytes[0..4]);
     try std.testing.expectEqualStrings("IHDR", bytes[12..16]);
     try std.testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, bytes[16..20], .big));
+}
+
+test "public PNG decoder owns its pixels and reports allocation failure" {
+    const gpa = std.testing.allocator;
+    var pixel = [_]u8{ 0, 0, 128, 128 };
+    const encoded = try encode(gpa, .{ .bytes = &pixel, .width = 1, .height = 1 });
+    defer gpa.free(encoded);
+
+    const probe = struct {
+        fn check(a: std.mem.Allocator, bytes: []const u8) !void {
+            const image = try decode(a, bytes);
+            defer image.deinit(a);
+            try std.testing.expectEqual(@as(u32, 1), image.width);
+            try std.testing.expectEqual(@as(u32, 1), image.height);
+            try std.testing.expectEqualSlices(u8, &.{ 0, 0, 128, 128 }, image.bgra);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(gpa, probe.check, .{encoded});
+    try std.testing.expectError(error.NotPng, decode(gpa, "not a PNG"));
+    try std.testing.expectError(error.Corrupt, decode(gpa, encoded[0..22]));
+    if (decode(gpa, encoded[0 .. encoded.len - 12])) |image| {
+        image.deinit(gpa);
+        return error.MissingEndAccepted;
+    } else |err| try std.testing.expectEqual(error.Corrupt, err);
+
+    // The encoder writes RGBA with PNG compression and filter method 0.
+    for ([_]usize{ 26, 27 }) |method| {
+        encoded[method] = 1;
+        try std.testing.expectError(error.Unsupported, decode(gpa, encoded));
+        encoded[method] = 0;
+    }
+    encoded[25] = 3; // Indexed mode requires a palette before IDAT.
+    try std.testing.expectError(error.Corrupt, decode(gpa, encoded));
+    encoded[25] = 6;
+
+    // IHDR starts with the big-endian width; the decoder caps dimensions
+    // before allocating storage for the image.
+    std.mem.writeInt(u32, encoded[16..20], 70 * 1024 * 1024, .big);
+    try std.testing.expectError(error.TooLarge, decode(gpa, encoded));
+}
+
+test "public PNG decoder rejects pixels beyond the declared image" {
+    const gpa = std.testing.allocator;
+    var pixels: [8]u8 = @splat(255);
+    const encoded = try encode(gpa, .{ .bytes = &pixels, .width = 2, .height = 1 });
+    defer gpa.free(encoded);
+    std.mem.writeInt(u32, encoded[16..20], 1, .big);
+    // Refresh IHDR's CRC so the header, rather than its checksum, describes
+    // the wrong number of pixels.
+    std.mem.writeInt(u32, encoded[29..33], crc(&.{encoded[12..29]}), .big);
+    try std.testing.expectError(error.Corrupt, decode(gpa, encoded));
 }
