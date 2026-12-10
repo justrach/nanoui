@@ -7,7 +7,7 @@ pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 const helpers = @import("tools/build_helpers.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "media-transport" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "media-transport", "ios-url-result" };
 const frameworks = [_][]const u8{ "AppKit", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -158,7 +158,10 @@ pub fn build(b: *std.Build) void {
     const nui_tests = b.addTest(.{ .root_module = nui.root_module });
     b.step("test-nui", "Test nui").dependOn(&b.addRunArtifact(nui_tests).step);
 
+    if (os == .ios) addIosExample(b, "mobile-activity", target, optimize, nanoui);
+    if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
     for (examples) |name| {
+        if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
         if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
         // macOS and iOS, WebView2 on Windows, WebKitGTK on Linux.
@@ -197,6 +200,8 @@ pub fn build(b: *std.Build) void {
             b.step("gen", "Write the hello example's generated client").dependOn(&gen.step);
         }
     }
+
+    if (os == .ios) addIosExample(b, "ios-share-acceptance", target, optimize, nanoui);
 
     // The 30-second reel of ui.motion (tools/reel.sh adds the sound).
     const reel = b.addExecutable(.{
@@ -363,8 +368,8 @@ fn addIosExample(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
     const bundle = ios.app(b, exe, opts);
     const install = b.addInstallDirectory(.{ .source_dir = bundle, .install_dir = .prefix, .install_subdir = b.fmt("ios/{s}.app", .{title}) });
     b.getInstallStep().dependOn(&install.step);
-    if (std.mem.eql(u8, name, "ios-provider-acceptance"))
-        b.step(name, "Build the iOS provider acceptance fixture").dependOn(&install.step);
+    if (std.mem.eql(u8, name, "ios-provider-acceptance") or std.mem.eql(u8, name, "mobile-activity"))
+        b.step(name, if (std.mem.eql(u8, name, "mobile-activity")) "Build the mobile activity example" else "Build the iOS provider acceptance fixture").dependOn(&install.step);
     const step = b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example in the booted Simulator", .{name}));
     if (target.result.abi == .simulator) {
         const run = ios.runInSimulator(b, bundle, opts, b.path("."));
@@ -422,7 +427,9 @@ fn addAndroidExample(b: *std.Build, name: []const u8, target: std.Build.Resolved
     std.mem.replaceScalar(u8, id, '-', '_');
     const opts: android.Options = .{ .name = title, .id = b.fmt("dev.nanoui.{s}", .{id}) };
     const apk = android.apk(b, lib, opts);
-    b.getInstallStep().dependOn(&b.addInstallFileWithDir(apk, .prefix, b.fmt("android/{s}.apk", .{title})).step);
+    const install = b.addInstallFileWithDir(apk, .prefix, b.fmt("android/{s}.apk", .{title}));
+    b.getInstallStep().dependOn(&install.step);
+    if (std.mem.eql(u8, name, "mobile-activity")) b.step(name, "Build the mobile activity example").dependOn(&install.step);
     const run = android.runOnDevice(b, apk, opts, b.path("."));
     run.addPassthruArgs();
     b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example on the device adb sees", .{name})).dependOn(&run.step);

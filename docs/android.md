@@ -51,6 +51,17 @@ fits Android: nanoui translates the one and asks Android's resolver instead.
 
 Not yet: pages, TalkBack accessibility, more than three buttons in a message, and predictive Back's animation. See the [Android roadmap](roadmap.md#android) and [benchmarks](benchmarks.md#android).
 
+## App activity
+
+Set `App.Options.on_activity = .{ .ctx = &state, .func = activityChanged }`
+to receive `nanoui.MobileActivity` on the app thread during `App.run`. The
+first call gives the current Activity state. Android's start and stop
+callbacks drive the transitions, so a change of window focus leaves the state
+alone. Keep the callback context alive through `run`.
+
+Build `mobile-activity` for Android and send the example Home, then reopen it.
+Its activity history and `adb logcat -s nanoui` show the transitions.
+
 ## Interaction feedback
 
 `nanoui.haptics.selection`, `impact`, and `notify` request interaction

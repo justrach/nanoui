@@ -86,6 +86,18 @@ one, and the app's Info.plist follows it. nanoui runs on iOS 15 and
 later: `-Dtarget=aarch64-ios.15.0` (or `aarch64-ios.15.0-simulator`)
 reaches those devices.
 
+## App activity
+
+Set `App.Options.on_activity = .{ .ctx = &state, .func = activityChanged }`
+to receive `nanoui.MobileActivity` on the app thread during `App.run`. The
+first call gives the initial scene state. The app enters the background when
+its last foreground scene leaves. Keep the callback context alive through
+`run` and use the states to drive app-owned work such as checkpointing.
+
+Build `mobile-activity` for the Simulator and send the example Home, then
+reopen it. Its activity history should add one background event and one
+foreground event.
+
 ## iPad windows
 
 With `.multiple_windows = true` in `ios.app`, a person can open several windows
@@ -102,6 +114,31 @@ own scene goes on the stack like any other, so the same code runs on both.
 
 Closing the window in the system's UI closes it in the app, through `on_close`.
 Dialogs present on the active scene and `⌘W` closes the focused scene's window (or the topmost stacked window on the first scene).
+
+## Sharing text
+
+Call `nanoui.shell.shareTextForWindow(window, text, ctx, done)` on the main
+thread outside a view frame. The visible window presents a system share sheet
+and UIKit owns a copy of the UTF-8 text. Only one sheet can be outstanding
+per window. The call returns an error if it cannot start and calls `done`
+once on the main thread after a successful start.
+
+The result is `.completed` when UIKit reports the activity completed,
+`.dismissed` when it reports no completion, `.failed` when it reports an
+error, or `.owner_closed` when the presenting window closes or its scene disconnects. Keep
+the callback context valid until that result, including across the window's
+`on_close` callback.
+
+Use the share acceptance fixture in a disposable Simulator:
+
+```sh
+zig build $(sh tools/ios/zig-lib.sh) run-ios-share-acceptance -Dtarget=aarch64-ios-simulator -- --owner-close
+```
+
+The automated run observes a native share sheet, closes its owner, and
+expects one `.owner_closed` completion on the main thread. Run it without
+`--owner-close` to dismiss the sheet and repeat with a share action. On
+iPad, verify the sheet anchors to the presenting view.
 
 ## Opening URLs
 
