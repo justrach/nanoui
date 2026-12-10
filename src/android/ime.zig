@@ -19,6 +19,8 @@ const c_alloc = std.heap.c_allocator;
 /// Android's `InputType.TYPE_CLASS_TEXT`: a real text editor, so the
 /// keyboard composes (pinyin, kana, hangul) instead of typing keys.
 const TYPE_CLASS_TEXT: i32 = 0x0000_0001;
+/// EditorInfo.IME_FLAG_NO_FULLSCREEN keeps the host visible when the IME honors it.
+const IME_FLAG_NO_FULLSCREEN: i32 = 0x0200_0000;
 
 /// The read request identifies the caller even across focus changes.
 pub const ReadId = usize;
@@ -48,6 +50,7 @@ fn ensureEdit(env: jni.Env, owner: jni.Object) bool {
         // A real text input type: the keyboard composes into the EditText,
         // and `syncText` mirrors that text into the nanoui field.
         _ = jni.call(env, e, "setInputType", "(I)V", &.{jni.int(TYPE_CLASS_TEXT)});
+        _ = jni.call(env, e, "setImeOptions", "(I)V", &.{jni.int(IME_FLAG_NO_FULLSCREEN)});
         _ = jni.call(env, e, "setFocusableInTouchMode", "(Z)V", &.{jni.boolean(true)});
         const params = jni.new(env, "android/view/ViewGroup$LayoutParams", "(II)V", &.{ jni.int(1), jni.int(1) });
         if (jni.call(env, owner, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return false;
