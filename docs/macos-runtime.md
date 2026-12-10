@@ -39,6 +39,15 @@ The layer stays opaque, so a window that is full screen (`setFullScreen`)
 can still be shown direct to display, where the display does the scaling.
 Other systems ignore the option and draw every pixel.
 
+## Embedded AppKit controls
+
+A NanoUI surface publishes both its rendered accessibility elements and
+AppKit's accessible descendants when a native control is added as a
+subview. The rendered elements appear first, followed by AppKit's children.
+With sibling views, the common AppKit parent exposes each branch. AppKit
+owns the native control's responder and accessibility behavior in either
+arrangement.
+
 ## Frame logs
 
 Set `NANOUI_FRAMES=path.jsonl` to write the macOS frame log. It appends

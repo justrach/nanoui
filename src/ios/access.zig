@@ -38,6 +38,8 @@ const Payload = struct {
     surface: *Surface,
     id: u64,
     adjustable: bool = false,
+    editable: bool = false,
+    enabled: bool = true,
     role: access.Role = .group,
     /// Inside a listbox: its frame is converted from `rect`, as the
     /// container is an element rather than the view.
@@ -100,6 +102,7 @@ fn elementClass() objc.Class {
         .superclass = "UIAccessibilityElement",
         .methods = &.{
             .{ .name = "accessibilityActivate", .imp = &activate, .types = "c@:" },
+            .{ .name = "accessibilityTextInputResponder", .imp = &textInputResponder, .types = "@@:" },
             .{ .name = "accessibilityIncrement", .imp = &increment, .types = "v@:" },
             .{ .name = "accessibilityDecrement", .imp = &decrement, .types = "v@:" },
             .{ .name = "accessibilityFrame", .imp = &frameOf, .types = "{CGRect={CGPoint=dd}{CGSize=dd}}@:" },
@@ -177,6 +180,8 @@ pub fn elements(s: *Surface) ?objc.Object {
         const p = objc.getZig(Payload, el) orelse continue;
         p.seen = st.builds;
         p.adjustable = e.adjustable;
+        p.editable = e.role == .text_field and !e.password;
+        p.enabled = e.enabled;
         p.role = e.role;
         update(el, e);
         const listbox = e.role == .listbox;
@@ -208,6 +213,7 @@ fn update(el: objc.Object, e: access.Element) void {
 }
 
 fn valueOf(e: access.Element) []const u8 {
+    if (e.password) return "";
     if (e.value.len > 0) return e.value;
     return switch (e.role) {
         .switch_toggle => if (e.selected) "on" else "off",
@@ -260,10 +266,21 @@ fn prune(s: *Surface) void {
     for (stale[0..n]) |k| if (st.cache.fetchRemove(k)) |kv| forget(s.gpa, kv.value);
 }
 
+/// UIKit 18.1 asks this when an assistive client needs text operations.
+fn textInputResponder(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
+    const p = objc.getZig(Payload, obj) orelse return null;
+    const s = p.surface;
+    if (s.dead or !p.editable or !p.enabled or s.ctx.focused_password) return null;
+    const f = s.ctx.focused_text orelse return null;
+    if (s.ctx.focus != p.id or f.id != p.id) return null;
+    const responder = s.keys.input orelse return null;
+    return if (objc.msg(objc.BOOL, responder, "isFirstResponder", .{})) responder else null;
+}
+
 fn activate(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
     const p = objc.getZig(Payload, obj) orelse return objc.NO;
     const s = p.surface;
-    if (s.dead or p.role == .progress_indicator) return objc.NO;
+    if (s.dead or !p.enabled or p.role == .progress_indicator) return objc.NO;
     s.depth += 1;
     defer s.leave();
     s.ctx.a11yPress(p.id);
@@ -295,4 +312,13 @@ fn step(obj: objc.Object, dir: i8) void {
     defer s.leave();
     s.ctx.a11yStep(p.id, dir);
     s.frame();
+}
+
+test "the UIKit projection never publishes a secure field's described value" {
+    const field: access.Element = .{ .id = 1, .role = .text_field, .label = "Name", .value = "Mina", .rect = .{} };
+    try std.testing.expectEqualStrings("Mina", valueOf(field));
+    var password = field;
+    password.label = "Password";
+    password.password = true;
+    try std.testing.expectEqualStrings("", valueOf(password));
 }

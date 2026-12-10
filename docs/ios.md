@@ -174,6 +174,30 @@ build collects symbols from the linked program before stripping it.
 `test-ios-symbols` checks the dSYM has debug information and the same UUID
 as the bundled executable. Use a release optimize mode for that check.
 
+## Window-owned timers
+
+On iOS and macOS, `try window.after(ms, context, callback)` schedules a
+one-shot callback on the main queue. Retain the returned `Window.Timer`
+to call `timer.cancel()` on the main thread. A successful cancellation
+releases the borrowed context immediately. The window also cancels all
+pending callbacks before calling its close handler. Hiding a window
+leaves its timers scheduled. A callback that has already started runs
+to completion. Use the existing app-level scheduler for work that
+belongs to the app's lifetime.
+
+## Accessible text editing
+
+On iOS 18.1 and later, a focused NanoUI text field or text area exposes
+its keyboard responder through UIKit's `accessibilityTextInputResponder`.
+Assistive clients can use the same `UITextInput` implementation as the
+software keyboard. Double-tap activation moves focus before the responder
+is exposed. Secure fields retain the editing action and omit the value
+and text input responder from the accessibility element.
+
+XCTest may still describe a rendered control as an `Other` element.
+Use its accessibility label to locate it. UIKit owns the automation type
+reported for its own `UITextField` and `UITextView` instances.
+
 
 ## Reading provider documents in place
 

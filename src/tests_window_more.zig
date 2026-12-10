@@ -507,3 +507,66 @@ test "page keys reach the view on key-down while text has focus" {
         try testing.expectEqual(i * 2 + 2, page.actions);
     }
 }
+
+test "the macOS accessibility tree includes nested AppKit controls" {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: Keys = .{};
+    const w = try app.newWindow(.{ .title = "Mixed view", .width = 320, .height = 200, .visible = false, .content = .{ .view = .init(&state, Keys.view) } });
+    const view = w.surface.?.nsview;
+    const field = objc.msg(objc.Object, objc.class("NSTextField"), "textFieldWithString:", .{objc.nsString("Native text")});
+    const nested = objc.msg(objc.Object, objc.alloc("NSView"), "initWithFrame:", .{objc.CGRect{ .size = .{ .width = 200, .height = 44 } }});
+    defer objc.release(nested);
+    objc.msg(void, nested, "addSubview:", .{field});
+    objc.msg(void, view, "addSubview:", .{nested});
+
+    const children = objc.msg(objc.Object, view, "accessibilityChildren", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 2), objc.msg(objc.NSUInteger, children, "count", .{}));
+    const rendered = objc.msg(objc.Object, children, "firstObject", .{});
+    try testing.expectEqualStrings("keys", objc.fromNSString(objc.msg(?objc.Object, rendered, "accessibilityLabel", .{})));
+    const native = objc.msg(objc.Object, children, "lastObject", .{});
+    try testing.expectEqualStrings("AXTextField", objc.fromNSString(objc.msg(?objc.Object, native, "accessibilityRole", .{})));
+    try testing.expectEqualStrings("Native text", objc.fromNSString(objc.msg(?objc.Object, native, "accessibilityValue", .{})));
+
+    objc.msg(void, nested, "removeFromSuperview", .{});
+    const removed = objc.msg(objc.Object, view, "accessibilityChildren", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 1), objc.msg(objc.NSUInteger, removed, "count", .{}));
+}
+
+test "window timers cancel, survive hiding and never fire after owner close" {
+    const Probe = struct {
+        done: std.atomic.Value(bool) = .init(false),
+        calls: usize = 0,
+        running: ?@import("apple_window_timer.zig").Timer = null,
+
+        fn run(ctx: ?*anyopaque) callconv(.c) void {
+            const p: *@This() = @ptrCast(@alignCast(ctx.?));
+            p.calls += 1;
+            if (p.running) |timer| std.debug.assert(!timer.cancel());
+            p.done.store(true, .release);
+            @import("platform.zig").wakeMain();
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: Keys = .{};
+    var probe: Probe = .{};
+    const keep = try app.newWindow(.{ .title = "Keep timer", .visible = false, .content = .{ .view = .init(&state, Keys.view) } });
+    const close = try app.newWindow(.{ .title = "Cancel timers", .visible = false, .content = .{ .view = .init(&state, Keys.view) } });
+
+    const cancelled = try keep.after(0, &probe, Probe.run);
+    try testing.expect(cancelled.cancel());
+    try testing.expect(!cancelled.cancel());
+    const owned = try close.after(0, &probe, Probe.run);
+    close.close();
+    try testing.expect(!owned.cancel());
+    probe.running = try keep.after(0, &probe, Probe.run);
+    keep.hide();
+    @import("platform.zig").runUntil(2, &probe.done);
+    try testing.expect(probe.done.load(.acquire));
+    try testing.expectEqual(@as(usize, 1), probe.calls);
+}
