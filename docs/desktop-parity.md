@@ -82,15 +82,21 @@ content is laid out outside the owner's normal flow. `Tester.hoverText`,
 
 ## Global shortcuts
 
-On Windows, call `app.registerGlobalShortcut` on the app thread with a
-`ui.Shortcut` and a callback. Use Control, Alt or Shift to qualify the key.
-The callback runs on the app thread even while the app's windows are
-unfocused. A chord held down triggers once until released.
+On macOS (Carbon `RegisterEventHotKey`) and Windows (`RegisterHotKey`), call
+`app.registerGlobalShortcut` on the app/main thread with a qualified
+`ui.Shortcut` and a callback. Use Command (macOS), Control, Alt, or Shift to
+qualify the key. The callback runs on the app/main thread even while the
+application's windows are unfocused. Hidden-mode apps (`--nanoui-hidden`)
+reject registration with `error.GlobalShortcutsUnavailable`; duplicate
+chords or system-reserved chords return `error.ShortcutUnavailable`.
 
 Keep the callback context alive until `app.unregisterGlobalShortcut` or
-until the app is destroyed. Handle registration errors such as a chord
-already held by another app, and keep an in-window route to the same action.
-Other NanoUI hosts currently offer in-window shortcuts.
+until the app is destroyed (which automatically unregisters remaining chords),
+and retain an in-window route to the same action.
+
+Linux (GTK / Wayland portals), iOS, and Android do not expose a uniform
+window-independent global hotkey API and return
+`error.GlobalShortcutsUnsupported`.
 
 ## Windows UI Automation
 

@@ -9,6 +9,8 @@ const menu_mod = @import("menu.zig");
 const tray_mod = @import("tray.zig");
 const Window = window_mod.Window;
 const launch_mod = @import("app_launch.zig");
+const global_shortcuts = @import("global_shortcuts_mac.zig");
+const Shortcut = @import("ui/input.zig").Shortcut;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
@@ -105,6 +107,7 @@ pub const App = struct {
     /// AppKit's launch: finished by `run`, or before it by a dialog
     /// (`app_launch.zig`); its work (activation) is done once.
     launch: launch_mod.State = .{},
+    global_shortcuts: global_shortcuts.Registry = .{},
 
     pub const AwayHook = struct {
         ctx: *anyopaque,
@@ -127,6 +130,17 @@ pub const App = struct {
     /// Takes the files the system asks the app to open.
     pub fn onOpenFiles(self: *App, ctx: *anyopaque, func: *const fn (ctx: *anyopaque, paths: []const []const u8) void) void {
         self.open_files = .{ .ctx = ctx, .func = func };
+    }
+
+    pub const GlobalShortcut = global_shortcuts.Registration;
+    pub const GlobalShortcutCallback = global_shortcuts.Callback;
+
+    pub fn registerGlobalShortcut(self: *App, shortcut: Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
+        return global_shortcuts.registerApp(self, shortcut, callback);
+    }
+
+    pub fn unregisterGlobalShortcut(self: *App, registration: GlobalShortcut) !void {
+        try global_shortcuts.unregisterApp(self, registration);
     }
 
     /// Creates the app. Call from `main`, on the main thread.
@@ -237,6 +251,7 @@ pub const App = struct {
         if (self.main_menu) |m| m.destroy();
         if (self.dock_menu) |m| m.destroy();
         if (self.client_js) |js| self.gpa.free(js);
+        self.global_shortcuts.deinit(self.gpa);
         objc.setZig(self.delegate, null);
         objc.msg(void, self.nsapp, "setDelegate:", .{@as(?objc.Object, null)});
         objc.release(self.delegate);
