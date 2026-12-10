@@ -14,7 +14,10 @@
     },
     .paths = .{
         "tools/build_helpers.zig",
+        "tools/build_tui.zig",
+        "tools/test_graff_tui.py",
         "tools/web/build.zig",
+        "examples/graff-tui",
         // build.zig builds the fixtures in its test step and imports
         // startup_alert_build.zig to do it.
         "tools/fixtures",

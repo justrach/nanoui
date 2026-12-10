@@ -239,6 +239,7 @@ pub fn build(b: *std.Build) void {
     };
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    @import("tools/build_tui.zig").add(b, target, optimize, test_step);
     if (os == .macos) {
         const fixture = b.addExecutable(.{
             .name = "runtime-signal-policy",
