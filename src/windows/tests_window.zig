@@ -413,3 +413,7 @@ test "a .settings item's keys call on_settings, or its own click" {
     try testing.expectEqual(@as(u32, 1), s.opened);
     try testing.expectEqual(@as(u32, 1), s.clicked);
 }
+
+test {
+    _ = @import("window_timer.zig");
+}

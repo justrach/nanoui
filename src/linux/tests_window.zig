@@ -580,3 +580,7 @@ test "file choosers are modal for their owner and cancel when it closes" {
     }
     try testing.expect(!other.closed);
 }
+
+test {
+    _ = @import("window_timer.zig");
+}

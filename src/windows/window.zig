@@ -60,7 +60,11 @@ const class_name = std.unicode.utf8ToUtf16LeStringLiteral("NanoUIWindow");
 var registered = false;
 
 pub const Window = struct {
+    pub const Timer = @import("window_timer.zig").Timer;
+    pub const after = @import("window_timer.zig").after;
+
     app: *App,
+    main_thread: ?std.Thread.Id = null,
     /// Null when headless (snapshots).
     hwnd: ?w.HWND = null,
     /// `Options.icon`'s frames, owned by the window and freed in `finish`.
@@ -129,7 +133,7 @@ pub const Window = struct {
     pub fn create(app: *App, options: Options) !*Window {
         const self = try app.gpa.create(Window);
         errdefer app.gpa.destroy(self);
-        self.* = .{ .app = app, .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .on_resize = options.on_resize, .on_key = options.on_key, .on_fullscreen = options.on_fullscreen, .width = options.width, .height = options.height, .theme = options.theme, .min_width = options.min_width, .min_height = options.min_height, .opacity = options.opacity, .transparent = options.transparent and !options.decorations and !@import("backdrop.zig").effective(options.backdrop).isMaterial(), .decorations = options.decorations, .backdrop = @import("backdrop.zig").effective(options.backdrop), .backdrop_tint = options.backdrop_tint };
+        self.* = .{ .app = app, .main_thread = std.Thread.getCurrentId(), .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .on_resize = options.on_resize, .on_key = options.on_key, .on_fullscreen = options.on_fullscreen, .width = options.width, .height = options.height, .theme = options.theme, .min_width = options.min_width, .min_height = options.min_height, .opacity = options.opacity, .transparent = options.transparent and !options.decorations and !@import("backdrop.zig").effective(options.backdrop).isMaterial(), .decorations = options.decorations, .backdrop = @import("backdrop.zig").effective(options.backdrop), .backdrop_tint = options.backdrop_tint };
         // A page is made once the window it fills exists, below.
         var page_options: ?PageOptions = null;
         switch (options.content) {
@@ -393,6 +397,7 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        @import("window_timer.zig").close(self);
         // Where it was, for the next window made with its name.
         place.save(self);
         if (self.autosave) |n| self.app.gpa.free(n);
@@ -470,34 +475,8 @@ pub const Window = struct {
         self.min_height = height;
     }
 
-    pub fn setResizable(self: *Window, on: bool) void {
-        const h = self.hwnd orelse return;
-        const style = w.GetWindowLongPtrW(h, w.GWL_STYLE);
-        const bits: isize = w.WS_THICKFRAME | w.WS_MAXIMIZEBOX;
-        const next = if (on) style | bits else style & ~bits;
-        if (next == style) return;
-        _ = w.SetWindowLongPtrW(h, w.GWL_STYLE, next);
-        // The frame is recomputed from the style: without this the border a
-        // resizable frame needs only appears at the next resize.
-        _ = w.SetWindowPos(h, null, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020); // no move, no size, frame changed
-    }
-
-    pub fn setAlwaysOnTop(self: *Window, on: bool) void {
-        const h = self.hwnd orelse return;
-        const topmost: isize = if (on) -1 else -2;
-        _ = w.SetWindowPos(h, @ptrFromInt(@as(usize, @bitCast(topmost))), 0, 0, 0, 0, 0x0001 | 0x0002);
-        // The call only *asks*: Windows demotes a background process — it
-        // succeeds, the window goes as high as it may, and the style stays as
-        // it was. The style itself is set directly: a style change is not a
-        // z-order change, so it is never demoted.
-        const ex = w.GetWindowLongPtrW(h, w.GWL_EXSTYLE);
-        const has = ex & w.WS_EX_TOPMOST != 0;
-        if (has == on) return;
-        const next = if (on) ex | w.WS_EX_TOPMOST else ex & ~@as(isize, w.WS_EX_TOPMOST);
-        _ = w.SetWindowLongPtrW(h, w.GWL_EXSTYLE, next);
-        // A frame changed, nothing moved or reordered: the style above takes.
-        _ = w.SetWindowPos(h, null, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
-    }
+    pub const setResizable = place.setResizable;
+    pub const setAlwaysOnTop = place.setAlwaysOnTop;
 
     pub fn isFullScreen(self: *Window) bool {
         return self.full_screen;
