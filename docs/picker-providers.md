@@ -1,7 +1,10 @@
 # Use a provider with kit.picker
 
 Use [Collection Picker](../examples/collection-picker/main.zig) for the
-query field, focus return and result roles. The [in-memory provider fixture](../src/kit/picker_tests.zig)
+query field, focus return and result roles, and [Async Picker](../examples/picker-async/main.zig)
+(`zig build run-picker-async`, `zig build test-picker-async`) for a runnable
+example with loading, empty, error/retry, disabled rows, stale-revision
+rejection, and IME composition guards. The [in-memory provider fixture](../src/kit/picker_tests.zig)
 delivers independent replies in the order chosen by the test. It exercises
 loading, empty and failed queries, Retry, disabled rows, and IME input.
 
