@@ -22,7 +22,10 @@ pub const Result = struct {
     retained: bool = false,
 };
 
-pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, theme: Theme, dt: f32, time: f64) Result {
+pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayList(gpu.Instance), size: types.Size, scale: f32, host_theme: Theme, dt: f32, time: f64) Result {
+    var theme = host_theme;
+    theme.font = theme.font orelse view.font_defaults.proportional;
+    theme.mono_font = theme.mono_font orelse view.font_defaults.monospace;
     defer if (view.after_frame) |after| after(view.ptr, c);
     if (retain.shift(c, instances, size, scale, theme)) {
         c.stats.retained = true;

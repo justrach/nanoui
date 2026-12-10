@@ -136,10 +136,10 @@ the state.
 - **Elements:** GPUI-style method chains, such as
   `ui.div(c).row().gap(8).bg(...)`.
 - **Lists:** a virtualized list (`ui.list`) that builds only the rows in view.
-- **Text:** wrapping, monospace, weights and rich spans, with text that can
-  be selected and copied like a terminal's; lines too long for their box
-  end in an ellipsis or fade out (`.truncate`); fonts an app bundles are
-  found by family like installed ones (`ui.registerFont`).
+- **Text:** wrapping, monospace, weights, rich spans and selectable text.
+  Long lines can ellipsize or fade (`.truncate`). Bundled fonts can be
+  registered by family (`ui.registerFont`). Views can set fallback families
+  with `View.withFontDefaults`. Themes and text styles can override them.
 - **Controls:** buttons, checkboxes, toggles, sliders, progress bars,
   segmented controls, badges, and text fields (IME on macOS, iOS and Linux).
 - **Images:** pictures decoded once and packed into an atlas.

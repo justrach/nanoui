@@ -285,7 +285,7 @@ pub const TextSystem = struct {
 
     /// Whether a family has a font and that font this character.
     pub fn familyHasChar(self: *TextSystem, name: []const u8, cp: u21) bool {
-        const st = self.stackOf(.{ .size = 16, .family = name }) orelse return false;
+        const st = self.stackOf(.{ .size = 16, .family = name, .system_font = true }) orelse return false;
         return st.pick(self.gpa, cp) != 0xff;
     }
 
@@ -294,12 +294,17 @@ pub const TextSystem = struct {
         return stacks.familyName(self.font(style).ref, buf);
     }
 
-    /// The fonts of a style that names families; null when it names none that exist.
+    /// An explicit family list wins over the frame's default. A system-font
+    /// style skips the proportional default but keeps the monospace default.
     pub fn stackOf(self: *TextSystem, style: types.TextStyle) ?*stacks.Stack {
-        const list = style.family orelse return null;
+        const default = if (style.mono) self.mono_family else if (style.system_font) null else self.family;
+        const list = style.family orelse default orelse return null;
         const fk = fontKey(style);
         if (self.stacks.get(fk)) |st| return st;
-        const st = stacks.build(self.gpa, list, style, self.zoom, &self.installed);
+        var st = stacks.build(self.gpa, list, style, self.zoom, &self.installed);
+        if (st == null and style.family != null) if (default) |fallback| {
+            st = stacks.build(self.gpa, fallback, style, self.zoom, &self.installed);
+        };
         if (st) |stack| for (stack.entries) |*entry| {
             entry.ref = simulator_emoji.apply(entry.ref, self.simulator_cascade);
         };
@@ -345,7 +350,7 @@ pub const TextSystem = struct {
         if (self.stackOf(style)) |st| {
             ref = @ptrCast(cf.CFRetain(st.entries[st.primary].ref));
         } else {
-            ref = fonts.create(if (style.mono) self.mono_family else if (style.system_font) null else self.family, style.size * self.zoom, types.Weight.of(style.weightValue()), style.italic, style.mono);
+            ref = fonts.create(null, style.size * self.zoom, types.Weight.of(style.weightValue()), style.italic, style.mono);
             if (style.tabular) ref = fonts.tabular(ref);
             if (fontKey(style).rounded) ref = fonts.rounded(ref);
             if (fontKey(style).serif) ref = fonts.serif(ref);
