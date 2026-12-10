@@ -121,10 +121,23 @@ try {
     await page.getByText("chosen data", { exact: true }).waitFor();
 
     await fileButton.focus();
-    const [large] = await Promise.all([
-      page.waitForEvent("filechooser"),
-      page.keyboard.press("Enter"),
-    ]);
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Choose text file");
+    let large;
+    try {
+      [large] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.keyboard.press("Enter"),
+      ]);
+    } catch (error) {
+      const diag = await page.evaluate(() => ({
+        active: document.activeElement?.tagName,
+        label: document.activeElement?.getAttribute("aria-label"),
+        activation: navigator.userActivation?.isActive,
+        text: document.querySelector("[data-nanoui-semantics]")?.textContent,
+      }));
+      console.error("picker_browser Enter filechooser failure diag:", JSON.stringify(diag));
+      throw error;
+    }
     await large.setFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(32769, 65) });
     await page.getByText("The file exceeds 32 KiB", { exact: true }).waitFor();
     await Promise.all([
