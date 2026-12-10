@@ -107,6 +107,32 @@ pub fn center(self: *Window) void {
     _ = w.SetWindowPos(h, null, area.left + @divTrunc(area.right - area.left - (r.right - r.left), 2), area.top + @divTrunc(area.bottom - area.top - (r.bottom - r.top), 2), 0, 0, 0x0001 | 0x0004 | w.SWP_NOACTIVATE);
 }
 
+pub fn setResizable(self: *Window, on: bool) void {
+    const h = self.hwnd orelse return;
+    const style = w.GetWindowLongPtrW(h, w.GWL_STYLE);
+    const bits: isize = w.WS_THICKFRAME | w.WS_MAXIMIZEBOX;
+    const next = if (on) style | bits else style & ~bits;
+    if (next == style) return;
+    _ = w.SetWindowLongPtrW(h, w.GWL_STYLE, next);
+    // The frame is recomputed from the style: without this the border a
+    // resizable frame needs only appears at the next resize.
+    _ = w.SetWindowPos(h, null, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020);
+}
+
+pub fn setAlwaysOnTop(self: *Window, on: bool) void {
+    const h = self.hwnd orelse return;
+    const topmost: isize = if (on) -1 else -2;
+    _ = w.SetWindowPos(h, @ptrFromInt(@as(usize, @bitCast(topmost))), 0, 0, 0, 0, 0x0001 | 0x0002);
+    // The style itself is set directly so OS background z-order demotion
+    // doesn't leave the style out of sync.
+    const ex = w.GetWindowLongPtrW(h, w.GWL_EXSTYLE);
+    const has = ex & w.WS_EX_TOPMOST != 0;
+    if (has == on) return;
+    const next = if (on) ex | w.WS_EX_TOPMOST else ex & ~@as(isize, w.WS_EX_TOPMOST);
+    _ = w.SetWindowLongPtrW(h, w.GWL_EXSTYLE, next);
+    _ = w.SetWindowPos(h, null, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+}
+
 /// A placement as the file keeps it: one line, `show left top right bottom`.
 pub fn encode(buf: []u8, p: WINDOWPLACEMENT) ![]const u8 {
     return std.fmt.bufPrint(buf, "{d} {d} {d} {d} {d}\n", .{ p.show_cmd, p.normal.left, p.normal.top, p.normal.right, p.normal.bottom });

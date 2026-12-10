@@ -36,7 +36,11 @@ pub const NativeView = window_types.NativeView;
 pub const Frame = struct { x: f64, y: f64, width: f64, height: f64 };
 
 pub const Window = struct {
+    pub const Timer = @import("window_timer.zig").Timer;
+    pub const after = @import("window_timer.zig").after;
+
     app: *App,
+    main_thread: ?std.Thread.Id = null,
     /// Null when headless (snapshots without a display).
     gtkwindow: ?*gtk.Widget,
     surface: ?*Surface = null,
@@ -63,7 +67,7 @@ pub const Window = struct {
         const g = &gtk.api;
         const self = try app.gpa.create(Window);
         errdefer app.gpa.destroy(self);
-        self.* = .{ .app = app, .gtkwindow = null, .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .width = options.width, .height = options.height, .theme = options.theme };
+        self.* = .{ .app = app, .main_thread = std.Thread.getCurrentId(), .gtkwindow = null, .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .width = options.width, .height = options.height, .theme = options.theme };
         var page_options: ?PageOptions = null;
         switch (options.content) {
             .page => |p| page_options = p,
@@ -200,6 +204,7 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        @import("window_timer.zig").close(self);
         self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.page) |p| p.destroy();
