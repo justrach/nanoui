@@ -1,6 +1,7 @@
 //! Developer-only call sites for frame requests. Each UI context owns a
 //! bounded set. Nothing logs or schedules additional frames while idle.
 const std = @import("std");
+const enabled = @import("builtin").os.tag == .macos;
 
 const Kind = enum { animation, timer };
 
@@ -12,7 +13,7 @@ pub const Trace = struct {
     len: usize = 0,
 
     pub fn fromEnvironment(gpa: std.mem.Allocator) ?*Trace {
-        if (comptime @import("builtin").os.tag != .macos) return null;
+        if (comptime !enabled) return null;
         const value = std.c.getenv("NANOUI_DEBUG_WAKES") orelse return null;
         if (!std.mem.eql(u8, std.mem.span(value), "1")) return null;
         const trace = gpa.create(Trace) catch return null;
@@ -31,6 +32,7 @@ pub const Trace = struct {
     }
 
     pub fn note(trace: *Trace, address: usize, kind: Kind, seconds: f32) void {
+        if (comptime !enabled) return;
         if (!trace.remember(address, kind)) return;
         // Apps using the precompiled runtime can omit Zig's debug I/O.
         var buffer: [128]u8 = undefined;
