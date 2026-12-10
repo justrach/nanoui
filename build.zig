@@ -7,7 +7,7 @@ pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 const helpers = @import("tools/build_helpers.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "media-transport", "ios-url-result" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "media-transport", "ios-url-result", "document-input" };
 const frameworks = [_][]const u8{ "AppKit", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -160,7 +160,8 @@ pub fn build(b: *std.Build) void {
 
     if (os == .ios) addIosExample(b, "mobile-activity", target, optimize, nanoui);
     if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
-    for (examples) |name| {
+    for (examples ++ .{"presentation-probe"}) |name| {
+        if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
         if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
@@ -189,6 +190,8 @@ pub fn build(b: *std.Build) void {
             b.step("ruler", "Build the native ruler example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "counter"))
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "page-drop"))
+            b.step("page-drop", "Build the inbound webview file drop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drag"))
             b.step("page-drag", "Build the Finder file drag example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         const run = b.addRunArtifact(exe);
@@ -258,20 +261,20 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(@import("tools/fixtures/startup_alert_build.zig").compile(b, nanoui, use_llvm, new_linker));
     }
 
-    // The accessibility demo, as VoiceOver reads it.
-    if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("examples/access/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
-    }) })).step);
-    // The collection picker's search, keyboard choice and focus return.
-    if (!target.result.abi.isAndroid()) test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("examples/collection-picker/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
-    }) })).step);
+    if (!target.result.abi.isAndroid()) {
+        for ([_][]const u8{ "access", "collection-picker", "document-input" }) |name| {
+            const example_test = b.addTest(.{ .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+            }) });
+            const run_example_test = b.addRunArtifact(example_test);
+            test_step.dependOn(&run_example_test.step);
+            if (std.mem.eql(u8, name, "document-input"))
+                b.step("test-document-input", "Test the offscreen document input fixture").dependOn(&run_example_test.step);
+        }
+    }
     // The gallery's pages, command palette, dock studio, and phone layout.
     if (!target.result.abi.isAndroid()) {
         const gallery_tests = b.addTest(.{ .root_module = b.createModule(.{
