@@ -99,10 +99,10 @@ ignored, so a third-party frame can't start a download that way. Without
 `PageOptions.download` nanoui connects nothing, and WebKitGTK saves downloads
 to the user's Downloads folder itself.
 
-One known limit: a download whose `download-started` arrives just after its
-window closed (a navigation that became a download as the page went, while
-WebKit still holds the view) reaches no page's handler, so WebKitGTK may save
-it to the Downloads folder itself.
+A download whose `download-started` arrives just after its window closed
+(while WebKit still holds the closed page's view) is intercepted and
+cancelled via a weak-referenced orphan guard on the session or context,
+preventing WebKitGTK from saving untracked files to the Downloads folder.
 
 ## What is not there yet
 

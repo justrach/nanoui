@@ -164,6 +164,7 @@ pub const App = struct {
         self.services.deinit(self.gpa);
         self.events.deinit(self.gpa);
         if (self.client_js) |js| self.gpa.free(js);
+        @import("page_download.zig").sweepOrphans();
         if (self.web_session) |s| gtk.api.g_object_unref(s);
         if (self.web_context) |c| gtk.api.g_object_unref(c);
         self.gpa.destroy(self);

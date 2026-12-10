@@ -11,6 +11,7 @@ pub const SourceFn = *const fn (data: ?*anyopaque) callconv(.c) c_int;
 pub const FdFn = *const fn (fd: c_int, condition: c_uint, data: ?*anyopaque) callconv(.c) c_int;
 pub const ChildFn = *const fn (pid: c_int, status: c_int, data: ?*anyopaque) callconv(.c) void;
 pub const TickFn = *const fn (widget: *Widget, clock: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int;
+pub const WeakNotify = *const fn (data: ?*anyopaque, where_the_object_was: *anyopaque) callconv(.c) void;
 
 pub const Rectangle = extern struct { x: c_int, y: c_int, width: c_int, height: c_int };
 
@@ -32,6 +33,8 @@ pub const Api = struct {
     g_free: *const fn (ptr: ?*anyopaque) callconv(.c) void,
     g_object_unref: *const fn (obj: *anyopaque) callconv(.c) void,
     g_object_ref_sink: *const fn (obj: *anyopaque) callconv(.c) *anyopaque,
+    g_object_weak_ref: *const fn (obj: *anyopaque, notify: WeakNotify, data: ?*anyopaque) callconv(.c) void,
+    g_object_weak_unref: *const fn (obj: *anyopaque, notify: WeakNotify, data: ?*anyopaque) callconv(.c) void,
     g_object_new: *const fn (kind: usize, first_property: ?[*:0]const u8, ...) callconv(.c) ?*anyopaque,
     g_object_get: *const fn (obj: *anyopaque, first_property: [*:0]const u8, ...) callconv(.c) void,
     g_object_set: *const fn (obj: *anyopaque, first_property: [*:0]const u8, ...) callconv(.c) void,
