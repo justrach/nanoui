@@ -157,3 +157,7 @@ test "deleting with the caret inside a cluster keeps the other side" {
     try std.testing.expectEqualStrings("ae\u{301}z", b.text());
     try std.testing.expectEqual(@as(usize, 4), e.caret);
 }
+
+test {
+    _ = @import("apple_key_commands.zig");
+}
