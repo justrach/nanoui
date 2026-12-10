@@ -113,7 +113,7 @@ pub fn commitUndo(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *const tf.Re
     // marked text joins the run, so undo after 日本 does not bring back
     // the kana it was composed from (NSTextView: one step).
     for (ops) |op| typing = typing and (op == .insert or op == .set_marked or op == .unmark);
-    e.undo.commit(b.text(), e.caret, r.changed, typing);
+    e.undo.commit(c.gpa, b.text(), e.caret, r.changed, typing);
 }
 
 pub fn updateCaretBlink(c: *Context, was_focused: bool, changed: bool, moved: bool) void {
@@ -134,7 +134,13 @@ pub fn caretVisible(c: *Context) bool {
 pub fn rehome(c: *Context, buffer: *tf.TextBuffer, id: u64) void {
     if (buffer.last_id != 0 and buffer.last_id != id and c.focus == buffer.last_id) {
         c.focus = id;
-        if (c.edits.fetchRemove(buffer.last_id)) |kv| c.edits.put(c.gpa, id, kv.value) catch {};
+        if (c.edits.fetchRemove(buffer.last_id)) |kv| {
+            const replaced = c.edits.fetchPut(c.gpa, id, kv.value) catch kv;
+            if (replaced) |value| {
+                var history = value.value.undo;
+                history.deinit(c.gpa);
+            }
+        }
     }
     buffer.last_id = id;
 }

@@ -6,21 +6,31 @@
 const std = @import("std");
 
 pub const depth = 12;
-// ponytail: snapshots hold 1 KiB; longer text keeps no history (heap snaps if it matters).
-const capacity = 1024;
+// Keep at most 12 complete snapshots of up to 64 KiB per edited field.
+const max_snapshot_bytes = 64 * 1024;
 
 const Snap = struct {
-    buf: [capacity]u8 = undefined,
-    len: u16 = 0,
-    caret: u16 = 0,
+    bytes: []u8 = &.{},
+    caret: usize = 0,
 
     pub fn text(s: *const Snap) []const u8 {
-        return s.buf[0..s.len];
+        return s.bytes;
+    }
+
+    fn set(s: *Snap, gpa: std.mem.Allocator, bytes: []const u8, caret: usize) !void {
+        s.bytes = try gpa.realloc(s.bytes, bytes.len);
+        @memcpy(s.bytes, bytes);
+        s.caret = @min(caret, bytes.len);
+    }
+
+    fn deinit(s: *Snap, gpa: std.mem.Allocator) void {
+        gpa.free(s.bytes);
+        s.* = .{};
     }
 };
 
 pub const History = struct {
-    snaps: [depth]Snap = undefined,
+    snaps: [depth]Snap = @splat(.{}),
     /// The ring's oldest state, how many there are, and which is current
     /// (counted from the oldest).
     first: usize = 0,
@@ -35,52 +45,56 @@ pub const History = struct {
         return &h.snaps[(h.first + i) % depth];
     }
 
-    fn store(s: *Snap, text: []const u8, caret: usize) void {
-        const n = @min(text.len, capacity);
-        @memcpy(s.buf[0..n], text[0..n]);
-        s.len = @intCast(n);
-        s.caret = @intCast(@min(caret, n));
+    pub fn deinit(h: *History, gpa: std.mem.Allocator) void {
+        h.discardAfter(gpa, 0);
+        h.* = .{};
     }
 
-    /// A new state after the current one; what was undone is dropped, and
-    /// the oldest when full.
-    fn push(h: *History, text: []const u8, caret: usize) void {
-        // Too long to keep: no undo, rather than undo to a cut copy.
-        if (text.len > capacity) {
-            h.count = 0;
-            h.at = 0;
-            return;
+    fn discardAfter(h: *History, gpa: std.mem.Allocator, keep: usize) void {
+        while (h.count > keep) {
+            h.count -= 1;
+            h.slot(h.count).deinit(gpa);
         }
-        if (h.count > 0) h.count = h.at + 1;
+    }
+
+    /// A new state after the current one. Discard redo and evict the oldest
+    /// state when full. A gap in recorded edits invalidates the history.
+    fn push(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize) void {
+        if (text.len > max_snapshot_bytes) return h.deinit(gpa);
+        if (h.count > 0) h.discardAfter(gpa, h.at + 1);
         if (h.count == depth) {
+            h.slot(0).deinit(gpa);
             h.first = (h.first + 1) % depth;
             h.count -= 1;
         }
-        store(h.slot(h.count), text, caret);
+        h.slot(h.count).set(gpa, text, caret) catch return h.deinit(gpa);
         h.at = h.count;
         h.count += 1;
     }
 
     /// Before an event: the text as it is now is a state (the first, or one
     /// the app set since).
-    pub fn begin(h: *History, text: []const u8, caret: usize) void {
+    pub fn begin(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize) void {
         h.restored = false;
         if (h.count == 0 or !std.mem.eql(u8, h.slot(h.at).text(), text)) {
-            h.push(text, caret);
+            h.push(gpa, text, caret);
             h.group = false;
         }
     }
 
     /// After an event: records the change, joining a run of typing.
-    pub fn commit(h: *History, text: []const u8, caret: usize, changed: bool, typing: bool) void {
+    pub fn commit(h: *History, gpa: std.mem.Allocator, text: []const u8, caret: usize, changed: bool, typing: bool) void {
         if (h.restored) return;
         if (!changed) {
             if (h.count > 0 and caret != h.slot(h.at).caret) h.group = false;
             return;
         }
         if (h.count == 0 or std.mem.eql(u8, h.slot(h.at).text(), text)) return;
-        if (typing and h.group and h.at > 0 and text.len <= capacity) store(h.slot(h.at), text, caret) else h.push(text, caret);
-        h.group = typing;
+        if (text.len > max_snapshot_bytes) return h.deinit(gpa);
+        if (typing and h.group and h.at > 0) {
+            h.slot(h.at).set(gpa, text, caret) catch return h.deinit(gpa);
+        } else h.push(gpa, text, caret);
+        h.group = h.count != 0 and typing;
     }
 
     /// The next typing joins the change just made (Vim's c, s, o: one step).
@@ -107,35 +121,56 @@ pub const History = struct {
 };
 
 test "typing is one step; undo and redo walk the states; a new change drops redo" {
+    const gpa = std.testing.allocator;
     var h: History = .{};
-    h.begin("", 0);
-    h.commit("a", 1, true, true);
-    h.begin("a", 1);
-    h.commit("ab", 2, true, true);
-    h.begin("ab", 2);
-    h.commit("", 0, true, false); // a kill
+    defer h.deinit(gpa);
+    h.begin(gpa, "", 0);
+    h.commit(gpa, "a", 1, true, true);
+    h.begin(gpa, "a", 1);
+    h.commit(gpa, "ab", 2, true, true);
+    h.begin(gpa, "ab", 2);
+    h.commit(gpa, "", 0, true, false); // a kill
     try std.testing.expectEqualStrings("ab", h.undo().?.text());
     try std.testing.expectEqualStrings("", h.undo().?.text());
     try std.testing.expect(h.undo() == null);
     try std.testing.expectEqualStrings("ab", h.redo().?.text());
-    h.begin("ab", 2);
-    h.commit("abc", 3, true, true);
+    h.begin(gpa, "ab", 2);
+    h.commit(gpa, "abc", 3, true, true);
     try std.testing.expect(h.redo() == null);
     // Text the app set is a state of its own.
-    h.begin("ls -la", 6);
+    h.begin(gpa, "ls -la", 6);
     try std.testing.expectEqualStrings("abc", h.undo().?.text());
 }
 
 test "the oldest states go when it is full" {
+    const gpa = std.testing.allocator;
     var h: History = .{};
+    defer h.deinit(gpa);
     var buf: [4]u8 = undefined;
-    h.begin("", 0);
+    h.begin(gpa, "", 0);
     for (0..depth + 5) |i| {
         const t = std.fmt.bufPrint(&buf, "{d}", .{i}) catch unreachable;
-        h.commit(t, t.len, true, false);
-        h.begin(t, t.len);
+        h.commit(gpa, t, t.len, true, false);
+        h.begin(gpa, t, t.len);
     }
     var n: usize = 0;
     while (h.undo() != null) n += 1;
     try std.testing.expectEqual(@as(usize, depth - 1), n);
+}
+
+test "long UTF-8 edits retain complete states for undo and redo" {
+    const gpa = std.testing.allocator;
+    var h: History = .{};
+    defer h.deinit(gpa);
+    const units: [600][2]u8 = @splat(.{ 0xc3, 0xa9 });
+    const original = std.mem.asBytes(&units);
+    const edited = original.* ++ .{'x'};
+    h.begin(gpa, original, original.len);
+    h.commit(gpa, &edited, edited.len, true, true);
+    const before = h.undo() orelse return error.MissingUndo;
+    try std.testing.expectEqualStrings(original, before.text());
+    try std.testing.expectEqual(original.len, before.caret);
+    const after = h.redo() orelse return error.MissingRedo;
+    try std.testing.expectEqualStrings(&edited, after.text());
+    try std.testing.expectEqual(edited.len, after.caret);
 }

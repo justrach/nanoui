@@ -330,6 +330,8 @@ pub const Context = struct {
         c.scrollbars.deinit(c.gpa);
         c.focusable_ids.deinit(c.gpa);
         c.last_focusable_ids.deinit(c.gpa);
+        var edits = c.edits.valueIterator();
+        while (edits.next()) |edit| edit.undo.deinit(c.gpa);
         c.edits.deinit(c.gpa);
         c.scroll_max.deinit(c.gpa);
         c.scroll_follow.deinit(c.gpa);
