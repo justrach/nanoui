@@ -83,6 +83,7 @@ pub const Window = struct {
     pub fn close(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        const share = @import("share_text.zig").ownerClosed(self);
         self.wanted = false;
         const app = self.app;
         app.arrange();
@@ -91,6 +92,7 @@ pub const Window = struct {
         self.surface = null;
         app.removeWindow(self);
         app.gpa.destroy(self);
+        if (share) |completion| completion.call();
     }
 
     /// On screen, over the windows shown before it.

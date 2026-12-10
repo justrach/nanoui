@@ -294,6 +294,7 @@ pub fn poll(timeout_ms: c_int) void {
         ident_source => if (sources.get(@intFromPtr(data))) |s| s.fire(s, events),
         else => {},
     }
+    @import("share_text.zig").drain();
     if (frame_due) {
         frame_due = false;
         if (on_frame) |f| f();
