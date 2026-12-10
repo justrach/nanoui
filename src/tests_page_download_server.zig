@@ -1,4 +1,4 @@
-//! Loopback HTTP attachment fixture for the hidden WKWebView and WebKitGTK tests.
+//! Loopback HTTP attachments for the hidden native webview tests.
 const std = @import("std");
 const testing = std.testing;
 
@@ -12,12 +12,16 @@ pub const AttachmentServer = struct {
     raw_hits: std.atomic.Value(u32) = .init(0),
     dl_hits: std.atomic.Value(u32) = .init(0),
     finish_truncated: std.Io.Event = .unset,
+    interrupted_hits: std.atomic.Value(u32) = .init(0),
+    interrupted_sent: std.atomic.Value(bool) = .init(false),
+    finish_interrupted: std.Io.Event = .unset,
     mu: std.Io.Mutex = .init,
     conns: std.ArrayList(std.Io.net.Stream) = .empty,
     workers: std.ArrayList(std.Thread) = .empty,
     thread: ?std.Thread = null,
 
     pub const truncated_route = "/truncated";
+    pub const interrupted_route = "/interrupted";
     pub const raw_route = "/raw.bin";
     /// A page whose two iframes load `raw_route` and `/dl`.
     pub const frames_route = "/frames";
@@ -37,6 +41,7 @@ pub const AttachmentServer = struct {
     pub fn deinit(self: *AttachmentServer) void {
         self.stop.store(true, .release);
         self.releaseTruncated();
+        self.releaseInterrupted();
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
         if (addr.connect(testing.io, .{ .mode = .stream })) |st| st.close(testing.io) else |_| {}
         if (self.thread) |t| t.join();
@@ -52,6 +57,10 @@ pub const AttachmentServer = struct {
 
     pub fn releaseTruncated(self: *AttachmentServer) void {
         self.finish_truncated.set(testing.io);
+    }
+
+    pub fn releaseInterrupted(self: *AttachmentServer) void {
+        self.finish_interrupted.set(testing.io);
     }
 
     fn removeConn(self: *AttachmentServer, st: std.Io.net.Stream) void {
@@ -109,6 +118,10 @@ pub const AttachmentServer = struct {
         }
         const req = rbuf[0..used];
         if (req.len == 0 or self.stop.load(.acquire)) return;
+        if (std.mem.startsWith(u8, req, "GET " ++ interrupted_route ++ " ")) {
+            self.interruptAttachment(st, req);
+            return;
+        }
         const truncated = std.mem.startsWith(u8, req, "GET " ++ truncated_route ++ " ");
         // Bytes no engine shows, without an attachment header.
         const raw = std.mem.startsWith(u8, req, "GET " ++ raw_route ++ " ");
@@ -140,5 +153,39 @@ pub const AttachmentServer = struct {
             wr.interface.print("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n{s}", .{ body.len, body }) catch return;
             wr.interface.flush() catch {};
         }
+    }
+
+    /// Give the engine a real attachment to intercept and hold the origin
+    /// until the host has observed bytes. The retry can resume at the
+    /// boundary or restart with the full attachment.
+    fn interruptAttachment(self: *AttachmentServer, st: std.Io.net.Stream, req: []const u8) void {
+        var buffer: [1024]u8 = undefined;
+        var writer = st.writer(testing.io, &buffer);
+        const out = &writer.interface;
+        const headers = "Content-Type: application/octet-stream\r\n" ++
+            "Content-Disposition: attachment; filename=\"interrupted.bin\"\r\n" ++
+            "Accept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n";
+        const len = self.payload.len;
+        const retry = self.interrupted_hits.fetchAdd(1, .acq_rel) != 0;
+        var range_buf: [64]u8 = undefined;
+        const range = std.fmt.bufPrint(&range_buf, "\r\nrange: bytes={d}-", .{len}) catch unreachable;
+        if (retry and std.ascii.findIgnoreCase(req, range) != null) {
+            out.print("HTTP/1.1 206 Partial Content\r\n{s}Content-Length: {d}\r\nContent-Range: bytes {d}-{d}/{d}\r\n\r\n", .{
+                headers, len, len, len * 2 - 1, len * 2,
+            }) catch return;
+        } else {
+            out.print("HTTP/1.1 200 OK\r\n{s}Content-Length: {d}\r\n\r\n", .{ headers, len * 2 }) catch return;
+            out.writeAll(self.payload) catch return;
+        }
+        if (retry) {
+            out.splatByteAll('R', len) catch return;
+            out.flush() catch {};
+            return;
+        }
+        out.flush() catch return;
+        self.finish_interrupted.waitUncancelable(testing.io);
+        if (self.stop.load(.acquire)) return;
+        st.shutdown(testing.io, .both) catch return;
+        self.interrupted_sent.store(true, .release);
     }
 };

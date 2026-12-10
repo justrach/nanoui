@@ -2,8 +2,9 @@
 //! a fresh, private directory beside the chosen destination. The engine is
 //! given an unused path inside it, so an existing destination survives until
 //! the transfer finishes and one rename replaces it. Shared by WKWebView
-//! (`page_webkit_download.zig`) and WebKitGTK (`linux/page_download.zig`).
+//! (`page_webkit_download.zig`) WebKitGTK (`linux/page_download.zig`), and WebView2.
 const std = @import("std");
+const is_windows = @import("builtin").os.tag == .windows;
 
 pub const Staging = struct {
     pub const prefix = ".nanoui-download-";
@@ -15,7 +16,7 @@ pub const Staging = struct {
     path: [:0]u8,
 
     pub fn create(gpa: std.mem.Allocator, io: std.Io, final: []const u8) !Staging {
-        if (final.len == 0 or !std.unicode.utf8ValidateSlice(final) or std.mem.indexOfScalar(u8, final, 0) != null or final[final.len - 1] == '/')
+        if (final.len == 0 or !std.unicode.utf8ValidateSlice(final) or std.mem.indexOfScalar(u8, final, 0) != null or std.fs.path.isSep(final[final.len - 1]))
             return error.InvalidPath;
         const parent = try std.Io.Dir.cwd().openDir(io, std.fs.path.dirname(final) orelse ".", .{});
         errdefer parent.close(io);
@@ -29,7 +30,7 @@ pub const Staging = struct {
         errdefer gpa.free(path);
         // The engine needs an unused pathname. Retain the directories so commit
         // and cleanup stay anchored even if a destination symlink changes.
-        try parent.createDir(io, &name, .fromMode(0o700));
+        try parent.createDir(io, &name, if (is_windows) .default_dir else .fromMode(0o700));
         errdefer parent.deleteDir(io, &name) catch {};
         const dir = try parent.openDir(io, &name, .{ .follow_symlinks = false });
         return .{ .parent = parent, .dir = dir, .name = name, .path = path };
@@ -46,12 +47,18 @@ pub const Staging = struct {
         gpa.free(stage.path);
     }
 
+    pub fn size(stage: Staging, io: std.Io) !u64 {
+        return (try stage.dir.statFile(io, payload, .{})).size;
+    }
+
     pub fn install(stage: Staging, io: std.Io, final: []const u8) !void {
         try stage.dir.rename(payload, stage.parent, std.fs.path.basename(final), io);
     }
 };
 
 test "download staging stays with the original destination when its parent link changes" {
+    // Creating directory symlinks on Windows depends on the runner's privileges.
+    if (is_windows) return error.SkipZigTest;
     const io = std.testing.io;
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
@@ -93,4 +100,26 @@ test "download staging leaves nothing behind, partial files included" {
     var entries = dir.iterate();
     try std.testing.expectEqual(null, try entries.next(io));
     try std.testing.expectError(error.InvalidPath, Staging.create(gpa, io, ""));
+}
+
+test "download staging keeps the old file until the staged payload is installed" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(base);
+    const final = try std.fs.path.join(gpa, &.{ base, "export ü" });
+    defer gpa.free(final);
+    try tmp.dir.writeFile(io, .{ .sub_path = "export ü", .data = "previous" });
+    const stage = try Staging.create(gpa, io, final);
+    defer stage.deinit(gpa, io);
+    try stage.dir.writeFile(io, .{ .sub_path = Staging.payload, .data = "download" });
+    const original = try tmp.dir.readFileAlloc(io, "export ü", gpa, .limited(128));
+    defer gpa.free(original);
+    try std.testing.expectEqualStrings("previous", original);
+    try stage.install(io, final);
+    const installed = try tmp.dir.readFileAlloc(io, "export ü", gpa, .limited(128));
+    defer gpa.free(installed);
+    try std.testing.expectEqualStrings("download", installed);
 }

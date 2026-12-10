@@ -176,7 +176,31 @@ jobs:
       - run: New-Item -ItemType Directory -Force -Path \tmp | Out-Null
       # Run directly, each test named (Direct3D's says whether it ran or skipped).
       - run: zig build test-bin --prefix zig-out/windows
+      - name: Set up WebView2 for the download fixture
+        shell: pwsh
+        run: |
+          $sdk = Join-Path $env:RUNNER_TEMP 'webview2-sdk.zip'
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4191.47/microsoft.web.webview2.1.0.4191.47.nupkg' -OutFile $sdk
+          if ((Get-FileHash $sdk -Algorithm SHA256).Hash -ne 'f492bbf547d0da329553b6727435b677579b1e9f91cc9e4a1ad029366d5f23d0') {
+            throw 'Unexpected WebView2 SDK checksum'
+          }
+          $files = Join-Path $env:RUNNER_TEMP 'webview2-sdk'
+          Expand-Archive -Path $sdk -DestinationPath $files
+          Copy-Item (Join-Path $files 'build/native/x64/WebView2Loader.dll') 'zig-out/windows/bin'
+          $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $keys = @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client",
+                    "HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client")
+          $runtime = $keys | ForEach-Object { Get-ItemPropertyValue $_ -Name pv -ErrorAction SilentlyContinue } |
+            Where-Object { $_ -and $_ -ne '0.0.0.0' }
+          if (-not $runtime) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $process = Start-Process $setup -ArgumentList '/silent', '/install' -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "WebView2 setup failed ($($process.ExitCode))" }
+          }
       - run: zig-out/windows/bin/nanoui-tests.exe
+        env:
+          NANOUI_TEST_WEBVIEW2_DOWNLOAD: '1'
       - run: zig build test-gallery
       - run: zig build test-nui
       - name: nui makes an app that builds, passes its test and renders

@@ -154,6 +154,8 @@ const FakeView = struct {
     filter_kinds_hr: HRESULT = wv.S_OK,
     add_resource_hr: HRESULT = wv.S_OK,
     navigates: usize = 0,
+    nav_start_token: ?i64 = null,
+    downloads_queries: usize = 0,
     const vtable = table();
     fn table() [124]*const anyopaque {
         var t: [124]*const anyopaque = @splat(&unexpected);
@@ -162,6 +164,10 @@ const FakeView = struct {
         t[2] = &release;
         t[3] = &settings;
         t[5] = &navigate;
+        t[7] = &addNavigationStarting;
+        t[8] = &remove;
+        t[15] = &unavailableHandler;
+        t[34] = &unavailableHandler;
         t[55] = &addResource;
         t[56] = &remove;
         t[57] = &filter;
@@ -173,6 +179,7 @@ const FakeView = struct {
     }
     fn qi(c: *Com, iid: *const wv.Guid, out: *?*anyopaque) callconv(.winapi) HRESULT {
         const f = self(c);
+        if (std.meta.eql(iid.*, @import("webview2_download.zig").iid_webview4)) f.downloads_queries += 1;
         if (std.meta.eql(iid.*, wv.iid_webview2_22) and f.has_v22) {
             f.refs += 1;
             out.* = c;
@@ -206,6 +213,14 @@ const FakeView = struct {
         if (f.add_resource_hr < 0) return f.add_resource_hr;
         if (token) |t| t.* = 1;
         return wv.S_OK;
+    }
+    fn addNavigationStarting(c: *Com, _: *Com, token: ?*i64) callconv(.winapi) HRESULT {
+        const value = self(c).nav_start_token orelse return -1;
+        if (token) |out| out.* = value;
+        return wv.S_OK;
+    }
+    fn unavailableHandler(_: *Com, _: *Com, _: ?*i64) callconv(.winapi) HRESULT {
+        return -1;
     }
     fn remove(_: *Com, _: i64) callconv(.winapi) HRESULT {
         return wv.S_OK;
@@ -385,6 +400,27 @@ test "WebView2: controllerReady blocks page when add_WebResourceRequested fails"
     try testing.expectEqual(@as(usize, 1), host.errors);
     try testing.expectEqual(@as(u32, 1), ctl.refs);
     try testing.expectEqual(@as(u32, 1), view.refs);
+}
+
+test "WebView2 downloads require a navigation handler and accept its zero token" {
+    const types = @import("../window_types.zig");
+    const Fixture = struct {
+        fn decide(_: ?*anyopaque, _: types.PageDownloadRequest, _: *types.PageDownloadDestination) void {}
+    };
+    for ([_]?i64{ null, 0 }) |token| {
+        var host = try Host.init();
+        const p = try host.makePage(false);
+        var view: FakeView = .{ .nav_start_token = token };
+        var ctl: FakeCtl = .{ .view = &view };
+        defer host.app.destroy();
+        p.queue.options.download = .{ .decide_destination = Fixture.decide };
+        p.controllerReady(&ctl.com);
+        try testing.expectEqual(token, p.token_nav_start);
+        try testing.expectEqual(@as(usize, if (token == null) 0 else 1), view.downloads_queries);
+        try testing.expect(p.filter_blocked);
+        try testing.expectEqual(@as(usize, 1), host.errors);
+        try testing.expectEqual(@as(usize, 0), view.navigates);
+    }
 }
 
 test "WebView2: ResourceRequested fails closed with 403 on COM/UTF-16/OOM failures" {
