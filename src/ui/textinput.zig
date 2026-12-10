@@ -44,6 +44,8 @@ pub const Queue = struct {
     arena: std.heap.ArenaAllocator,
     /// Inside `keyDown:`: operations wait for the end of the event.
     collecting: bool = false,
+    /// True when AppKit actually handled the event (text/marked/known command).
+    handled: bool = false,
     /// The focused field as the operations waiting leave it. An input
     /// method sets its text and asks about it in the same event (where the
     /// composition is, what is selected): the answers are this, not the
@@ -142,12 +144,17 @@ pub fn flush(s: *Surface) void {
 /// had the focus to receive it.
 pub fn interpret(s: *Surface, event: objc.Object) bool {
     if (s.ctx.focused_text == null) return false;
+    const tok = s.token();
+    const was_composing = composing(s);
+    s.text_queue.handled = false;
     s.text_queue.collecting = true;
     const arr = objc.msg(objc.Object, objc.class("NSArray"), "arrayWithObject:", .{event});
     objc.msg(void, s.nsview, "interpretKeyEvents:", .{arr});
+    if (!Surface.alive(tok)) return true;
     s.text_queue.collecting = false;
+    const ok = s.text_queue.handled or was_composing or composing(s);
     flush(s);
-    return true;
+    return if (Surface.alive(tok)) ok else true;
 }
 
 fn stringOf(obj: objc.Object) []const u8 {
@@ -173,12 +180,14 @@ fn insertText(obj: objc.Object, _: objc.SEL, str: objc.Object, replacement: NSRa
     const t = stringOf(str);
     // Control characters arrive as commands, not text.
     if (t.len == 1 and (t[0] < 0x20 or t[0] == 0x7f)) return;
+    s.text_queue.handled = true;
     selectReplacement(s, replacement);
     push(s, .{ .insert = dupe(s, t) });
 }
 
 fn setMarkedText(obj: objc.Object, _: objc.SEL, str: objc.Object, sel: NSRange, replacement: NSRange) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
+    s.text_queue.handled = true;
     selectReplacement(s, replacement);
     const t = dupe(s, stringOf(str));
     const loc: cf.CFIndex = if (sel.location == not_found) 0 else @intCast(@min(sel.location, t.len * 2));
@@ -190,6 +199,7 @@ fn setMarkedText(obj: objc.Object, _: objc.SEL, str: objc.Object, sel: NSRange, 
 
 fn unmarkText(obj: objc.Object, _: objc.SEL) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
+    s.text_queue.handled = true;
     push(s, .unmark);
 }
 
@@ -335,11 +345,13 @@ const commands = .{
 fn doCommand(obj: objc.Object, _: objc.SEL, sel: objc.SEL) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
     const name = std.mem.span(sel_getName(sel));
+    s.text_queue.handled = true;
     if (std.mem.eql(u8, name, "undo:")) return undoAction(obj, sel, null);
     if (std.mem.eql(u8, name, "redo:")) return redoAction(obj, sel, null);
     inline for (commands) |entry| {
         if (std.mem.eql(u8, name, entry[0])) return push(s, .{ .command = entry[1] });
     }
+    s.text_queue.handled = false;
 }
 
 /// An Edit-menu action with no field focused is offered to the view as its

@@ -70,11 +70,13 @@ pub fn keyPress(s: *Surface, keyval: c_uint, state: c_uint, e: ?*gtk.Event) bool
         .tab => ui.Shortcut.tab,
         .escape => ui.Shortcut.escape,
         .enter => ui.Shortcut.enter,
+        .page_up => ui.Shortcut.page_up,
+        .page_down => ui.Shortcut.page_down,
         else => null,
     } else null;
     const cp: u21 = @intCast(g.gdk_keyval_to_unicode(keyval));
     const base: u21 = special orelse if (cp < 128) std.ascii.toLower(@intCast(cp)) else cp;
-    if (base != 0 and (ctrl or alt or (special != null and (base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.tab or base == ui.Shortcut.escape)))) {
+    if (base != 0 and (ctrl or alt or (special != null and (base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.page_up or base == ui.Shortcut.page_down or base == ui.Shortcut.tab or base == ui.Shortcut.escape)))) {
         const sc: ui.Shortcut = .{ .key = base, .ctrl = ctrl, .alt = alt, .shift = in.shift };
         if (s.window.app.accelerator(sc)) return true;
         if (ctrl and s.ctx.focused_text != null and editShortcut(s, base)) return true;
