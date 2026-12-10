@@ -39,6 +39,8 @@ jobs:
       - run: node tools/web/parity.mjs
       - run: zig build web-demo -j1
       - run: node tools/web/browser.mjs
+      - run: node tools/web/picker_browser.mjs
+      - run: node tools/web/capabilities_browser.mjs
 
   lean-proofs:
     runs-on: ubuntu-24.04

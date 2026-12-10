@@ -46,8 +46,9 @@ dispatch, idle frame behavior, resize, renderer recovery, and teardown.
 | Pointer, wheel, pinch and keyboard input | A document canvas wires listeners through the browser host. An offscreen worker receives these events from the page that transferred the canvas. |
 | Accessibility tree and text composition | The document host projects semantic controls into the DOM. An offscreen canvas has no document to own these controls. |
 | File selection | The document host can open the browser picker. The Zig bridge reads bounded bytes and JavaScript callers can read the selected file incrementally. A picker selection does not provide a native filesystem path. |
-| Clipboard, external file drops and persistence | The semantic editor handles text-field clipboard events. General clipboard access, external file drops and application persistence belong to the embedding page. Respect browser permission and user-gesture requirements. |
+| Clipboard, external file drops and persistence | The semantic editor handles text-field clipboard events. General clipboard access, external file drops and application persistence belong to the embedding page; [capabilities.js](../src/web/capabilities.js) provides explicit opt-in helpers (`bindFileDrop`, `createClipboard`, `createStorage`) that enforce size/quota limits and user-gesture checks without touching filesystem paths. |
 
-The browser fixture drives the page and worker paths separately. Passing
-pointer input in a worker does not establish that it owns a DOM keyboard
-target, text composition, or a file dialog.
+The browser fixtures exercise page and worker hosts separately:
+- `node tools/web/browser.mjs`: counter rendering, idle frame behavior, resize, device loss, and Worker canvas lifecycle.
+- `node tools/web/picker_browser.mjs`: `collection-picker` IME composition, ARIA listbox/combobox semantics, scoped editor clipboard, and bounded file picker (`WebGPU` + `Canvas 2D`).
+- `node tools/web/capabilities_browser.mjs`: [capabilities_probe.zig](../tools/web/capabilities_probe.zig) verifying bounded `bindFileDrop`, gesture-gated `createClipboard`, quota-checked `createStorage` across reloads, and Worker non-ownership (`WebGPU` + `Canvas 2D`). Passing pointer input in a worker does not establish that it owns a DOM keyboard target, text composition, clipboard, storage, or a file dialog.

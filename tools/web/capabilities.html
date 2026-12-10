@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>nanoui capabilities probe</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; width: 100%; height: 100%; font: 14px system-ui; background: var(--nanoui-background, #f5f5f7); }
+  body { display: flex; flex-direction: column; }
+  .bar { display: flex; gap: 6px; padding: 8px; flex-wrap: wrap; }
+  canvas { display: block; flex: 1; width: 100%; min-height: 0; }
+</style>
+<div class="bar">
+  <button id="copy-note" type="button">Copy note</button>
+  <button id="paste-note" type="button">Paste note</button>
+  <button id="save-count" type="button">Save count</button>
+  <button id="save-oversized" type="button">Save oversized</button>
+  <button id="clear-storage" type="button">Clear storage</button>
+</div>
+<canvas id="canvas" tabindex="0" aria-label="capabilities canvas"></canvas>
+<script type="module">
+import { start } from './nanoui.js';
+import { bindFileDrop, createClipboard, createStorage } from './capabilities.js';
+
+const encoder = new TextEncoder();
+
+function withUtf8(exports, text, fn) {
+  const bytes = encoder.encode(String(text));
+  if (bytes.length === 0) return fn(0, 0);
+  const ptr = exports.cap_alloc(bytes.length);
+  if (!ptr) return fn(0, 0);
+  try {
+    new Uint8Array(exports.memory.buffer, ptr, bytes.length).set(bytes);
+    return fn(ptr, bytes.length);
+  } finally {
+    exports.cap_free(ptr, bytes.length);
+  }
+}
+
+const canvas = document.querySelector('canvas');
+const runtime = await start({
+  canvas,
+  url: './capabilities-probe.wasm',
+  cpuFallback: true,
+  semantics: true,
+  themeRoot: document.documentElement,
+  onError: console.error,
+});
+window.nanoui = runtime;
+
+const dropState = { offers: 0, lastResult: null };
+const dropBinding = bindFileDrop(canvas, {
+  maxBytes: 256,
+  maxFiles: 2,
+  onOffer() {
+    dropState.offers++;
+    runtime.exports.cap_on_drop_hover(1);
+    return true;
+  },
+  onCancel() {
+    runtime.exports.cap_on_drop_hover(0);
+  },
+  onDrop(res) {
+    dropState.lastResult = res;
+    if (res.ok) {
+      const first = res.files[0];
+      withUtf8(runtime.exports, first.name, (np, nl) => {
+        runtime.exports.cap_on_drop_result(1, 0, 0, np, nl, first.bytes.length);
+      });
+    } else {
+      withUtf8(runtime.exports, res.reason, (ep, el) => {
+        runtime.exports.cap_on_drop_result(0, ep, el, 0, 0, 0);
+      });
+    }
+  },
+});
+
+const clipboard = createClipboard(document, { maxBytes: 32 });
+const storage = createStorage(() => window.localStorage, { prefix: 'nanoui-cap:', maxBytes: 32, maxTotalBytes: 48 });
+
+const loaded = storage.get('count');
+if (loaded.ok && loaded.value != null) {
+  const n = Number.parseInt(loaded.value, 10);
+  if (Number.isFinite(n)) runtime.exports.cap_on_storage(n, 1, 0, 0);
+} else if (!loaded.ok) {
+  withUtf8(runtime.exports, loaded.reason, (ep, el) => runtime.exports.cap_on_storage(0, 0, ep, el));
+}
+
+async function doWriteClip(text) {
+  const res = await clipboard.writeText(text);
+  if (res.ok) runtime.exports.cap_on_clipboard(1, 1, 0, 0, 0, 0);
+  else withUtf8(runtime.exports, res.reason, (ep, el) => runtime.exports.cap_on_clipboard(1, 0, ep, el, 0, 0));
+  return res;
+}
+
+async function doReadClip() {
+  const res = await clipboard.readText();
+  if (res.ok) withUtf8(runtime.exports, res.text, (tp, tl) => runtime.exports.cap_on_clipboard(0, 1, 0, 0, tp, tl));
+  else withUtf8(runtime.exports, res.reason, (ep, el) => runtime.exports.cap_on_clipboard(0, 0, ep, el, 0, 0));
+  return res;
+}
+
+function doSave(key, value) {
+  const res = storage.set(key, value);
+  if (res.ok) runtime.exports.cap_on_storage(0, 0, 0, 0);
+  else withUtf8(runtime.exports, res.reason, (ep, el) => runtime.exports.cap_on_storage(0, 0, ep, el));
+  return res;
+}
+
+document.getElementById('copy-note').onclick = () => doWriteClip('from wasm cap');
+document.getElementById('paste-note').onclick = () => doReadClip();
+document.getElementById('save-count').onclick = () => doSave('count', String(runtime.exports.cap_count()));
+document.getElementById('save-oversized').onclick = () => doSave('note', 'x'.repeat(64));
+document.getElementById('clear-storage').onclick = () => {
+  const res = storage.clear();
+  if (res.ok) runtime.exports.cap_on_storage(0, 1, 0, 0);
+  else withUtf8(runtime.exports, res.reason, (ep, el) => runtime.exports.cap_on_storage(0, 0, ep, el));
+};
+
+window.nanouiCaps = {
+  dropState,
+  detachDrop: () => dropBinding.detach(),
+  writeClipDirect: text => doWriteClip(text),
+  readClipDirect: () => doReadClip(),
+  readStorage: key => storage.get(key),
+  writeStorage: (key, val) => doSave(key, val),
+};
+</script>
+</html>
