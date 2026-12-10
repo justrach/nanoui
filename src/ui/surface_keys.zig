@@ -209,7 +209,7 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
     in.key = keyOf(code);
     var buf: [64]u8 = undefined;
     var n: usize = 0;
-    if (in.key == null and !in.cmd and !in.ctrl) {
+    if (in.key == null and !in.cmd and !in.ctrl and s.ctx.focused_text == null) {
         const chars = objc.fromNSString(objc.msg(?objc.Object, event, "characters", .{}));
         // Printable text only: no controls, no function keys (U+F700…).
         var i: usize = 0;

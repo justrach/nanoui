@@ -357,10 +357,12 @@ fn handle(s: *Surface, key: objc.Object) bool {
         .tab => ui.Shortcut.tab,
         .escape => ui.Shortcut.escape,
         .enter => ui.Shortcut.enter,
+        .page_up => ui.Shortcut.page_up,
+        .page_down => ui.Shortcut.page_down,
         else => 0,
     } else firstChar(objc.fromNSString(objc.msg(?objc.Object, key, "charactersIgnoringModifiers", .{})));
     // As on the Mac: combinations, and the keys that move between things.
-    const moves = base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.tab or base == ui.Shortcut.escape;
+    const moves = base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.page_up or base == ui.Shortcut.page_down or base == ui.Shortcut.tab or base == ui.Shortcut.escape;
     if (base != 0 and (in.cmd or in.ctrl or (in.alt and !focused) or moves)) {
         const sc: ui.Shortcut = .{ .key = base, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift };
         @import("scenes.zig").noteActive(s.window);

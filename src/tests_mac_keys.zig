@@ -1,0 +1,156 @@
+//! macOS hidden-window tests verifying unclaimed AppKit key-down delivery
+//! (Page Up / Page Down, Shift/Option modifiers, repeat, no key-up action)
+//! and IME/command exclusion while a text field holds focus.
+const std = @import("std");
+const testing = std.testing;
+const objc = @import("objc.zig");
+const ui = @import("ui/ui.zig");
+const input = @import("ui/input.zig");
+const textinput = @import("ui/textinput.zig");
+const App = @import("app.zig").App;
+
+const NSRange = extern struct {
+    location: objc.NSUInteger,
+    length: objc.NSUInteger,
+};
+
+fn makeApp(gpa: std.mem.Allocator) !*App {
+    const app = try gpa.create(App);
+    app.* = .{
+        .gpa = gpa,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .nsapp = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{}),
+        .delegate = objc.msg(objc.Object, objc.class("NSObject"), "new", .{}),
+        .flags = .{ .hidden = true },
+    };
+    return app;
+}
+
+fn freeApp(app: *App) void {
+    app.running = false;
+    while (app.windows.items.len > 0) app.windows.items[app.windows.items.len - 1].close();
+    app.windows.deinit(app.gpa);
+    objc.release(app.delegate);
+    app.gpa.destroy(app);
+}
+
+fn keyEventOf(kind: objc.NSUInteger, code: u16, flags: objc.NSUInteger, chars: []const u8, ign: []const u8, repeat: objc.BOOL) objc.Object {
+    return objc.msg(objc.Object, objc.class("NSEvent"), "keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:", .{
+        kind, objc.CGPoint{}, flags, @as(f64, 0), @as(objc.NSInteger, 0), @as(?objc.Object, null), objc.nsString(chars), objc.nsString(ign), repeat, code,
+    });
+}
+
+const shift_flag: objc.NSUInteger = 1 << 17;
+const alt_flag: objc.NSUInteger = 1 << 19;
+
+test "unclaimed PageUp and PageDown reach a focused text view on key-down, repeat, and not key-up" {
+    const View = struct {
+        text: ui.TextBuffer = .{},
+        actions: usize = 0,
+        repeats: usize = 0,
+        last_key: ?input.Key = null,
+        saw_shift: bool = false,
+        saw_alt: bool = false,
+
+        fn render(v: *@This(), c: *ui.Context) void {
+            if (c.input.key) |k| if (k == .page_up or k == .page_down) {
+                v.actions += 1;
+                v.last_key = k;
+                if (c.input.repeat) v.repeats += 1;
+                if (c.input.shift) v.saw_shift = true;
+                if (c.input.alt) v.saw_alt = true;
+            };
+            _ = ui.textArea(c, &v.text, .{});
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: View = .{};
+    defer state.text.deinit();
+    state.text.set("hello");
+    state.text.focus();
+    const w = try app.newWindow(.{ .title = "unclaimed page keys", .width = 320, .height = 200, .visible = false, .content = .{ .view = .init(&state, View.render) } });
+    const surface = w.surface.?;
+    surface.frame();
+    try testing.expect(surface.ctx.focused_text != null);
+
+    // Unmodified PageUp: down, repeat, then up (no action on release).
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 116, 0, "\u{F72C}", "\u{F72C}", objc.NO)});
+    try testing.expectEqual(@as(usize, 1), state.actions);
+    try testing.expectEqual(@as(?input.Key, .page_up), state.last_key);
+    try testing.expectEqual(@as(usize, 0), state.repeats);
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 116, 0, "\u{F72C}", "\u{F72C}", objc.YES)});
+    try testing.expectEqual(@as(usize, 2), state.actions);
+    try testing.expectEqual(@as(usize, 1), state.repeats);
+    objc.msg(void, surface.nsview, "keyUp:", .{keyEventOf(11, 116, 0, "\u{F72C}", "\u{F72C}", objc.NO)});
+    try testing.expectEqual(@as(usize, 2), state.actions);
+
+    // Shift+PageUp -> pageUpAndModifySelection: (unclaimed by commands) falls through.
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 116, shift_flag, "\u{F72C}", "\u{F72C}", objc.NO)});
+    try testing.expectEqual(@as(usize, 3), state.actions);
+    try testing.expect(state.saw_shift);
+
+    // PageDown down, repeat, up, plus Option+PageDown -> pageDown:.
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 121, 0, "\u{F72D}", "\u{F72D}", objc.NO)});
+    try testing.expectEqual(@as(usize, 4), state.actions);
+    try testing.expectEqual(@as(?input.Key, .page_down), state.last_key);
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 121, 0, "\u{F72D}", "\u{F72D}", objc.YES)});
+    try testing.expectEqual(@as(usize, 5), state.actions);
+    try testing.expectEqual(@as(usize, 2), state.repeats);
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 121, alt_flag, "\u{F72D}", "\u{F72D}", objc.NO)});
+    try testing.expectEqual(@as(usize, 6), state.actions);
+    try testing.expect(state.saw_alt);
+    objc.msg(void, surface.nsview, "keyUp:", .{keyEventOf(11, 121, 0, "\u{F72D}", "\u{F72D}", objc.NO)});
+    try testing.expectEqual(@as(usize, 6), state.actions);
+    try testing.expectEqualStrings("hello", state.text.text());
+}
+
+test "recognized AppKit editing commands and IME composition still return handled from interpret" {
+    const View = struct {
+        text: ui.TextBuffer = .{},
+        raw_fallthrough: usize = 0,
+
+        fn render(v: *@This(), c: *ui.Context) void {
+            if (c.input.key != null or c.input.chars.len > 0) v.raw_fallthrough += 1;
+            _ = ui.textField(c, &v.text, .{});
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: View = .{};
+    defer state.text.deinit();
+    state.text.set("ab");
+    state.text.focus();
+    state.text.want_caret = 2;
+    const w = try app.newWindow(.{ .title = "handled commands", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
+    const surface = w.surface.?;
+    surface.frame();
+    state.raw_fallthrough = 0;
+
+    // Backspace command (`deleteBackward:`) is handled and never double-delivered as raw Key.backspace.
+    try testing.expect(textinput.interpret(surface, keyEventOf(10, 51, 0, "\x08", "\x08", objc.NO)));
+    try testing.expectEqualStrings("a", state.text.text());
+    try testing.expectEqual(@as(usize, 0), state.raw_fallthrough);
+
+    // Character insertion (`insertText:replacementRange:`) is handled and not duplicated in `in.chars`.
+    try testing.expect(textinput.interpret(surface, keyEventOf(10, 7, 0, "x", "x", objc.NO)));
+    try testing.expectEqualStrings("ax", state.text.text());
+    try testing.expectEqual(@as(usize, 0), state.raw_fallthrough);
+
+    // Active IME composition always returns handled from `interpret` even for unclaimed keys.
+    objc.msg(void, surface.nsview, "setMarkedText:selectedRange:replacementRange:", .{
+        objc.nsString("e"),
+        NSRange{ .location = 1, .length = 0 },
+        NSRange{ .location = std.math.maxInt(objc.NSUInteger), .length = 0 },
+    });
+    try testing.expect(textinput.composing(surface));
+    try testing.expect(textinput.interpret(surface, keyEventOf(10, 121, 0, "\u{F72D}", "\u{F72D}", objc.NO)));
+    objc.msg(void, surface.nsview, "unmarkText", .{});
+    try testing.expect(!textinput.composing(surface));
+    try testing.expectEqual(@as(usize, 0), state.raw_fallthrough);
+}

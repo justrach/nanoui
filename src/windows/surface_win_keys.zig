@@ -141,11 +141,13 @@ pub fn keyDown(self: *Surface, vk: u32, repeat: bool) bool {
         .tab => S.tab,
         .escape => S.escape,
         .enter => S.enter,
+        .page_up => S.page_up,
+        .page_down => S.page_down,
         else => null,
     } else null;
     // Letters and digits by their virtual key; other characters come as WM_CHAR.
     const base: u21 = special orelse names.letter(vk);
-    const offer = base != 0 and (ctrl or alt or base == S.up or base == S.down or base == S.tab or base == S.escape);
+    const offer = base != 0 and (ctrl or alt or base == S.up or base == S.down or base == S.page_up or base == S.page_down or base == S.tab or base == S.escape);
     if (offer) {
         const sc: S = .{ .key = base, .ctrl = ctrl, .alt = alt, .shift = in.shift };
         if (self.window.app.accelerator(sc)) return true;
