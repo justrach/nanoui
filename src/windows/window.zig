@@ -268,6 +268,7 @@ pub const Window = struct {
 
     fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi) w.LRESULT {
         const self = of(hwnd) orelse return w.DefWindowProcW(hwnd, msg, wp, lp);
+        if (@import("automation.zig").message(self, msg, wp, lp)) |result| return result;
         if (msg == w.WM_DESTROY) {
             _ = w.SetWindowLongPtrW(hwnd, w.GWLP_USERDATA, 0);
             self.finish();

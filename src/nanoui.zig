@@ -301,6 +301,7 @@ test {
             // desktop of its own.
             _ = @import("windows/task_dialog.zig");
             _ = @import("windows/tests_task_dialog.zig");
+            _ = @import("windows/automation.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
