@@ -41,7 +41,7 @@ pub const Dialog = struct {
         d.body.end();
         defer d.panel.end();
         if (d.opts.ok.len == 0 and d.opts.cancel.len == 0) return .none;
-        const f = ui.div(c).row().wFull().gap(8).justifyEnd().pt(4);
+        const f = ui.div(c).row().wFull().gap(8).wrapRows(8).justifyEnd().itemsCenter().pt(4);
         defer f.end();
         if (d.opts.cancel.len > 0 and kit.button(c, d.opts.cancel, .{}).clicked) {
             close(c, d.open);
@@ -82,7 +82,7 @@ pub fn dialog(c: *ui.Context, id: []const u8, open: *bool, opts: Options) ?Dialo
     }) orelse return null;
     const panel_id = c.peekId(null);
     const h = if (c.rects.get(panel_id)) |r| r.h else 200;
-    const w = @min(opts.width, c.size.w - 32);
+    const w = @max(0, @min(opts.width, c.size.w - 32));
     const panel = ui.div(c).fixed().offset((c.size.w - w) / 2, @max(16, (c.size.h - h) / 2 - c.size.h * 0.06)).w(w).layer(layer_panel).column().gap(14).p(22).rounded(14).bg(t.popover).border(t.border).shadow(.{ .color = t.shadow.alpha(1), .blur = 40, .y = 16 }).occlude().motion(f);
     {
         const head = ui.div(c).row().wFull().gap(8).itemsStart();
