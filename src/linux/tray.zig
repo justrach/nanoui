@@ -317,22 +317,32 @@ pub const Tray = struct {
     }
 
     /// Runs a menu item a host activated.
-    pub fn click(self: *Tray, id: i32) void {
-        const m = self.menu orelse return;
-        const n = m.node(id) orelse return;
-        const it = n.item orelse return;
+    /// Handle an event for the menu revision the host's request started on.
+    pub fn menuEvent(self: *Tray, revision: ?u32, id: i32, name: []const u8) bool {
+        if (self.dead) return false;
+        const m = self.menu orelse return false;
+        if (m.revision != revision) return false;
+        const node = m.node(id) orelse return false;
+        if (std.mem.eql(u8, name, "clicked")) self.click(m, node);
+        return true;
+    }
+
+    fn click(self: *Tray, menu: *model.Model, node: *const model.Node) void {
+        const it = node.item orelse return;
         if (it.click == null and it.role == .quit) {
             if (self.owner) |o| o.quit(o.ctx);
             return;
         }
-        const revision = m.revision;
+        const revision = menu.revision;
+        const id = node.id;
         menu_mod.Menu.activate(it);
         if (self.dead) return;
         const current = self.menu orelse return;
         if (current.revision != revision) return;
+        const updated_node = current.node(id) orelse return;
         // The host drew its copy already: tell it what changed.
         const updated = gio.Array.init("a(ia{sv})");
-        updated.add(gio.api.g_variant_new("(i@a{sv})", @as(c_int, id), dbus.props(n)));
+        updated.add(gio.api.g_variant_new("(i@a{sv})", @as(c_int, id), dbus.props(updated_node)));
         self.emit(menu_path, menu_interface, "ItemsPropertiesUpdated", gio.api.g_variant_new("(@a(ia{sv})@a(ias))", updated.end(), gio.array("a(ias)", &.{})));
     }
 
