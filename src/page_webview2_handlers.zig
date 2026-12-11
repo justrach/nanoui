@@ -113,15 +113,45 @@ pub const CtlCreated = struct {
     }
 };
 
+fn navUriPolicyAllowed(p: *Page, raw_res: HRESULT, raw: wv.PWSTR, is_main: bool, is_redir: bool, is_new_window: bool) bool {
+    defer if (raw_res >= 0) wv.coTaskMemFree(raw);
+    const policy = p.queue.options.navigation_policy orelse return !p.queue.dead;
+    if (raw_res < 0 or raw == null) return false;
+    const units = std.mem.span(raw.?);
+    const gpa = p.queue.gpa;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(gpa);
+    const cap = std.math.mul(usize, units.len, 3) catch return false;
+    buf.ensureTotalCapacity(gpa, cap) catch return false;
+    const n = std.unicode.utf16LeToUtf8(buf.allocatedSlice(), units) catch return false;
+    const url = buf.allocatedSlice()[0..n];
+    if (url.len == 0 or page.ownUrl(url)) return !p.queue.dead;
+    const decision = policy.decide(policy.ctx, .{
+        .url = url,
+        .is_main_frame = is_main,
+        .is_redirect = is_redir,
+        .is_new_window = is_new_window,
+    });
+    return decision == .allow and !p.queue.dead;
+}
+
 pub const NavigationStarting = struct {
     pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {
         _ = sender;
         if (args) |a| {
+            var redirect: wv.BOOL = 0;
+            const has_redir = wv.NavigationStartingArgs.isRedirected(a, &redirect) >= 0;
             if (p.downloads.items.items.len != 0) {
-                var redirect: wv.BOOL = 0;
-                if (wv.NavigationStartingArgs.isRedirected(a, &redirect) >= 0 and redirect == 0)
-                    p.downloads.cancelAll();
-                if (p.queue.dead) {
+                if (has_redir and redirect == 0) p.downloads.cancelAll();
+            }
+            if (p.queue.dead) {
+                _ = wv.NavigationStartingArgs.setCancel(a, 1);
+                return wv.S_OK;
+            }
+            if (p.queue.options.navigation_policy != null) {
+                var raw: wv.PWSTR = null;
+                const hr = wv.NavigationStartingArgs.uri(a, &raw);
+                if (!navUriPolicyAllowed(p, hr, raw, true, has_redir and redirect != 0, false)) {
                     _ = wv.NavigationStartingArgs.setCancel(a, 1);
                     return wv.S_OK;
                 }
@@ -131,6 +161,57 @@ pub const NavigationStarting = struct {
         return wv.S_OK;
     }
 };
+
+pub const FrameNavigationStarting = struct {
+    pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {
+        _ = sender;
+        const a = args orelse return wv.S_OK;
+        if (p.queue.dead) {
+            _ = wv.NavigationStartingArgs.setCancel(a, 1);
+            return wv.S_OK;
+        }
+        var redirect: wv.BOOL = 0;
+        const is_redir = wv.NavigationStartingArgs.isRedirected(a, &redirect) >= 0 and redirect != 0;
+        var raw: wv.PWSTR = null;
+        const hr = wv.NavigationStartingArgs.uri(a, &raw);
+        if (!navUriPolicyAllowed(p, hr, raw, false, is_redir, false)) {
+            _ = wv.NavigationStartingArgs.setCancel(a, 1);
+        }
+        return wv.S_OK;
+    }
+};
+
+pub const NewWindowRequested = struct {
+    pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {
+        _ = sender;
+        const a = args orelse return wv.S_OK;
+        if (p.queue.dead) {
+            _ = wv.NewWindowRequestedArgs.setHandled(a, 1);
+            return wv.S_OK;
+        }
+        var raw: wv.PWSTR = null;
+        const hr = wv.NewWindowRequestedArgs.uri(a, &raw);
+        if (!navUriPolicyAllowed(p, hr, raw, false, false, true)) {
+            _ = wv.NewWindowRequestedArgs.setHandled(a, 1);
+        }
+        return wv.S_OK;
+    }
+};
+
+pub fn installNavigationPolicy(self: *Page, v: *Com) void {
+    if (self.queue.options.navigation_policy == null) return;
+    if (self.makeHandler(FrameNavigationStarting)) |h| {
+        var token: i64 = 0;
+        if (wv.WebView.addFrameNavigationStarting(v, h, &token) >= 0) self.token_frame_nav = token;
+        _ = wv.Com.release(h);
+    } else |_| {}
+    if (self.queue.dead) return;
+    if (self.makeHandler(NewWindowRequested)) |h| {
+        var token: i64 = 0;
+        if (wv.WebView.addNewWindowRequested(v, h, &token) >= 0) self.token_new_window = token;
+        _ = wv.Com.release(h);
+    } else |_| {}
+}
 
 pub const NavigationCompleted = struct {
     pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {

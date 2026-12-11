@@ -131,6 +131,9 @@ pub const PageDownloadStatus = @import("window_types.zig").PageDownloadStatus;
 pub const PageDownloadResult = @import("window_types.zig").PageDownloadResult;
 pub const PageDownloadDestination = @import("window_types.zig").PageDownloadDestination;
 pub const PageDownload = @import("window_types.zig").PageDownload;
+pub const PageNavigationDecision = @import("window_types.zig").PageNavigationDecision;
+pub const PageNavigationRequest = @import("window_types.zig").PageNavigationRequest;
+pub const PageNavigationPolicy = @import("window_types.zig").PageNavigationPolicy;
 /// How high a window stacks (`WindowOptions.level`, `Window.setLevel`).
 pub const WindowLevel = @import("window_types.zig").Level;
 /// A connected screen (`App.screens`), the About panel's options
@@ -318,6 +321,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
+        if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
         return;
     }
     // Analyze every declaration, used by an example or not.
@@ -352,6 +356,8 @@ test {
     _ = @import("tests_page_drop.zig");
     // Opt-in WKDownload destination, policy, and cancellation lifecycle.
     _ = @import("tests_page_download.zig");
+    // Composed page navigation policy and trusted IPC provenance.
+    _ = @import("tests_page_nav_policy.zig");
 }
 
 test {
