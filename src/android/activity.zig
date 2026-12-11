@@ -449,6 +449,7 @@ fn retire(a: *ndk.ANativeActivity) void {
     if (thread) |t| t.join();
     thread = null;
     @import("share_text.zig").reset();
+    @import("document_read.zig").reset();
     JobHost.detach();
     _ = close(commands_fd);
     commands_fd = -1;

@@ -105,6 +105,28 @@ staged path. After reading the copy, remove it and its staging folder and
 release the paths with `dialog.freePaths`. The activity owns unfinished
 copies and cleanup on activity teardown. This entry point is for one file.
 
+## Scoped document reads
+
+For large files that should stream directly from the provider without a full
+temporary copy in cache, call `dialog.readDocumentForWindow(owner, options)` on
+the app thread while `owner` is shown. `options.on_chunk` runs on a worker
+thread and returns `false` to stop early; `options.on_complete` runs once on
+the app thread after the file descriptor grant is closed, including on window
+close or `max_bytes` overflow. Supply `NanoUIActivity` hooks:
+
+```java
+public boolean nanouiOpenScopedDocument(String[] extensions, int serial);
+public void nanouiCancelScopedDocument(int serial);
+private static native void nanouiScopedDocumentAnswered(int serial, int fd);
+```
+
+Open `ACTION_OPEN_DOCUMENT`, obtain a read-only `ParcelFileDescriptor` via
+`getContentResolver().openFileDescriptor(uri, "r")`, detach its integer FD with
+`detachFd()`, and pass it to `nanouiScopedDocumentAnswered(serial, fd)` (or
+`-1` when cancelled, `-2` on failure). NanoUI takes ownership of `fd`, polls for
+cancellation alongside reads, and closes it once before invoking
+`on_complete`.
+
 ## Sharing text
 
 Call `nanoui.shell.shareTextForWindow(window, text, ctx, done)` from the app
@@ -151,13 +173,18 @@ Callbacks run on the NanoUI app thread. Queue actions asynchronously and
 avoid synchronous calls that change the view or host. Remove
 the host before destroying its context.
 
-Forward a click or adjustable step to
+Forward an accessibility action with
 `nanoui.android.access.request(snapshot.window, element.id, action)`.
 This can run on Android's thread. A queued request is checked against the
 current visible tree before delivery. A snapshot with window ID zero
-clears the previously published nodes. Discard actions from older window
-IDs. The bridge supports activation and increment/decrement. Native text
-editing actions are outside this contract.
+clears previously published nodes and restarts with a fresh window ID if
+re-enabled, dropping stale actions from older window IDs. In addition to
+activation (`.activate` on buttons, toggles, rows, options, and `.text_field`)
+and adjustable steps (`.increment`, `.decrement`), focused `.text_field`
+elements expose `snapshot.selection` in UTF-16 offsets (omitted when
+`element.password` is set) and support `.set_selection`, `.paste`, `.select_all`,
+and—for non-password fields—`.copy` and `.cut`, cancelling active IME
+composition cleanly so edits and selection are never overwritten.
 
 ## Edit menu
 

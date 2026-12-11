@@ -186,10 +186,7 @@ pub const Surface = struct {
         keys.deliverPending(&self.keys, &c.input);
         const root: ui.View = if (self.full_bleed) self.view else .init(self, insideSafeArea);
         const r = frame_mod.run(c, root, &self.text, &self.instances, self.size, self.scale, self.theme(), dt, now - self.start_time);
-        if (a11y_action) {
-            c.input.a11y_press = 0;
-            c.input.a11y_step = null;
-        }
+        if (a11y_action) @import("access.zig").finishApply(self);
         if (!self.dead and self.theme_override == null and !themes.sameChoice(self.theme_chosen, c.theme_chosen)) {
             self.theme_chosen = c.theme_chosen;
             // Rebuild on the next frame without delivering this frame's input twice.

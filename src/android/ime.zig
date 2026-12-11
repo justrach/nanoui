@@ -30,7 +30,7 @@ var result_mutex: std.c.pthread_mutex_t = .{};
 var read_slot: ?Read = null;
 
 /// A write of the app's field into the EditText, posted to Java's thread.
-pub const SyncKind = enum { same_field, change_field, open_keyboard };
+pub const SyncKind = @import("ime_sync_model.zig").WriteKind;
 pub const WriteId = usize;
 const Write = struct { id: WriteId, text: []u8, caret: usize, kind: SyncKind };
 const WriteResult = struct { id: WriteId, applied: bool };
@@ -222,6 +222,9 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         _ = jni.call(env, current, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", &.{ jni.int(0), jni.int(len), jni.ref(s) }) orelse return false;
     }
     _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(at), jni.int(at) }) orelse return false;
+    if (w.kind == .cancel_composition) if (activity.activity) |owner| {
+        _ = jni.call(env, inputMethods(env, owner.clazz), "restartInput", "(Landroid/view/View;)V", &.{jni.ref(edit)});
+    };
     // Install the base and caret before starting the keyboard's connection.
     if (w.kind == .open_keyboard) show(null, env);
     return true;
