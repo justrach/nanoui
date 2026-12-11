@@ -26,6 +26,20 @@ pub fn lineEnd(s: []const u8, i: usize) usize {
     return j;
 }
 
+/// Start of the current paragraph, or of the preceding paragraph when already at a paragraph start.
+pub fn paragraphBackward(s: []const u8, pos: usize) usize {
+    const start = lineStart(s, pos);
+    if (start < pos or pos == 0) return start;
+    return lineStart(s, pos - 1);
+}
+
+/// End of the current paragraph, or of the following paragraph when already at a paragraph end.
+pub fn paragraphForward(s: []const u8, pos: usize) usize {
+    const end = lineEnd(s, pos);
+    if (end > pos or pos >= s.len) return end;
+    return lineEnd(s, pos + 1);
+}
+
 /// Use the clicked glyph for a word gesture, the nearest caret otherwise.
 pub fn pointerIndex(c: *Context, s: []const u8, style: @import("types.zig").TextStyle, x: f32, word: bool) usize {
     if (!word) return c.text.indexAt(s, style, x);

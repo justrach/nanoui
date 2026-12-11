@@ -28,8 +28,8 @@ pub fn textCommand(special: ?Key, base: u21, cmd: bool, ctrl: bool, alt: bool, s
         return switch (k) {
             .left => if (shift) .select_word_left else .move_word_left,
             .right => if (shift) .select_word_right else .move_word_right,
-            .up => if (shift) .select_paragraph_start else .move_paragraph_start,
-            .down => if (shift) .select_paragraph_end else .move_paragraph_end,
+            .up => if (shift) .select_paragraph_backward else .move_paragraph_backward,
+            .down => if (shift) .select_paragraph_forward else .move_paragraph_forward,
             .backspace => .delete_word_backward,
             .delete => .delete_word_forward,
             else => null,
@@ -76,8 +76,8 @@ test "apple hardware keyboard maps Command, Option, Control and Home/End chords"
 
     try t.expectEqual(Command.move_word_left, textCommand(.left, 0, false, false, true, false).?);
     try t.expectEqual(Command.select_word_right, textCommand(.right, 0, false, false, true, true).?);
-    try t.expectEqual(Command.move_paragraph_start, textCommand(.up, 0, false, false, true, false).?);
-    try t.expectEqual(Command.select_paragraph_end, textCommand(.down, 0, false, false, true, true).?);
+    try t.expectEqual(Command.move_paragraph_backward, textCommand(.up, 0, false, false, true, false).?);
+    try t.expectEqual(Command.select_paragraph_forward, textCommand(.down, 0, false, false, true, true).?);
     try t.expectEqual(Command.delete_word_backward, textCommand(.backspace, 0, false, false, true, false).?);
     try t.expectEqual(Command.delete_word_forward, textCommand(.delete, 0, false, false, true, false).?);
 
@@ -143,6 +143,22 @@ test "apple hardware keyboard commands act across wrapped URL, CJK and blank row
     tester.textOps(&.{.{ .command = textCommand(.down, 0, false, false, true, true).? }});
     try std.testing.expectEqual(@as(usize, 0), tester.ctx.focused_text.?.anchor);
     try std.testing.expectEqual(url.len, tester.ctx.focused_text.?.caret);
+
+    // Option+Down steps from end of URL through the blank row into CJK paragraph end.
+    tester.textOps(&.{.{ .command = textCommand(.down, 0, false, false, true, false).? }});
+    try std.testing.expectEqual(url.len, tester.ctx.focused_text.?.caret);
+    tester.textOps(&.{.{ .command = textCommand(.down, 0, false, false, true, false).? }});
+    try std.testing.expectEqual(url.len + 1, tester.ctx.focused_text.?.caret);
+    tester.textOps(&.{.{ .command = textCommand(.down, 0, false, false, true, false).? }});
+    try std.testing.expectEqual(doc.len, tester.ctx.focused_text.?.caret);
+
+    // Option+Up steps back to CJK start, blank row, then URL start.
+    tester.textOps(&.{.{ .command = textCommand(.up, 0, false, false, true, false).? }});
+    try std.testing.expectEqual(url.len + 2, tester.ctx.focused_text.?.caret);
+    tester.textOps(&.{.{ .command = textCommand(.up, 0, false, false, true, false).? }});
+    try std.testing.expectEqual(url.len + 1, tester.ctx.focused_text.?.caret);
+    tester.textOps(&.{.{ .command = textCommand(.up, 0, false, false, true, false).? }});
+    try std.testing.expectEqual(@as(usize, 0), tester.ctx.focused_text.?.caret);
 
     // Blank row Ctrl+K deletes the newline so CJK paragraph joins upward cleanly.
     s.buf.want_caret = url.len + 1;

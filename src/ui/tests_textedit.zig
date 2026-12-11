@@ -517,4 +517,5 @@ test "multiline textArea preserves newlines on paste" {
 test {
     _ = @import("textedit.zig");
     _ = @import("scroll.zig");
+    _ = @import("tests_textarea_followup.zig");
 }
