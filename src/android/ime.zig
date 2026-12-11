@@ -16,11 +16,8 @@ var edit: jni.Object = null;
 
 const c_alloc = std.heap.c_allocator;
 
-/// Android's `InputType.TYPE_CLASS_TEXT`: a real text editor, so the
-/// keyboard composes (pinyin, kana, hangul) instead of typing keys.
-const TYPE_CLASS_TEXT: i32 = 0x0000_0001;
-/// EditorInfo.IME_FLAG_NO_FULLSCREEN keeps the host visible when the IME honors it.
-const IME_FLAG_NO_FULLSCREEN: i32 = 0x0200_0000;
+// Java-thread state for the current activity's EditText.
+var edit_multiline: ?bool = null;
 
 /// The read request identifies the caller even across focus changes.
 pub const ReadId = usize;
@@ -32,7 +29,7 @@ var read_slot: ?Read = null;
 /// A write of the app's field into the EditText, posted to Java's thread.
 pub const SyncKind = @import("ime_sync_model.zig").WriteKind;
 pub const WriteId = usize;
-const Write = struct { id: WriteId, text: []u8, caret: usize, kind: SyncKind };
+const Write = struct { id: WriteId, text: []u8, caret: usize, kind: SyncKind, multiline: bool };
 const WriteResult = struct { id: WriteId, applied: bool };
 var next_write: WriteId = 0; // app thread only
 var write_result: ?WriteResult = null; // protected by result_mutex
@@ -47,10 +44,6 @@ fn ensureEdit(env: jni.Env, owner: jni.Object) bool {
     if (edit == null) {
         const e = jni.new(env, "android/widget/EditText", "(Landroid/content/Context;)V", &.{jni.ref(owner)});
         if (e == null) return false;
-        // A real text input type: the keyboard composes into the EditText,
-        // and `syncText` mirrors that text into the nanoui field.
-        _ = jni.call(env, e, "setInputType", "(I)V", &.{jni.int(TYPE_CLASS_TEXT)});
-        _ = jni.call(env, e, "setImeOptions", "(I)V", &.{jni.int(IME_FLAG_NO_FULLSCREEN)});
         _ = jni.call(env, e, "setFocusableInTouchMode", "(Z)V", &.{jni.boolean(true)});
         const params = jni.new(env, "android/view/ViewGroup$LayoutParams", "(II)V", &.{ jni.int(1), jni.int(1) });
         if (jni.call(env, owner, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return false;
@@ -59,11 +52,23 @@ fn ensureEdit(env: jni.Env, owner: jni.Object) bool {
     return edit != null;
 }
 
+fn configure(env: jni.Env, multiline: bool) bool {
+    const config = @import("ime_mode.zig").forField(multiline);
+    _ = jni.call(env, edit, "setInputType", "(I)V", &.{jni.int(config.input_type)}) orelse return false;
+    _ = jni.call(env, edit, "setImeOptions", "(I)V", &.{jni.int(config.ime_options)}) orelse return false;
+    // The proxy mirrors the app's bytes even in single-line mode. SetInputType
+    // can otherwise install a length filter on the EditText.
+    const filters = jni.newEmptyArray(env, "android/text/InputFilter") orelse return false;
+    _ = jni.call(env, edit, "setFilters", "([Landroid/text/InputFilter;)V", &.{jni.ref(filters)}) orelse return false;
+    edit_multiline = multiline;
+    return true;
+}
+
 pub fn show(_: ?*anyopaque, env: jni.Env) void {
     const a = activity.activity orelse return;
     const frame = jni.Frame.push(env, 16);
     defer frame.pop();
-    if (!ensureEdit(env, a.clazz)) return;
+    if (edit == null or edit_multiline == null) return;
     _ = jni.call(env, edit, "requestFocus", "()Z", &.{});
     _ = jni.call(env, inputMethods(env, a.clazz), "showSoftInput", "(Landroid/view/View;I)Z", &.{ jni.ref(edit), jni.int(0) });
 }
@@ -83,6 +88,7 @@ pub fn hide(_: ?*anyopaque, env: jni.Env) void {
 pub fn release(env: jni.Env) void {
     if (edit != null) jni.deleteGlobal(env, edit);
     edit = null;
+    edit_multiline = null;
     discardRead(exchangeRead(null));
     _ = exchangeWriteResult(null);
 }
@@ -160,13 +166,13 @@ pub fn takeRead(id: ReadId) ?Read {
 
 /// Has Java's thread put `text` into the EditText, with the caret at
 /// `caret`. Runs on Java's thread, so a View is only touched there.
-pub fn postWrite(text: []const u8, caret: usize, kind: SyncKind) ?WriteId {
+pub fn postWrite(text: []const u8, caret: usize, kind: SyncKind, multiline: bool) ?WriteId {
     const w = c_alloc.create(Write) catch return null;
     next_write +%= 1;
     w.* = .{ .id = next_write, .text = c_alloc.dupe(u8, text) catch {
         c_alloc.destroy(w);
         return null;
-    }, .caret = caret, .kind = kind };
+    }, .caret = caret, .kind = kind, .multiline = multiline };
     if (!activity.onUiThreadOwned(w, writeJob, freeWrite)) {
         freeWrite(w);
         return null;
@@ -207,6 +213,9 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         if (!ensureEdit(env, owner.clazz)) return false;
     } else if (edit == null) return false;
     const at = selectionOffset(w.text, w.caret) orelse return false;
+    const mode_changed = edit_multiline != w.multiline;
+    const was_configured = edit_multiline != null;
+    if (mode_changed and !configure(env, w.multiline)) return false;
     const s = jni.string(env, w.text) orelse return false;
     defer jni.deleteLocal(env, s);
     const current = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return false;
@@ -222,7 +231,7 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         _ = jni.call(env, current, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", &.{ jni.int(0), jni.int(len), jni.ref(s) }) orelse return false;
     }
     _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(at), jni.int(at) }) orelse return false;
-    if (w.kind == .cancel_composition) if (activity.activity) |owner| {
+    if (w.kind == .cancel_composition or (mode_changed and was_configured)) if (activity.activity) |owner| {
         _ = jni.call(env, inputMethods(env, owner.clazz), "restartInput", "(Landroid/view/View;)V", &.{jni.ref(edit)});
     };
     // Install the base and caret before starting the keyboard's connection.
