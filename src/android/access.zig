@@ -1,16 +1,22 @@
 //! An opt-in accessibility bridge for an app-owned Android host.
 const std = @import("std");
 const access = @import("../ui/access.zig");
+const input = @import("../ui/input.zig");
+const access_text = @import("access_text.zig");
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
 
 pub const Element = access.Element;
+pub const Selection = access_text.Selection;
+pub const TextRange = access_text.TextRange;
 pub const Snapshot = struct {
     /// Opaque identity of this visible window and host registration. Zero clears the host.
     window: u64,
     /// Pixels per point. Element rectangles are relative to the NativeActivity's content.
     scale: f32,
     elements: []const Element,
+    /// Current selection & UTF-16 length for the focused text element, omitted for password fields.
+    selection: ?Selection = null,
 };
 
 /// Callbacks run on the NanoUI app thread. Copy any snapshot data needed
@@ -22,11 +28,13 @@ pub const Host = struct {
     publish: *const fn (*anyopaque, Snapshot) void,
 };
 
-pub const Action = enum { activate, increment, decrement };
+pub const Action = access_text.Action;
 const Request = struct { window: u64, element: u64, action: Action };
 var mutex: std.c.pthread_mutex_t = .{};
 var pending: ?Request = null;
 var next_window: u64 = 0;
+var action_op: [1]input.TextOp = undefined;
+var action_paste: ?[]u8 = null;
 
 pub const State = struct {
     host: ?Host = null,
@@ -91,10 +99,19 @@ pub fn publish(surface: *Surface) void {
         next_window += 1;
         state.window = next_window;
     }
+    var selection: ?Selection = null;
+    if (surface.ctx.focused_text) |f| {
+        for (elements.items) |element| {
+            if (element.id != f.id) continue;
+            selection = access_text.selectionFor(f.id, f.text, f.anchor, f.caret, element.password);
+            break;
+        }
+    }
     host.publish(host.context, .{
         .window = state.window,
         .scale = surface.scale,
         .elements = elements.items,
+        .selection = selection,
     });
 }
 
@@ -123,6 +140,23 @@ fn take() ?Request {
 
 pub fn reset() void {
     _ = take();
+    freePaste();
+}
+
+fn freePaste() void {
+    if (action_paste) |buf| {
+        action_paste = null;
+        std.heap.c_allocator.free(buf);
+    }
+}
+
+/// Clears transient accessibility input state after the frame completes.
+pub fn finishApply(surface: *Surface) void {
+    surface.ctx.input.a11y_press = 0;
+    surface.ctx.input.a11y_step = null;
+    surface.ctx.input.ops = &.{};
+    surface.ctx.input.ops_field = 0;
+    freePaste();
 }
 
 /// Before the view rebuilds, validate against the last completed frame.
@@ -139,39 +173,39 @@ pub fn apply(surface: *Surface) bool {
     var elements: std.ArrayList(Element) = .empty;
     access.tree(&surface.ctx, arena.allocator(), &elements) catch return false;
     for (elements.items) |element| {
-        if (element.id != queued.element or !supports(element, queued.action)) continue;
+        if (element.id != queued.element or !access_text.supports(element, queued.action)) continue;
         switch (queued.action) {
             .activate => surface.ctx.a11yPress(element.id),
             .increment => surface.ctx.a11yStep(element.id, 1),
             .decrement => surface.ctx.a11yStep(element.id, -1),
+            .set_selection, .copy, .cut, .paste, .select_all => {
+                const focused = surface.ctx.focused_text orelse return false;
+                if (focused.id != element.id) return false;
+                action_op[0] = switch (queued.action) {
+                    .set_selection => |range| .{ .select = .{
+                        .anchor = access_text.utf16ToUtf8(focused.text, range.start),
+                        .caret = access_text.utf16ToUtf8(focused.text, range.end),
+                    } },
+                    .copy => .{ .command = .copy },
+                    .cut => .{ .command = .cut },
+                    .select_all => .{ .command = .select_all },
+                    .paste => blk: {
+                        const txt = @import("desktop.zig").clipboard.readText(std.heap.c_allocator) catch return false;
+                        const owned = txt orelse return false;
+                        freePaste();
+                        action_paste = owned;
+                        break :blk .{ .insert = owned };
+                    },
+                    .activate, .increment, .decrement => unreachable,
+                };
+                @import("keys.zig").cancelComposition(surface);
+                surface.ctx.input.ops = &action_op;
+                surface.ctx.input.ops_field = focused.id;
+            },
         }
         return true;
     }
     return false;
-}
-
-fn supports(element: Element, action: Action) bool {
-    if (!element.enabled) return false;
-    if (action != .activate) return element.adjustable;
-    if (element.adjustable) return false;
-    return switch (element.role) {
-        .button, .tab, .checkbox, .switch_toggle, .radio_button, .row, .option, .menu_button, .link => true,
-        else => false,
-    };
-}
-
-test "Android accessibility actions respect the current role and availability" {
-    const slider: Element = .{ .id = 1, .role = .slider, .label = "Day", .rect = .{}, .adjustable = true };
-    try std.testing.expect(supports(slider, .increment));
-    try std.testing.expect(supports(slider, .decrement));
-    try std.testing.expect(!supports(slider, .activate));
-    var button = slider;
-    button.role = .button;
-    button.adjustable = false;
-    try std.testing.expect(supports(button, .activate));
-    try std.testing.expect(!supports(button, .increment));
-    button.enabled = false;
-    try std.testing.expect(!supports(button, .activate));
 }
 
 test "Android accessibility State.clear drops a pending request" {

@@ -28,9 +28,11 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   size-checked `File` result for incremental reads with `File.stream()`.
   The caller owns stream cancellation after selection.
 - Stream large provider documents under a scoped read. The current mobile
-  file pickers copy the selected files. [#278][scoped-reads] tracks reading
-  from the provider without staging another full copy. The iOS allocation
-  cleanup in [#308][ios-cleanup] applies to the existing path-based picker.
+  file pickers copy the selected files. On both iOS (`NSFileCoordinator` /
+  security-scoped URLs) and Android (`NanoUIActivity` detached provider
+  descriptors with poll-based cancellation), `dialog.readDocumentForWindow`
+  streams chunks under the original grant without making another full temporary
+  copy, with iOS allocation cleanup in [#308][ios-cleanup] on the path-based picker.
 - Keep a keyboard-accessible import or Save action available when adding
   drag and drop. A successful outbound copy reports acceptance of the
   offer. Keep the prepared file available for a receiver that opens it

@@ -4,17 +4,10 @@ const objc = @import("../objc.zig");
 const Window = @import("window.zig").Window;
 const App = @import("app.zig").App;
 const dialog = @import("dialog.zig");
+const model = @import("../document_read_model.zig");
 
-pub const Result = enum { finished, cancelled, too_large, failed };
-pub const Options = struct {
-    extensions: []const []const u8 = &.{},
-    max_bytes: u64,
-    ctx: ?*anyopaque = null,
-    /// Worker thread. Consume the bytes before returning. False stops reading.
-    on_chunk: *const fn (?*anyopaque, []const u8) bool,
-    /// Main thread, once, after the provider grant has been released.
-    on_complete: *const fn (?*anyopaque, Result) void,
-};
+pub const Result = model.Result;
+pub const Options = model.Options;
 
 const ActivePicker = struct {
     picker: objc.Object,

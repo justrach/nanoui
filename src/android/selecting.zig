@@ -25,6 +25,7 @@ pub fn hold(s: *Surface, now: f64) void {
         if (!scroll_x.wheelOnTop(c, st.start) or !scroll_x.sameWheeler(c, st.start, st.wheel_owner)) return;
         c.pointerDown();
     } else if ((!c.input.down and !s.edit_menu.tap.on_selection) or !handles.overText(c)) return;
+    @import("keys.zig").cancelComposition(s);
     st.held = true;
     st.taps = 0;
     handles.holdPress(c);
@@ -42,6 +43,7 @@ fn carry(s: *Surface) bool {
     c.updateHot();
     if (!handles.overText(c)) return false;
     edit_menu.cancelled(s);
+    @import("keys.zig").cancelComposition(s);
     st.carry = true;
     c.input.click_count = 1;
     c.pointerDown();
@@ -57,6 +59,7 @@ pub fn takeHandle(s: *Surface, p: types.Point) bool {
     const e = handles.ends(c) orelse return false;
     const drag = handles.Drag.begin(e, p) orelse return false;
     const grip = drag.position(p);
+    @import("keys.zig").cancelComposition(s);
     s.touch.handle_drag = drag;
     c.selection.moved = true;
     if (c.focused_text) |f| if (f.ends != null) {

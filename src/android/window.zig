@@ -57,6 +57,7 @@ pub const Window = struct {
     /// The screen's top window, which draws.
     shown: bool = false,
     closed: bool = false,
+    scoped_document: ?*@import("document_read.zig").Request = null,
     title: [256:0]u8 = @splat(0),
 
     pub fn create(app: *App, options: Options) !*Window {
@@ -89,6 +90,10 @@ pub const Window = struct {
     pub fn close(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        if (self.scoped_document) |request| {
+            self.scoped_document = null;
+            request.closeOwner();
+        }
         @import("window_timer.zig").close(self);
         const share = @import("share_text.zig").ownerClosed(self);
         self.wanted = false;

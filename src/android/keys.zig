@@ -11,6 +11,7 @@ const ndk = @import("ndk.zig");
 const jni = @import("jni.zig");
 const activity = @import("activity.zig");
 const ime = @import("ime.zig");
+const ime_sync_model = @import("ime_sync_model.zig");
 const Event = @import("event.zig");
 const ctx_mod = @import("../ui/context.zig");
 const ui = @import("../ui/ui.zig");
@@ -37,7 +38,7 @@ pub const State = struct {
     /// stale and dropped).
     read_in_flight: ?ime.ReadId = null,
     read_epoch: u32 = 0,
-    epoch: u32 = 0,
+    sync: ime_sync_model.Model = .{},
     /// Ops to give the focused field next frame (the IME's text), and the
     /// text they insert (owned, kept alive until the frame runs).
     sync_field: u64 = 0,
@@ -289,10 +290,23 @@ pub fn syncFocus(s: *Surface) void {
     }
 }
 
+/// Drops any composing read in flight and asks the IME to restart input so
+/// long-press word selection or handle drags cannot be overwritten cleanly.
+pub fn cancelComposition(s: *Surface) void {
+    const st = &s.keys;
+    if (st.keyboard_for == 0) return;
+    st.sync_field = 0;
+    st.read_in_flight = null;
+    st.key_read = false;
+    st.key_ready = false;
+    st.sync.cancelComposition();
+    s.app.wantFrame();
+}
+
 /// IME text and its editing key use separate frames so picker and editor
 /// handlers see the committed bytes before they see Return or Delete.
 pub fn deliverPending(st: *State, in: *input.Input) void {
-    if (in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0) return;
+    if (in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0 or in.ops.len != 0) return;
     if (st.sync_field == 0) return;
     in.ops = &st.sync_ops;
     in.ops_field = st.sync_field;
@@ -323,16 +337,15 @@ pub fn syncText(s: *Surface) void {
         if (applied) st.show_on_sync = false;
     }
 
-    // A field edit in this frame takes precedence over an older queued
+    // A field edit or composition cancel takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
-    if (!st.have_mirror or !std.mem.eql(u8, f.text, st.mirror.items)) {
+    if (st.sync.nextWriteKind(st.show_on_sync, st.have_mirror, !std.mem.eql(u8, f.text, st.mirror.items))) |kind| {
         st.sync_field = 0;
         st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
-        const kind: ime.SyncKind = if (st.show_on_sync) .open_keyboard else if (!st.have_mirror) .change_field else .same_field;
         st.write_in_flight = ime.postWrite(f.text, f.caret, kind) orelse return;
         st.mirror.clearRetainingCapacity();
         st.mirror.appendSliceAssumeCapacity(f.text);
-        st.epoch +%= 1;
+        st.sync.markWritePosted();
         st.key_read = false;
         st.key_ready = false;
         return;
@@ -344,7 +357,7 @@ pub fn syncText(s: *Surface) void {
     if (st.deferred_keys.items.len != 0 and !st.key_read and st.sync_field == 0) {
         if (ime.requestRead()) |id| {
             st.read_in_flight = id;
-            st.read_epoch = st.epoch;
+            st.read_epoch = st.sync.epoch;
             st.key_read = true;
         }
         return;
@@ -372,13 +385,13 @@ pub fn syncText(s: *Surface) void {
     // Ask the EditText for its text, one read at a time. Every frame: a
     // commit becomes the field within a frame or two, no visible lag.
     if (st.read_in_flight == null and st.sync_field == 0 and !st.key_ready) {
-        st.read_epoch = st.epoch;
+        st.read_epoch = st.sync.epoch;
         st.read_in_flight = ime.requestRead();
     }
 }
 
 fn stageRead(st: *State, field: u64, text: []const u8) bool {
-    if (st.read_epoch != st.epoch) return false;
+    if (!st.sync.acceptRead(st.read_epoch)) return false;
     if (std.mem.eql(u8, text, st.mirror.items)) return true;
     const a = std.heap.c_allocator;
     st.mirror.ensureTotalCapacity(a, text.len) catch return false;
@@ -403,6 +416,7 @@ fn discardFieldSync(st: *State) void {
     st.write_in_flight = null;
     st.read_in_flight = null;
     st.sync_field = 0;
+    st.sync.resetField();
     if (st.replaying) {
         // Only ordinary keys may follow a replayed Return to the next field.
         var kept: usize = 0;
@@ -456,9 +470,9 @@ test "Android IME stages committed text before a deferred key can replay" {
     const testing = std.testing;
     var state: State = .{};
     defer state.deinit(std.heap.c_allocator);
-    state.epoch = 1;
+    state.sync.epoch = 1;
     try testing.expect(!stageRead(&state, 7, "stale"));
-    state.read_epoch = state.epoch;
+    state.read_epoch = state.sync.epoch;
     try testing.expect(stageRead(&state, 7, "cat"));
     try testing.expectEqual(@as(u64, 7), state.sync_field);
     var in: input.Input = .{};
