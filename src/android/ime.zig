@@ -9,6 +9,7 @@
 const std = @import("std");
 const jni = @import("jni.zig");
 const activity = @import("activity.zig");
+const ime_mode = @import("ime_mode.zig");
 
 /// The EditText, a global reference, made once for the activity (and let
 /// go with it, `release`).
@@ -44,24 +45,15 @@ fn ensureEdit(env: jni.Env, owner: jni.Object) bool {
     if (edit == null) {
         const e = jni.new(env, "android/widget/EditText", "(Landroid/content/Context;)V", &.{jni.ref(owner)});
         if (e == null) return false;
+        // Keep the proxy's buffer multiline, even when the IME is offered
+        // Done. Changing the full input type after focus restarts the IME.
+        _ = jni.call(env, e, "setInputType", "(I)V", &.{jni.int(ime_mode.forField(true).input_type)}) orelse return false;
         _ = jni.call(env, e, "setFocusableInTouchMode", "(Z)V", &.{jni.boolean(true)});
         const params = jni.new(env, "android/view/ViewGroup$LayoutParams", "(II)V", &.{ jni.int(1), jni.int(1) });
         if (jni.call(env, owner, "addContentView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V", &.{ jni.ref(e), jni.ref(params) }) == null) return false;
         edit = jni.newGlobal(env, e);
     }
     return edit != null;
-}
-
-fn configure(env: jni.Env, multiline: bool) bool {
-    const config = @import("ime_mode.zig").forField(multiline);
-    _ = jni.call(env, edit, "setInputType", "(I)V", &.{jni.int(config.input_type)}) orelse return false;
-    _ = jni.call(env, edit, "setImeOptions", "(I)V", &.{jni.int(config.ime_options)}) orelse return false;
-    // The proxy mirrors the app's bytes even in single-line mode. SetInputType
-    // can otherwise install a length filter on the EditText.
-    const filters = jni.newEmptyArray(env, "android/text/InputFilter") orelse return false;
-    _ = jni.call(env, edit, "setFilters", "([Landroid/text/InputFilter;)V", &.{jni.ref(filters)}) orelse return false;
-    edit_multiline = multiline;
-    return true;
 }
 
 pub fn show(_: ?*anyopaque, env: jni.Env) void {
@@ -213,9 +205,6 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         if (!ensureEdit(env, owner.clazz)) return false;
     } else if (edit == null) return false;
     const at = selectionOffset(w.text, w.caret) orelse return false;
-    const mode_changed = edit_multiline != w.multiline;
-    const was_configured = edit_multiline != null;
-    if (mode_changed and !configure(env, w.multiline)) return false;
     const s = jni.string(env, w.text) orelse return false;
     defer jni.deleteLocal(env, s);
     const current = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return false;
@@ -231,9 +220,18 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         _ = jni.call(env, current, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", &.{ jni.int(0), jni.int(len), jni.ref(s) }) orelse return false;
     }
     _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(at), jni.int(at) }) orelse return false;
-    if (w.kind == .cancel_composition or (mode_changed and was_configured)) if (activity.activity) |owner| {
-        _ = jni.call(env, inputMethods(env, owner.clazz), "restartInput", "(Landroid/view/View;)V", &.{jni.ref(edit)});
-    };
+    const mode_changed = edit_multiline != w.multiline;
+    if (mode_changed) {
+        edit_multiline = null;
+        const config = ime_mode.forField(w.multiline);
+        _ = jni.call(env, edit, "setImeOptions", "(I)V", &.{jni.int(config.ime_options)}) orelse return false;
+        _ = jni.call(env, edit, "setRawInputType", "(I)V", &.{jni.int(config.input_type)}) orelse return false;
+    }
+    if (mode_changed or w.kind == .cancel_composition) {
+        const owner = activity.activity orelse return false;
+        _ = jni.call(env, inputMethods(env, owner.clazz), "restartInput", "(Landroid/view/View;)V", &.{jni.ref(edit)}) orelse return false;
+    }
+    edit_multiline = w.multiline;
     // Install the base and caret before starting the keyboard's connection.
     if (w.kind == .open_keyboard) show(null, env);
     return true;

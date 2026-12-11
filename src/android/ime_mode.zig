@@ -17,12 +17,12 @@ pub fn forField(multiline: bool) Config {
 }
 
 test "Android IME advertises Return for documents and Done for single-line fields" {
-    const document = forField(true);
-    const field = forField(false);
-    try std.testing.expect(document.input_type & 0x0002_0000 != 0);
-    try std.testing.expectEqual(@as(i32, 1), document.ime_options & 0xff);
-    try std.testing.expectEqual(@as(i32, 0), field.input_type & 0x0002_0000);
-    try std.testing.expectEqual(@as(i32, 6), field.ime_options & 0xff);
-    try std.testing.expect(document.ime_options & 0x0200_0000 != 0);
-    try std.testing.expect(field.ime_options & 0x0200_0000 != 0);
+    try std.testing.expectEqual(Config{
+        .input_type = 0x0002_0001,
+        .ime_options = 0x1200_0001,
+    }, forField(true));
+    try std.testing.expectEqual(Config{
+        .input_type = 0x0000_0001,
+        .ime_options = 0x1200_0006,
+    }, forField(false));
 }

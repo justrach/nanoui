@@ -264,14 +264,6 @@ pub fn newStringArray(env: Env, n: i32) Object {
     return if (failed(env)) null else r;
 }
 
-/// A zero-length Java object array, for APIs that take a typed array.
-pub fn newEmptyArray(env: Env, element_class: [*:0]const u8) Object {
-    const cls = findClass(env, element_class) orelse return null;
-    defer deleteLocal(env, cls);
-    const result = at(env, 172, *const fn (Env, i32, Object, Object) callconv(.c) Object)(env, 0, cls, null);
-    return if (failed(env)) null else result;
-}
-
 pub fn newIntArray(env: Env, values: []const i32) Object {
     const n: i32 = @intCast(values.len);
     const array = at(env, 179, *const fn (Env, i32) callconv(.c) Object)(env, n);
