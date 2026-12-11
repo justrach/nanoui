@@ -131,13 +131,19 @@ pub const Command = enum {
     /// Option-Return, Shift-Return: a new line in a multiline field.
     insert_line_break,
     insert_tab,
+    insert_backtab,
     cancel,
     copy,
     cut,
     move_paragraph_start,
     move_paragraph_end,
+    move_paragraph_backward,
+    move_paragraph_forward,
     select_paragraph_start,
     select_paragraph_end,
+    select_paragraph_backward,
+    select_paragraph_forward,
+    delete_to_paragraph_start,
     delete_to_paragraph_end,
     move_doc_start,
     move_doc_end,
@@ -186,6 +192,13 @@ pub const Clipboard = struct {
     }
 };
 
+pub const TextDrag = struct {
+    pending: bool = false,
+    dragging: bool = false,
+    origin: types.Point = .{},
+    drop_at: usize = 0,
+};
+
 /// A text field's editing state, kept across frames.
 pub const EditState = struct {
     caret: usize = 0,
@@ -199,6 +212,7 @@ pub const EditState = struct {
     blink: @import("caret.zig").Blink = .{},
     /// Pressed in the field: dragging extends the selection.
     selecting: bool = false,
+    drag_text: TextDrag = .{},
     /// The horizontal goal for consecutive vertical moves in a text area.
     vertical_goal: ?f32 = null,
     /// The cursor is at the previous row's end when two rows share this byte.
