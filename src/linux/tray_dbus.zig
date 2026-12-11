@@ -72,7 +72,7 @@ fn onMenuMethod(_: ?*anyopaque, _: [*:0]const u8, _: [*:0]const u8, _: [*:0]cons
     if (eql(u8, m, "GetGroupProperties")) return getGroupProperties(t, params, invocation);
     if (eql(u8, m, "GetProperty")) return getProperty(t, params, invocation);
     if (eql(u8, m, "Event")) return event(t, params, invocation);
-    if (eql(u8, m, "EventGroup")) return gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(@ai)", gio.Array.init("ai").end()));
+    if (eql(u8, m, "EventGroup")) return eventGroup(t, params, invocation);
     if (eql(u8, m, "AboutToShow")) return gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(b)", @as(c_int, 0)));
     if (eql(u8, m, "AboutToShowGroup")) return gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(@ai@ai)", gio.Array.init("ai").end(), gio.Array.init("ai").end()));
     gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
@@ -118,6 +118,28 @@ fn event(t: *Tray, params: ?*anyopaque, invocation: ?*anyopaque) void {
     const id = gio.int32At(params, 0);
     if (std.mem.eql(u8, gio.stringAt(params, 1), "clicked")) t.click(id);
     gio.api.g_dbus_method_invocation_return_value(invocation, null);
+}
+
+/// libdbusmenu groups notifications such as opening a menu and clicking an
+/// item. Process the events in order while they still refer to that menu.
+fn eventGroup(t: *Tray, params: ?*anyopaque, invocation: ?*anyopaque) void {
+    const groups = gio.child(params, 0);
+    defer gio.unref(groups);
+    const revision = if (t.menu) |menu| menu.revision else null;
+    const failed = gio.Array.init("ai");
+    var i: usize = 0;
+    while (groups != null and i < gio.api.g_variant_n_children(groups)) : (i += 1) {
+        const item = gio.child(groups, i) orelse continue;
+        defer gio.unref(item);
+        const id = gio.int32At(item, 0);
+        const menu = if (t.dead) null else t.menu;
+        if (menu == null or menu.?.revision != revision or menu.?.node(id) == null) {
+            failed.add(gio.api.g_variant_new_int32(id));
+        } else if (std.mem.eql(u8, gio.stringAt(item, 1), "clicked")) {
+            t.click(id);
+        }
+    }
+    gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(@ai)", failed.end()));
 }
 
 fn unknownProperty(invocation: ?*anyopaque) void {

@@ -325,8 +325,11 @@ pub const Tray = struct {
             if (self.owner) |o| o.quit(o.ctx);
             return;
         }
+        const revision = m.revision;
         menu_mod.Menu.activate(it);
         if (self.dead) return;
+        const current = self.menu orelse return;
+        if (current.revision != revision) return;
         // The host drew its copy already: tell it what changed.
         const updated = gio.Array.init("a(ia{sv})");
         updated.add(gio.api.g_variant_new("(i@a{sv})", @as(c_int, id), dbus.props(n)));

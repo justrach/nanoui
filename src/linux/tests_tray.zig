@@ -98,6 +98,21 @@ test "a tray answers the bus: its title, its menu, a click" {
     defer gio.unref(ev);
     try std.testing.expect(clicked);
     try std.testing.expect(t.menuItem("box").?.checked);
+
+    // Xfce batches the open notification and the click. The click must
+    // toggle the same item, and an unknown ID must be returned to the host.
+    const group = gio.Array.init("a(isvu)");
+    for ([_]c_int{ 1, 999, 1 }, [_][*:0]const u8{ "opened", "clicked", "clicked" }) |id, name| {
+        group.add(gio.api.g_variant_new("(is@vu)", id, name, gio.variant(gio.api.g_variant_new_int32(0)), @as(c_uint, 0)));
+    }
+    const batch = try call(t, "/MenuBar", "com.canonical.dbusmenu", "EventGroup", gio.api.g_variant_new("(@a(isvu))", group.end()));
+    defer gio.unref(batch);
+    try std.testing.expect(!clicked);
+    try std.testing.expect(!t.menuItem("box").?.checked);
+    const failed = gio.child(batch, 0) orelse return error.NoReply;
+    defer gio.unref(failed);
+    try std.testing.expectEqual(@as(usize, 1), gio.api.g_variant_n_children(failed));
+    try std.testing.expectEqual(@as(i32, 999), gio.int32At(failed, 0));
 }
 
 const watcher_xml =
