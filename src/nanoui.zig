@@ -255,6 +255,7 @@ test {
     _ = @import("android/ime_sync_model.zig");
     _ = @import("android/access_text.zig");
     _ = @import("ui/access_selection.zig");
+    _ = @import("ui/text_services.zig");
     _ = @import("ios/access_model.zig");
     if (is_android) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/window_timer.zig"), @import("android/document_read.zig"), @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);

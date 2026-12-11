@@ -51,6 +51,10 @@ pub fn class(comptime name: [:0]const u8) Class {
     return objc_getClass(name) orelse std.debug.panic("objc: no class {s}", .{name});
 }
 
+pub fn classOpt(comptime name: [:0]const u8) ?Class {
+    return objc_getClass(name);
+}
+
 pub fn sel(name: [:0]const u8) SEL {
     return sel_registerName(name);
 }

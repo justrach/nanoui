@@ -56,7 +56,7 @@ pub const methods = [_]objc.Method{
     .{ .name = "metalDisplayLink:needsUpdate:", .imp = &link_pace.metalDisplayLinkNeedsUpdate, .types = "v@:@@" },
     .{ .name = "viewWillStartLiveResize", .imp = &link_pace.liveResizeStart, .types = "v@:" },
     .{ .name = "viewDidEndLiveResize", .imp = &link_pace.liveResizeEnd, .types = "v@:" },
-} ++ keys.methods ++ textinput.methods ++ a11y.methods ++ surface_pen.methods;
+} ++ keys.methods ++ textinput.methods ++ @import("text_services_mac.zig").methods ++ a11y.methods ++ surface_pen.methods;
 
 /// What drags from other apps may bring.
 pub const drag_types = [_][]const u8{ "public.url", "public.file-url", "public.utf8-plain-text" };

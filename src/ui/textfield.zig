@@ -138,7 +138,7 @@ pub const Options = struct {
 };
 
 /// `t` through `filter`, into `out` (truncated to it).
-fn filtered(filter: *const fn (u21) ?u21, t: []const u8, out: []u8) []const u8 {
+pub fn filtered(filter: *const fn (u21) ?u21, t: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
     var it = (std.unicode.Utf8View.init(t) catch return "").iterator();
     while (it.nextCodepoint()) |cp| {
@@ -220,6 +220,7 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
             e.caret = utf8.floorBoundary(s, r.caret);
             e.marked = null;
         },
+        .replace_range => |rep| @import("text_services.zig").applyReplacement(buffer, e, rep, opts.filter, password, result),
         .command => |cmd| {
             const collapse = struct {
                 fn to(st: *EditState, at: usize) void {

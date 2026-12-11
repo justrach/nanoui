@@ -38,6 +38,8 @@ pub const Keymap = @import("keymap.zig").Keymap;
 /// The system's editing commands (Option-Delete, Command-Left…), as `TextOp`s.
 pub const Command = @import("input.zig").Command;
 pub const TextOp = @import("input.zig").TextOp;
+pub const FocusedText = ctx_mod.FocusedText;
+pub const text_services = @import("text_services.zig");
 pub const Cursor = ctx_mod.Cursor;
 pub const Theme = @import("theme.zig").Theme;
 pub const A11yRole = ctx_mod.A11yRole;
