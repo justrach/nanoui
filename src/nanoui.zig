@@ -162,6 +162,8 @@ pub const Tray = plat.tray.Tray;
 pub const TrayOptions = plat.tray.Options;
 pub const TrayClick = plat.tray.Click;
 pub const TrayAnchor = plat.tray.Anchor;
+pub const dialog_types = @import("dialog_types.zig");
+pub const dialog_session = @import("dialog_session.zig");
 pub const dialog = if (builtin.os.tag == .wasi) @import("dialog_types.zig") else plat.dialog;
 pub const file_picker = @import("file_picker.zig");
 pub const fdwatch = plat.fdwatch;
@@ -203,6 +205,8 @@ fn rtPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
 }
 
 test {
+    _ = dialog_types;
+    _ = dialog_session;
     _ = file_picker;
     _ = tsgen;
     _ = ui;

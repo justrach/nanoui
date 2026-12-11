@@ -70,6 +70,7 @@ pub const Window = struct {
     closed: bool = false,
     /// When a popover last hid itself, losing the keys.
     resigned_at: f64 = 0,
+    dialogs: @import("dialog_sheet.zig").Host = .{},
 
     pub fn create(app: *App, options: Options) !*Window {
         const pool = objc.Pool.push();
@@ -475,6 +476,7 @@ pub const Window = struct {
 
     pub fn teardown(self: *Window) void {
         self.closed = true;
+        @import("dialog_sheet.zig").ownerClosed(self);
         @import("apple_window_timer.zig").close(self);
         if (self.on_close) |cb| cb.func(cb.ctx, self);
         if (self.page) |p| p.destroy();

@@ -193,7 +193,7 @@ pub const Gallery = struct {
         }
         if (g.page == catalog.colors) return g.foundations.colors(c);
         if (g.page == catalog.icons) return g.foundations.icons(c, if (phone.compact(c)) 0 else sidebar.width);
-        if (catalog.component(g.page)) |comp| return @import("components.zig").view(&g.components, c, comp);
+        if (catalog.component(g.page)) |comp| return @import("components.zig").view(&g.components, c, comp, g.window);
         ui.scroll(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = .all(if (phone.compact(c)) 24 else 28), .gap = 20 });
         defer ui.end(c);
         switch (g.page) {

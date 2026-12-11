@@ -17,6 +17,13 @@ pub const MessageOptions = dialog_types.MessageOptions;
 pub const MessageResult = dialog_types.MessageResult;
 pub const freePaths = dialog_types.freePaths;
 pub const Filter = dialog_types.Filter;
+pub const OpenResult = dialog_types.OpenResult;
+pub const SaveResult = dialog_types.SaveResult;
+pub const PromptOptions = dialog_types.PromptOptions;
+pub const PromptResult = dialog_types.PromptResult;
+pub const OpenCallback = dialog_types.OpenCallback;
+pub const SaveCallback = dialog_types.SaveCallback;
+pub const PromptCallback = dialog_types.PromptCallback;
 
 /// The panel's file type list (`lpstrFilter`): the named groups, or the
 /// plain extensions as one; null for every file.
