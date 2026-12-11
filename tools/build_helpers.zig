@@ -177,7 +177,14 @@ pub fn addWebDemo(b: *std.Build, version: []const u8) void {
         .root_module = b.createModule(.{ .root_source_file = b.path("tools/web/appearance_probe.zig"), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .imports = &.{.{ .name = "nanoui", .module = core }} }),
     });
     step.dependOn(web.install(b, appearance, b.path(".")));
-    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js", "index.html", "worker.js" }) |file| {
+    const cap_probe = b.addExecutable(.{
+        .name = "capabilities-probe",
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/web/capabilities_probe.zig"), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .imports = &.{.{ .name = "nanoui", .module = core }} }),
+    });
+    cap_probe.rdynamic = true;
+    step.dependOn(&b.addInstallArtifact(cap_probe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
+    step.dependOn(&b.addInstallFile(b.path("tools/web/capabilities.html"), "web/capabilities.html").step);
+    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js", "capabilities.js", "index.html", "worker.js" }) |file| {
         step.dependOn(&b.addInstallFile(b.path(b.fmt("src/web/{s}", .{file})), b.fmt("web/{s}", .{file})).step);
     }
 }

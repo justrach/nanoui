@@ -21,6 +21,8 @@ zig build web-parity -j1
 node tools/web/parity.mjs
 zig build web-demo -j1
 node tools/web/browser.mjs
+node tools/web/picker_browser.mjs
+node tools/web/capabilities_browser.mjs
 node tools/web/serve.mjs
 ```
 

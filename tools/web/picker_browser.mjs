@@ -121,10 +121,13 @@ try {
     await page.getByText("chosen data", { exact: true }).waitFor();
 
     await fileButton.focus();
-    const [large] = await Promise.all([
-      page.waitForEvent("filechooser"),
-      page.keyboard.press("Enter"),
-    ]);
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Choose text file");
+    // Fence Playwright's async Page.setInterceptFileChooserDialog RPC before
+    // dispatching Enter so headless-shell never auto-cancels the file chooser.
+    const largePromise = page.waitForEvent("filechooser");
+    await page.title();
+    await fileButton.press("Enter");
+    const large = await largePromise;
     await large.setFiles({ name: "large.txt", mimeType: "text/plain", buffer: Buffer.alloc(32769, 65) });
     await page.getByText("The file exceeds 32 KiB", { exact: true }).waitFor();
     await Promise.all([
