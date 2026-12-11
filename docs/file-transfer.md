@@ -10,7 +10,7 @@ access to the system picker, filesystem and drag session.
 | `dialog.save` | System panel returns a path | System panel returns a path | GTK chooser returns a path | App-local destination | App-local destination | Use a browser-managed download |
 | `file_picker` bounded single-file read | `open` | `open` | `open` | Follow-up | Follow-up | `bind` on a semantic button |
 | Inbound file drop on a native view | `Context.acceptDrop` / `dropAt` | `Context.acceptDrop` / `dropAt` | Follow-up | Follow-up | Follow-up | DOM events in the embedding page |
-| Host interception over an embedded page | WKWebView | [#276][webview2-drop] | WebKitGTK | UIKit provider support needed | No embedded page backend | See DOM events above |
+| Host interception over an embedded page | WKWebView | WebView2 | WebKitGTK | UIKit provider support needed | No embedded page backend | See DOM events above |
 | Prepared-file drag from an embedded page | WKWebView, copy only | Follow-up | Follow-up | Follow-up | No embedded page backend | Browser-managed download |
 | `PageOptions.download` | WKWebView | WebView2 | WebKitGTK | WKWebView | No embedded page backend | Browser-managed download |
 
@@ -59,9 +59,9 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   descriptors that are streams and iOS coordinated access separately.
   Keep the existing copied-path API for consumers that need a local path.
 - **Inbound drops.** Verify that a single drop is consumed by the host,
-  forwarded to the engine, or rejected. Test navigation and owner close
-  with native WebView2 for [#276][webview2-drop]. Test asynchronous mobile
-  provider handoff against the same ownership contract.
+  forwarded to the engine, or rejected. WebView2 host interception, navigation,
+  and owner-close cancellation are qualified under `NANOUI_TEST_WEBVIEW2_DROP=1`.
+  Test asynchronous mobile provider handoff against the same ownership contract.
 - **Outbound drags.** Finish the Finder fixture in [#304][finder] before
   extending the prepared-file contract beyond AppKit. Verify the receiving
   application can open files after acceptance, and test Escape and close.
@@ -70,7 +70,6 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   share the same staging contract. Mobile provider export and browser-managed
   downloads need their own destination contracts.
 
-[webview2-drop]: https://github.com/justrach/nanoui/issues/276
 [scoped-reads]: https://github.com/justrach/nanoui/issues/278
 [prepared-drag]: https://github.com/justrach/nanoui/issues/275
 [replacement]: https://github.com/justrach/nanoui/issues/293

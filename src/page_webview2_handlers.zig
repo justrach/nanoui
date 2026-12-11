@@ -113,6 +113,43 @@ pub const CtlCreated = struct {
     }
 };
 
+pub const CompCtlCreated = struct {
+    pub fn cancel(_: HRESULT, result: ?*Com) void {
+        const comp = result orelse return;
+        const ctl = wv.query(comp, &wv.iid_controller) orelse return;
+        defer ctl.release();
+        _ = wv.Controller.close(ctl);
+    }
+
+    pub fn invoke(p: *Page, err: HRESULT, result: ?*Com) callconv(.winapi) HRESULT {
+        p.endHiddenShow();
+        if (p.queue.dead) {
+            cancel(err, result);
+            return wv.S_OK;
+        }
+        if (err >= 0) {
+            if (result) |comp| {
+                const host = p.drop_host orelse {
+                    cancel(err, result);
+                    blockFilteredPage(p, "WebView2 file drop interception is unavailable");
+                    return wv.S_OK;
+                };
+                const base_ctl = host.attachController(comp) catch {
+                    cancel(err, result);
+                    blockFilteredPage(p, "WebView2 file drop interception is unavailable");
+                    return wv.S_OK;
+                };
+                defer base_ctl.release();
+                p.controllerReady(base_ctl);
+                return wv.S_OK;
+            }
+        }
+        p.pending_req.close(p.queue.gpa);
+        blockFilteredPage(p, "WebView2 file drop interception is unavailable");
+        return wv.S_OK;
+    }
+};
+
 fn navUriPolicyAllowed(p: *Page, raw_res: HRESULT, raw: wv.PWSTR, is_main: bool, is_redir: bool, is_new_window: bool) bool {
     defer if (raw_res >= 0) wv.coTaskMemFree(raw);
     const policy = p.queue.options.navigation_policy orelse return !p.queue.dead;
@@ -141,8 +178,9 @@ pub const NavigationStarting = struct {
         if (args) |a| {
             var redirect: wv.BOOL = 0;
             const has_redir = wv.NavigationStartingArgs.isRedirected(a, &redirect) >= 0;
-            if (p.downloads.items.items.len != 0) {
-                if (has_redir and redirect == 0) p.downloads.cancelAll();
+            if (has_redir and redirect == 0) {
+                if (p.downloads.items.items.len != 0) p.downloads.cancelAll();
+                if (p.drop_host) |d| d.onNavigate();
             }
             if (p.queue.dead) {
                 _ = wv.NavigationStartingArgs.setCancel(a, 1);
@@ -286,6 +324,10 @@ pub fn blockFilteredPage(self: *Page, msg: []const u8) void {
         break :blk pending_url_copy orelse self.queue.options.url;
     } else self.queue.options.url;
     self.pending_req.close(self.queue.gpa);
+    if (self.drop_host) |d| {
+        d.onClose();
+        d.detachController();
+    }
     const ctl = self.controller;
     self.controller = null;
     const view = self.webview;
