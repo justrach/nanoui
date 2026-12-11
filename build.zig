@@ -7,7 +7,7 @@ pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 const helpers = @import("tools/build_helpers.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "document-input" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "document-input", "custom-editor" };
 const frameworks = [_][]const u8{ "AppKit", "Carbon", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -262,7 +262,7 @@ pub fn build(b: *std.Build) void {
     }
 
     if (!target.result.abi.isAndroid()) {
-        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input" }) |name| {
+        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor" }) |name| {
             const example_test = b.addTest(.{ .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,
@@ -271,6 +271,8 @@ pub fn build(b: *std.Build) void {
             }) });
             const run_example_test = b.addRunArtifact(example_test);
             test_step.dependOn(&run_example_test.step);
+            if (std.mem.eql(u8, name, "custom-editor"))
+                b.step("test-custom-editor", "Test the custom editor text services fixture").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "document-input"))
                 b.step("test-document-input", "Test the offscreen document input fixture").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "picker-async"))

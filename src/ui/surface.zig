@@ -111,6 +111,7 @@ pub const Surface = struct {
     after_frame: ?*const fn (ctx: ?*anyopaque, s: *Surface) bool = null,
     keys_released: ?KeysReleased = null,
     a11y_cache: a11y.State = .{},
+    text_services: @import("text_services_mac.zig").Host = .{},
     /// Behind a stage (`attachBackdrop`): presents in a transaction when
     /// native views or geometry move.
     hosted: bool = false,
@@ -176,6 +177,7 @@ pub const Surface = struct {
         }
         self.pacing_log = .open();
         objc.setZig(nsview, self);
+        self.text_services.attach(self);
         // A layer-hosting view: the Metal layer is ours.
         objc.msg(void, nsview, "setLayer:", .{renderer.layer});
         objc.msg(void, nsview, "setWantsLayer:", .{objc.YES});
@@ -241,6 +243,7 @@ pub const Surface = struct {
             }
             if (self.tracking) |t| objc.release(t);
             a11y.clearCache(self);
+            self.text_services.deinit(self);
             objc.autorelease(self.nsview);
             self.instances.deinit(self.gpa);
             self.pasted.deinit(self.gpa);
@@ -371,6 +374,7 @@ pub const Surface = struct {
         if (self.dead) return;
         @import("../window_lights.zig").Lights.sync(self.window, c.traffic_lights, c.title_bar_height);
         a11y.afterFrame(self);
+        self.text_services.afterFrame(self);
         @import("../play.zig").paint(self.gpa, &self.instances);
         self.frame_in_due = if (c.frame_in) |fi| now + @as(f64, fi) else 0;
         if (c.frame_in == null) self.wake.due = 0;

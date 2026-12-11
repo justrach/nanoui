@@ -138,7 +138,7 @@ pub const Composition = struct {
         const edits_key = c.input.key == .backspace or c.input.key == .delete;
         var f: Frame = .{ .was_active = s.active, .text_op = c.input.chars.len > 0 or edits_key, .marking = false };
         for (c.input.ops) |op| switch (op) {
-            .insert, .select => f.text_op = true,
+            .insert, .select, .replace_range => f.text_op = true,
             .command => |cmd| if (cmd != .copy and ofCommand(cmd, .{}) == null) {
                 f.text_op = true;
             },
