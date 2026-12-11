@@ -220,7 +220,7 @@ pub fn tooltip(_: *State, c: *ui.Context) void {
     }
 }
 
-pub fn dialog(s: *State, c: *ui.Context) void {
+pub fn dialog(s: *State, c: *ui.Context, host_window: anytype) void {
     const sec = page.section(c, "Confirm and destructive");
     defer sec.end();
     const r = page.row(c);
@@ -234,6 +234,7 @@ pub fn dialog(s: *State, c: *ui.Context) void {
         _ = kit.alert(c, .{ .status = .danger, .title = "3 people use it", .description = "They'll lose access at once." });
         if (d.end() == .ok) s.toaster.push(.{ .status = .danger, .title = "Deleted", .message = "The project is gone." });
     }
+    @import("dialogs.zig").view(&s.dialogs, c, host_window);
 }
 
 pub fn sheet(s: *State, c: *ui.Context) void {

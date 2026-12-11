@@ -86,6 +86,10 @@ pub const Api = struct {
     gtk_file_chooser_native_new: *const fn (title: [*:0]const u8, parent: ?*Widget, action: c_int, accept: ?[*:0]const u8, cancel: ?[*:0]const u8) callconv(.c) *anyopaque,
     gtk_file_chooser_set_select_multiple: *const fn (chooser: *anyopaque, on: c_int) callconv(.c) void,
     gtk_file_chooser_set_current_name: *const fn (chooser: *anyopaque, name: [*:0]const u8) callconv(.c) void,
+    gtk_file_filter_new: *const fn () callconv(.c) *anyopaque,
+    gtk_file_filter_set_name: *const fn (filter: *anyopaque, name: [*:0]const u8) callconv(.c) void,
+    gtk_file_filter_add_pattern: *const fn (filter: *anyopaque, pattern: [*:0]const u8) callconv(.c) void,
+    gtk_file_chooser_add_filter: *const fn (chooser: *anyopaque, filter: *anyopaque) callconv(.c) void,
     // GDK.
     gdk_keyval_to_unicode: *const fn (keyval: c_uint) callconv(.c) u32,
     gdk_display_get_default: *const fn () callconv(.c) ?*anyopaque,

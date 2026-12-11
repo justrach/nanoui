@@ -364,3 +364,80 @@ test "a closed demo window clears the pointer only if it is the one held" {
     windows.Demo.closed(@ptrCast(&d), first);
     try testing.expectEqual(second, d.demo_window.?);
 }
+
+test "gallery dialog page shows compound-extension recipes and settles cleanly" {
+    var g: Gallery = .{ .page = catalog.find("dialog").? };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 760 });
+    defer t.deinit();
+    t.settle(2);
+    try testing.expect(t.hasText("sample.tsv.gz"));
+    try testing.expect(t.hasText("DATA.TSV.GZ"));
+    try testing.expect(t.hasText("notes.txt.gz"));
+    try testing.expect(!t.ctx.animating);
+    try testing.expect(t.ctx.frame_in == null);
+}
+
+fn expectNoSecretLeak(t: *ui.Tester, secret: []const u8) !void {
+    for (t.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| try testing.expect(std.mem.indexOf(u8, tx.str, secret) == null),
+        else => {},
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    for (tree.items) |el| {
+        try testing.expect(std.mem.indexOf(u8, el.label, secret) == null);
+        try testing.expect(std.mem.indexOf(u8, el.value, secret) == null);
+    }
+}
+
+test "gallery secure prompt hides secret from accessibility, cancels once, and wipes buffer" {
+    var g: Gallery = .{ .page = catalog.find("dialog").? };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 760 });
+    defer t.deinit();
+    t.settle(1);
+
+    try t.clickText("Secure prompt…");
+    t.settle(1);
+    try testing.expect(g.components.dialogs.prompt_open);
+    t.typeText("s3cr3t-tok3n");
+    t.frame();
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    const pw = for (tree.items) |el| {
+        if (el.role == .text_field and std.mem.eql(u8, el.label, "API token")) break el;
+    } else return error.MissingPromptField;
+    try testing.expect(pw.password);
+    try testing.expectEqualStrings("", pw.value);
+    try expectNoSecretLeak(&t, "s3cr3t-tok3n");
+
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    t.settle(1);
+    try testing.expect(!g.components.dialogs.prompt_open);
+    try testing.expect(!g.components.dialogs.prompt_session.isOpen());
+    try testing.expectEqual(@as(usize, 1), g.components.dialogs.cancels);
+    try testing.expectEqual(@as(usize, 0), g.components.dialogs.submits);
+    try testing.expectEqual(@as(usize, 0), g.components.dialogs.prompt_buf.text().len);
+
+    try t.clickText("Secure prompt…");
+    t.settle(1);
+    t.typeText("my-api-key");
+    t.frame();
+    try t.clickText("Submit");
+    t.settle(1);
+    try testing.expect(!g.components.dialogs.prompt_open);
+    try testing.expectEqual(@as(usize, 1), g.components.dialogs.submits);
+    try testing.expectEqual(@as(usize, 1), g.components.dialogs.cancels);
+    try testing.expectEqual(@as(usize, 10), g.components.dialogs.last_len);
+    try testing.expectEqual(@as(usize, 0), g.components.dialogs.prompt_buf.text().len);
+    try expectNoSecretLeak(&t, "my-api-key");
+    try testing.expect(t.hasText("Submitted (10 bytes, redacted)"));
+}

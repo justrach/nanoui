@@ -12,6 +12,14 @@ pub const MessageKind = dialog_types.MessageKind;
 pub const MessageOptions = dialog_types.MessageOptions;
 pub const MessageResult = dialog_types.MessageResult;
 pub const freePaths = dialog_types.freePaths;
+pub const Filter = dialog_types.Filter;
+pub const OpenResult = dialog_types.OpenResult;
+pub const SaveResult = dialog_types.SaveResult;
+pub const PromptOptions = dialog_types.PromptOptions;
+pub const PromptResult = dialog_types.PromptResult;
+pub const OpenCallback = dialog_types.OpenCallback;
+pub const SaveCallback = dialog_types.SaveCallback;
+pub const PromptCallback = dialog_types.PromptCallback;
 
 fn z(buf: []u8, s: []const u8) [*:0]const u8 {
     const n = @min(s.len, buf.len - 1);
@@ -130,6 +138,24 @@ pub fn openForWindow(gpa: std.mem.Allocator, window: *Window, opts: OpenOptions)
     return openOwned(gpa, opts, window);
 }
 
+fn applyFilters(chooser: *anyopaque, filters: []const Filter, extensions: []const []const u8) void {
+    const g = &gtk.api;
+    var one: [1]Filter = undefined;
+    const list = dialog_types.groups(filters, extensions, &one);
+    for (list) |f| {
+        const gf = g.gtk_file_filter_new();
+        var nb: [128]u8 = undefined;
+        if (f.name.len > 0) g.gtk_file_filter_set_name(gf, z(&nb, f.name));
+        if (f.extensions.len == 0) {
+            g.gtk_file_filter_add_pattern(gf, "*");
+        } else for (f.extensions) |ext| {
+            var pbuf: [256]u8 = undefined;
+            if (dialog_types.gtkCaseInsensitivePattern(&pbuf, ext)) |pat| g.gtk_file_filter_add_pattern(gf, pat);
+        }
+        g.gtk_file_chooser_add_filter(chooser, gf);
+    }
+}
+
 fn openOwned(gpa: std.mem.Allocator, opts: OpenOptions, owner: ?*Window) !?[][]u8 {
     if (!gtk.ready()) return error.GtkMissing;
     const g = &gtk.api;
@@ -139,6 +165,7 @@ fn openOwned(gpa: std.mem.Allocator, opts: OpenOptions, owner: ?*Window) !?[][]u
     const chooser = g.gtk_file_chooser_native_new(z(&tb, if (opts.title.len > 0) opts.title else "Open"), try chooserParent(owner), action, null, null);
     defer freeChooser(chooser, owner != null);
     g.gtk_file_chooser_set_select_multiple(chooser, @intFromBool(opts.multiple));
+    if (action == 0) applyFilters(chooser, opts.filters, opts.extensions);
     var db: [1024]u8 = undefined;
     if (opts.directory.len > 0) setFolder(chooser, z(&db, opts.directory));
     // GTK_RESPONSE_ACCEPT is -3.
@@ -184,6 +211,7 @@ fn saveOwned(gpa: std.mem.Allocator, opts: SaveOptions, owner: ?*Window) !?[]u8 
     var tb: [256]u8 = undefined;
     const chooser = g.gtk_file_chooser_native_new(z(&tb, if (opts.title.len > 0) opts.title else "Save"), try chooserParent(owner), 1, null, null);
     defer freeChooser(chooser, owner != null);
+    applyFilters(chooser, opts.filters, opts.extensions);
     var nb: [512]u8 = undefined;
     if (opts.name.len > 0) g.gtk_file_chooser_set_current_name(chooser, z(&nb, opts.name));
     var db: [1024]u8 = undefined;
@@ -222,4 +250,16 @@ pub fn message(opts: MessageOptions) MessageResult {
         break :blk a.wait();
     } else gtk.v3.gtk_dialog_run(dlg);
     return .{ .button = if (r >= 0) @intCast(r) else labels.len - 1 };
+}
+
+test "GTK file chooser filters accept compound extensions when display is ready" {
+    if (!gtk.ready()) return error.SkipZigTest;
+    const g = &gtk.api;
+    const chooser = g.gtk_file_chooser_native_new("Filter test", null, 0, null, null);
+    defer freeChooser(chooser, false);
+    const list = [_]Filter{
+        .{ .name = "Compressed datasets", .extensions = &.{ "tsv.gz", "jpg" } },
+        .{ .name = "All Files" },
+    };
+    applyFilters(chooser, &list, &.{});
 }

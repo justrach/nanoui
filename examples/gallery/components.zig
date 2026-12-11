@@ -42,16 +42,18 @@ pub const State = struct {
     pop_at: ?ui.Rect = null,
     dialog: bool = false,
     danger_dialog: bool = false,
+    dialogs: @import("dialogs.zig").State = .{},
     sheet: [3]bool = @splat(false),
 
     pub fn deinit(s: *State) void {
         s.name.deinit();
+        s.dialogs.deinit();
         if (s.ready) s.toaster.deinit();
     }
 };
 
 /// Component `comp`'s page.
-pub fn view(s: *State, c: *ui.Context, comp: catalog.Component) void {
+pub fn view(s: *State, c: *ui.Context, comp: catalog.Component, host_window: anytype) void {
     if (!s.ready) {
         s.toaster = .{ .gpa = std.heap.page_allocator };
         s.ready = true;
@@ -68,12 +70,16 @@ pub fn view(s: *State, c: *ui.Context, comp: catalog.Component) void {
         .{ "breadcrumb", more.breadcrumb },    .{ "pagination", more.pagination },  .{ "accordion", more.accordion },
         .{ "field", more.field },              .{ "radio-group", more.radioGroup }, .{ "select", more.select },
         .{ "number-input", more.numberInput }, .{ "menu", more.menu },              .{ "popover", more.popover },
-        .{ "tooltip", more.tooltip },          .{ "dialog", more.dialog },          .{ "sheet", more.sheet },
+        .{ "tooltip", more.tooltip },          .{ "dialog", dialog_page },          .{ "sheet", more.sheet },
         .{ "toast", more.toast },
-    }) |e| if (std.mem.eql(u8, id, e[0])) e[1](s, c);
+    }) |e| if (std.mem.eql(u8, id, e[0])) {
+        if (comptime std.mem.eql(u8, e[0], "dialog")) more.dialog(s, c, host_window) else e[1](s, c);
+    };
     page.end(c);
     s.toaster.view(c);
 }
+
+fn dialog_page(_: *State, _: *ui.Context) void {}
 
 const variants = [_]kit.Variant{ .default, .primary, .secondary, .danger, .success, .warning, .info, .ghost, .outline, .link, .text };
 const sizes = [_]kit.Size{ .xs, .sm, .md, .lg };
