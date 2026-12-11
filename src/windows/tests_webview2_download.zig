@@ -295,7 +295,18 @@ test "WebView2 downloads choose, decline, fail, retry, export blob, and leave un
                     const op = items[0].operation;
                     _ = op.addRef();
                     defer op.release();
-                    if (mode == .network_interruption) try interruptAtOrigin(server, op, &probe) else try testing.expect(download_api.Operation.pause(op) >= 0);
+                    if (mode == .network_interruption) {
+                        try interruptAtOrigin(server, op, &probe);
+                    } else {
+                        var got: i64 = 0;
+                        const dl_deadline = clock.now() + 10;
+                        while (got <= 0 and clock.now() < dl_deadline) {
+                            runFor(0.01);
+                            _ = download_api.Operation.bytesReceived(op, &got);
+                        }
+                        try testing.expect(got > 0);
+                        try testing.expect(download_api.Operation.pause(op) >= 0);
+                    }
                 },
                 .deny, .decline_then_retry => unreachable,
             }

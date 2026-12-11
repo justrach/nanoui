@@ -118,7 +118,7 @@ const Item = struct {
                 }
             }
             self.staging = null;
-            if (!stage.deinitCheck(self.gpa, self.io) and retry_dir.len > 0) {
+            if ((!stage.deinitCheck(self.gpa, self.io) or stop) and retry_dir.len > 0) {
                 StagingRetry.schedule(self.io, retry_dir);
             }
         }
