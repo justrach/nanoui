@@ -23,6 +23,7 @@ const Window = window_mod.Window;
 const Event = @import("event.zig").Event;
 
 const activity_events = @import("../mobile_activity.zig");
+const lifecycle_model = @import("lifecycle_model.zig");
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
@@ -40,7 +41,7 @@ pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     options: Options,
-    activity_delivery: activity_events.Delivery = .{},
+    lifecycle: lifecycle_model.Model = .{},
     windows: std.ArrayList(*Window) = .empty,
     main_menu: ?*menu_mod.Menu = null,
     flags: dev.Flags = .{},
@@ -159,8 +160,11 @@ pub const App = struct {
         if (self.flags.snapshot) |path| return dev.snapshot(self, path);
         if (self.stopping or self.headless) return;
         self.running = true;
-        defer self.running = false;
-        self.activity_delivery.report(self.options.on_activity, activity.started);
+        defer {
+            self.lifecycle.endRun();
+            self.running = false;
+        }
+        self.lifecycle.beginRun(activity.started, self.options.on_activity);
         while (!self.stopping) activity.poll(-1);
     }
 
@@ -405,23 +409,38 @@ pub const App = struct {
             // The window shows once this returns: drawn first.
             .window_redraw => if (self.top) |w| if (w.surface) |s| s.frame(),
             .window_destroyed => self.detachScreen(),
-            .start, .resume_ => self.geometryChanged(),
-            .stop => if (self.top) |w| if (w.surface) |s| s.stopMotion(),
+            .start => {
+                self.lifecycle.handle(.start, self.options.on_activity);
+                self.geometryChanged();
+            },
+            .resume_ => {
+                self.lifecycle.handle(.resume_, self.options.on_activity);
+                self.geometryChanged();
+            },
+            .stop => {
+                if (self.top) |w| if (w.surface) |s| s.stopMotion();
+                self.lifecycle.handle(.stop, self.options.on_activity);
+            },
             .config => {
                 self.readConfig();
                 if (self.debug) std.debug.print("nanoui: configuration: dark {}, scale {d}\n", .{ self.dark, self.scale });
                 self.geometryChanged();
             },
-            .destroy => self.quit(),
+            .destroy => {
+                self.lifecycle.handle(.destroy, self.options.on_activity);
+                self.quit();
+            },
             .focus => |focused_now| {
                 if (focused_now) {
                     if (self.accessibility.host != null) self.wantFrame();
                 } else self.accessibility.clear();
             },
-            .pause => self.accessibility.clear(),
+            .pause => {
+                self.accessibility.clear();
+                self.lifecycle.handle(.pause, self.options.on_activity);
+            },
             .input_created, .input_destroyed => {},
         }
-        if (self.running) self.activity_delivery.report(self.options.on_activity, activity.started);
     }
 
     fn takes(ctx: *anyopaque, e: *const Event) bool {

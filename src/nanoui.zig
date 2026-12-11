@@ -243,8 +243,11 @@ test {
     _ = @import("linux/renderer.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
+    _ = @import("android/ui_jobs.zig");
+    _ = @import("android/lifecycle_model.zig");
+    _ = @import("android/share_text_model.zig");
     if (is_android) {
-        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
+        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/window_timer.zig"), @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
@@ -341,8 +344,9 @@ test {
     // Screens, the About panel's options, recent documents.
     _ = @import("screens.zig");
     _ = @import("app_extras.zig");
-    // Windows opened while running and closed by the app, keys.
+    // Windows opened while running and closed by the app, keys, and timers.
     _ = @import("tests_window_more.zig");
+    _ = @import("apple_window_timer.zig");
     _ = @import("tests_mac_keys.zig");
     _ = @import("tests_mac_layout.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
