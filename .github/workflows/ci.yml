@@ -203,6 +203,7 @@ jobs:
       - run: zig-out/windows/bin/nanoui-tests.exe
         env:
           NANOUI_TEST_WEBVIEW2_DOWNLOAD: '1'
+          NANOUI_TEST_WEBVIEW2_DROP: '1'
       - run: zig build test-headless -Doptimize=Debug
       - run: zig build test-headless -Doptimize=ReleaseFast
       - run: zig build test-gallery

@@ -12,6 +12,7 @@ const profile = @import("page_webview2_profile.zig");
 const handlers = @import("page_webview2_handlers.zig");
 const target = @import("page_webview2_target.zig");
 const dock = @import("page_webview2_dock.zig");
+const drop = @import("page_webview2_drop.zig");
 const nav = @import("page_webview2_nav.zig");
 const download = @import("page_webview2_download.zig");
 const page = @import("page.zig");
@@ -61,6 +62,7 @@ pub const Page = struct {
     token_frame_nav: ?i64 = null,
     token_new_window: ?i64 = null,
     downloads: download.Tracker = .{},
+    drop_host: ?*drop.DropHost = null,
     pending_req: page_request.PendingState = .{},
     scope: page_request.ActiveScope = .{},
     /// An opted-in backend policy could not be installed.
@@ -175,6 +177,7 @@ pub const Page = struct {
         if (window.page == self) window.page = null;
         self.endHiddenShow();
         self.downloads.close(self.queue.gpa);
+        if (self.drop_host) |d| d.onClose();
         // The Window may disappear now. Only on-stack operations keep the
         // page and its COM references until they unwind; they check dead
         // after every potentially reentrant call before using the Window.
@@ -201,11 +204,16 @@ pub const Page = struct {
             if (self.token_new_window) |token| _ = wv.WebView.removeNewWindowRequested(v, token);
             v.release();
         }
+        if (self.drop_host) |d| d.detachController();
         if (self.controller) |c| {
             _ = wv.Controller.close(c);
             c.release();
         }
         if (self.environment) |e| e.release();
+        if (self.drop_host) |d| {
+            d.deinit();
+            self.drop_host = null;
+        }
         self.target.release();
         gpa.free(self.data_dir);
         gpa.destroy(self);
@@ -309,6 +317,7 @@ pub const Page = struct {
         defer self.leave();
         if (self.filter_blocked) return;
         self.downloads.cancelAll();
+        if (self.drop_host) |d| d.onNavigate();
         if (self.queue.dead) return;
         self.scope.clear(self.queue.gpa);
         if (self.webview == null) {
@@ -324,6 +333,7 @@ pub const Page = struct {
         if (self.filter_blocked) return error.NoPage;
         try page_request.validate(req);
         self.downloads.cancelAll();
+        if (self.drop_host) |d| d.onNavigate();
         if (self.queue.dead) return error.NoPage;
         if (self.webview == null) return self.pending_req.submitRequest(self.queue.gpa, req);
         return nav.loadNow(Page, self, req);
@@ -366,6 +376,7 @@ pub const Page = struct {
             _ = w.ShowWindow(self.hwnd, 8); // SW_SHOWNA
         }
         if (self.queue.dead) return;
+        if (self.queue.options.file_drop != null) return drop.createController(self, env);
         const handler = self.makeHandler(handlers.CtlCreated) catch {
             self.endHiddenShow();
             return;
@@ -425,10 +436,13 @@ pub const Page = struct {
         self.webview = v;
         if (self.queue.dead) return;
 
-        if (self.docked) dock.ready(self, ctl) else {
+        if (self.docked) {
+            if (self.drop_host != null) drop.readyDocked(self, ctl) else dock.ready(self, ctl);
+        } else {
             self.applyBounds();
             if (self.queue.dead) return;
-            _ = wv.Controller.setIsVisible(ctl, 1);
+            if (self.drop_host) |d| d.setVisible(self.shown);
+            _ = wv.Controller.setIsVisible(ctl, if (self.shown) 1 else 0);
         }
 
         // WebView2's own settings: the inspectable page keeps its menus and
@@ -519,7 +533,7 @@ pub const Page = struct {
         const r = dock.pixelRect(x, y, width, height, dock.scaleOf(self.hwnd));
         if (self.frame_px) |old| if (std.meta.eql(old, r)) return;
         self.frame_px = r;
-        if (self.controller) |c| _ = wv.Controller.setBounds(c, r);
+        if (self.drop_host) |d| d.setBounds(self.controller, r) else if (self.controller) |c| _ = wv.Controller.setBounds(c, r);
     }
 
     /// Shows or hides the page (a docked one's view; the window stays).
@@ -528,6 +542,7 @@ pub const Page = struct {
         defer self.leave();
         if (self.shown == !hidden) return;
         self.shown = !hidden;
+        if (self.drop_host) |d| d.setVisible(self.shown);
         if (self.controller) |c| _ = wv.Controller.setIsVisible(c, if (self.shown) 1 else 0);
     }
 
@@ -544,6 +559,7 @@ pub const Page = struct {
         if (!self.enter()) return;
         defer self.leave();
         if (self.docked) return;
+        if (self.drop_host != null) return drop.applyBounds(self);
         const c = self.controller orelse return;
         var rect: w.RECT = undefined;
         if (w.GetClientRect(self.hwnd, &rect) == 0) return;

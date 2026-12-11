@@ -1,6 +1,6 @@
 # Webview File Drops (`PageOptions.file_drop`)
 
-`PageOptions.file_drop` lets a Zig host intercept OS file drops aimed at a `nanoui` webview page (both whole-window `.page` windows and macOS docked `Window.dockPage` views) without relying on internal Objective-C class names or private WebView patches.
+`PageOptions.file_drop` lets a Zig host intercept OS file drops aimed at a `nanoui` webview page (both whole-window `.page` windows and docked `Window.dockPage` views on macOS and Windows) without relying on internal Objective-C class names or private WebView patches.
 
 For other ways to select, read, and export files, see the
 [file transfer support matrix](file-transfer.md).
@@ -33,7 +33,7 @@ For other ways to select, read, and export files, see the
 |---|---|---|---|
 | **macOS** (`WKWebView`) | Supported (`NSDraggingDestination`) | Supported | Uses `NSPasteboardURLReadingFileURLsOnlyKey` (`file://` URLs). |
 | **Linux** (`WebKitGTK`, GTK 3 & GTK 4) | Supported (`GtkDropTarget` / `drag-motion`+`drag-data-received`) | — (native surface docking not yet on Linux) | Normalizes `GdkFileList` (GTK 4) & `text/uri-list` (GTK 3). |
-| **Windows** (`WebView2`) | Follow-up | Follow-up | `AllowExternalDrop` only toggles browser drops; host callback interception needs dedicated WebView2/COM work. |
+| **Windows** (`WebView2`) | Supported (`ICoreWebView2CompositionController3` + OLE `IDropTarget`) | Supported | Uses a DirectComposition child host HWND for `.host` / `.webview` / `.reject` routing (`CF_HDROP` -> `file://` URLs). |
 | **iOS** (`WKWebView` / UIKit) | Follow-up | Follow-up | UIKit uses asynchronous `UIDropInteraction` / `NSItemProvider` file promises & access scopes. |
 | **Android** | Unsupported (`.PagesUnsupported`) | Unsupported | Android has no webview page backend yet. |
 
@@ -104,9 +104,11 @@ each route. The fixture shows separate host and browser counters. Use
 | Host route, drag away or cancel | One host cancellation. No drop. |
 | Host route, navigate or close while hovering | The old offer ends. A release must never reach the old document. |
 
-WebView2 currently follows the browser route in all three modes. The
-fixture can establish that baseline on stock NanoUI. WebView2's
-windowed controller owns its native drag target. The public drag-forwarding
-API is on [the composition controller](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2compositioncontroller3),
-where the host owns the OLE target and can forward browser-bound offers.
-The fixture is ready to compare both paths when that backend is available.
+When `PageOptions.file_drop != null` on Windows, NanoUI hosts the page through
+`ICoreWebView2Environment3::CreateCoreWebView2CompositionController` on a
+DirectComposition child HWND registered with `RegisterDragDrop`, intercepting
+OLE `IDropTarget` offers for `.host` / `.webview` / `.reject` routing and
+forwarding `.webview` drags via `ICoreWebView2CompositionController3`.
+Pages with `file_drop == null` keep the standard windowed controller.
+Automated Evergreen qualification runs under `NANOUI_TEST_WEBVIEW2_DROP=1`
+(`src/windows/tests_webview2_drop.zig`).

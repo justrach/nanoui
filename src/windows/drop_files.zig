@@ -43,7 +43,9 @@ pub fn handle(surface: ?*Surface, hwnd: w.HWND, hdrop: w.HDROP) void {
     s.frame();
 }
 
-fn readUrls(a: std.mem.Allocator, hdrop: w.HDROP) ![]const []const u8 {
+/// Decodes all dropped file paths from `hdrop` into `file://` URLs.
+/// Slices the allocated pointer buffer to `0..n`, so callers must use an arena.
+pub fn readUrls(a: std.mem.Allocator, hdrop: w.HDROP) ![]const []const u8 {
     const count = w.DragQueryFileW(hdrop, 0xFFFF_FFFF, null, 0);
     const urls = try a.alloc([]const u8, count);
     var n: usize = 0;

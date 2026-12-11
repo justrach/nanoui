@@ -76,7 +76,7 @@ pub const Composition = struct {
     /// as `IDXGIDevice`). The window is expected to carry
     /// `WS_EX_NOREDIRECTIONBITMAP` — convention, not a documented requirement
     /// (see the top of this file).
-    pub fn init(hwnd: w.HWND, dxgi_device: *Com) !Composition {
+    pub fn init(hwnd: w.HWND, dxgi_device: ?*Com) !Composition {
         var dev: ?*Com = null;
         try check(DCompositionCreateDevice(dxgi_device, &iid_device, &dev));
         const device = dev orelse return error.DirectComposition;

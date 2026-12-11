@@ -12,11 +12,10 @@ const tsgen = @import("../tsgen.zig");
 const ipc = @import("../ipc.zig").ipc(window_mod.Window, App);
 const Window = window_mod.Window;
 
-// `CoInitializeEx`: COM's apartment, which WebView2 needs on the thread that
-// makes it. `COINIT_APARTMENTTHREADED` is what a windowed UI wants.
-extern "ole32" fn CoInitializeEx(reserved: ?*anyopaque, flags: u32) callconv(.winapi) i32;
-extern "ole32" fn CoUninitialize() callconv(.winapi) void;
-const coinit_apartment_threaded: u32 = 0x2;
+// `OleInitialize`: STA COM plus OLE drag-and-drop, which WebView2 and
+// `RegisterDragDrop` need on the thread that makes them.
+extern "ole32" fn OleInitialize(reserved: ?*anyopaque) callconv(.winapi) i32;
+extern "ole32" fn OleUninitialize() callconv(.winapi) void;
 
 pub const Options = struct {
     name: []const u8 = "nanoui",
@@ -134,11 +133,10 @@ pub const App = struct {
         if (init.environ_map.get("NANOUI_WEBVIEW_PROFILE")) |v| self.webview_profile = v;
         self.gui = flags.snapshot == null and flags.generate_dir == null;
         self.launch_urls = urlArgs(gpa, try init.minimal.args.toSlice(init.arena.allocator())) catch &.{};
-        // A GUI app (pages, dialogs, the shell) calls COM: the main thread's
+        // A GUI app (pages, dialogs, the shell) calls COM/OLE: the main thread's
         // apartment is made here, before any window asks for it.
         if (self.gui) {
-            _ = CoInitializeEx(null, coinit_apartment_threaded);
-            self.com = true;
+            self.com = OleInitialize(null) >= 0;
         }
         // Pixels, not stretched bitmaps: nanoui draws at the monitor's DPI,
         // per monitor — a window carried to another screen hears about it
@@ -186,7 +184,7 @@ pub const App = struct {
         if (self.client_js) |js| self.gpa.free(js);
         for (self.launch_urls) |u| self.gpa.free(u);
         if (self.launch_urls.len > 0) self.gpa.free(self.launch_urls);
-        if (self.com) CoUninitialize();
+        if (self.com) OleUninitialize();
         self.gpa.destroy(self);
     }
 
