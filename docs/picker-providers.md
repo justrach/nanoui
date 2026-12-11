@@ -39,3 +39,6 @@ controller instead of storing callback state in the frame arena.
   `Composition.end` afterward. While input belongs to the text field,
   leave composition and editing keys with the field. Enter must not
   activate a stale row in the same frame that changes the query.
+- Platform accessibility selection announcements (`AXSelectedRowsChanged`,
+  iOS/Android announcements, UIA selection events) are deduplicated
+  automatically in [accessibility.md](accessibility.md#picker-selection-announcements-and-semantics).

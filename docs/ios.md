@@ -187,16 +187,23 @@ belongs to the app's lifetime.
 
 ## Accessible text editing
 
-On iOS 18.1 and later, a focused NanoUI text field or text area exposes
-its keyboard responder through UIKit's `accessibilityTextInputResponder`.
-Assistive clients can use the same `UITextInput` implementation as the
-software keyboard. Double-tap activation moves focus before the responder
-is exposed. Secure fields retain the editing action and omit the value
-and text input responder from the accessibility element.
+On iOS 18.1 and later, a focused non-secure NanoUI text field or text area
+exposes its keyboard responder through UIKit's `accessibilityTextInputResponder`
+(synchronized after `keys.syncFocus` so the `UITextInput` responder is already
+`firstResponder` when `UIAccessibilityLayoutChangedNotification` is posted).
+Each element publishes its `accessibilityLabel`, current `accessibilityValue`,
+an enabled/secure default `accessibilityHint` (`"Text field. Double tap to edit."`
+or `"Secure text field. Double tap to edit."`), and `accessibilityActivate`.
+Secure fields (`password = true`) retain activation and omit `accessibilityValue`
+and `accessibilityTextInputResponder`.
 
-XCTest may still describe a rendered control as an `Other` element.
-Use its accessibility label to locate it. UIKit owns the automation type
-reported for its own `UITextField` and `UITextView` instances.
+**Divergence from stock `UITextField` / `UITextView`:** UIKit does not expose a
+public editable accessibility trait (`UIAccessibilityTraits`), so XCTest
+reports custom-rendered `UIAccessibilityElement` controls as `.other` rather than
+`.textField` / `.secureTextField`. Locate custom NanoUI fields by
+`accessibilityLabel`, while stock UIKit controls report UIKit's own private
+automation element types. See [accessibility.md](accessibility.md) for the full
+cross-platform accessibility contract.
 
 
 ## Reading provider documents in place

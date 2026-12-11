@@ -236,6 +236,9 @@ pub extern "oleaut32" fn SysFreeString(str: ?*anyopaque) callconv(.winapi) void;
 /// set of ranges or of doubles (a rectangle) in.
 pub extern "oleaut32" fn SafeArrayCreateVector(vt: u16, low: i32, count: u32) callconv(.winapi) ?*anyopaque;
 pub extern "oleaut32" fn SafeArrayPutElement(arr: *anyopaque, index: *const i32, value: *const anyopaque) callconv(.winapi) i32;
+pub extern "oleaut32" fn SafeArrayGetLBound(arr: *anyopaque, dim: u32, out: *i32) callconv(.winapi) i32;
+pub extern "oleaut32" fn SafeArrayGetUBound(arr: *anyopaque, dim: u32, out: *i32) callconv(.winapi) i32;
+pub extern "oleaut32" fn SafeArrayGetElement(arr: *anyopaque, index: *const i32, out: *anyopaque) callconv(.winapi) i32;
 pub extern "oleaut32" fn SafeArrayDestroy(arr: ?*anyopaque) callconv(.winapi) i32;
 
 pub const Guid = extern struct { a: u32, b: u16, c: u16, d: [8]u8 };

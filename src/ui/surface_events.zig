@@ -18,6 +18,7 @@ const surface_pen = @import("surface_pen.zig");
 pub const methods = [_]objc.Method{
     .{ .name = "isFlipped", .imp = &yes, .types = "c@:" },
     .{ .name = "acceptsFirstResponder", .imp = &yes, .types = "c@:" },
+    .{ .name = "becomeFirstResponder", .imp = &becomeFirstResponder, .types = "c@:" },
     .{ .name = "resignFirstResponder", .imp = &resignFirstResponder, .types = "c@:" },
     .{ .name = "acceptsFirstMouse:", .imp = &yes1, .types = "c@:@" },
     // A transparent NSView normally lets its superview claim title-bar
@@ -122,12 +123,31 @@ fn dockedHit(obj: objc.Object, local: objc.CGPoint) ?objc.Object {
     return null;
 }
 
-/// The view gives up the keyboard (a page took it): no box has the focus.
+/// The view gives up the keyboard (a page or sibling AppKit control took
+/// it): preserve the focused control so returning responder restores it.
 fn resignFirstResponder(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
     const s = surfaceOf(obj) orelse return objc.YES;
+    if (s.ctx.focus != 0) s.prior_focus = s.ctx.focus;
     s.last_focus = 0;
     s.ctx.focus = 0;
     @import("surface_keys.zig").releaseKeys(s);
+    return objc.YES;
+}
+
+/// The view regains the keyboard: restore its prior focused control if it
+/// still exists and no new NanoUI focus was chosen.
+fn becomeFirstResponder(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
+    const s = surfaceOf(obj) orelse return objc.YES;
+    const prior = s.prior_focus;
+    s.prior_focus = 0;
+    if (s.ctx.focus == 0 and prior != 0 and std.mem.indexOfScalar(u64, s.ctx.last_focusable_ids.items, prior) != null) {
+        s.ctx.focus = prior;
+        if (s.ctx.building) {
+            s.ctx.changed = true;
+        } else if (s.in_frame) {
+            s.requestFrame();
+        } else s.frame();
+    }
     return objc.YES;
 }
 

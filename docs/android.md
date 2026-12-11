@@ -184,7 +184,11 @@ and adjustable steps (`.increment`, `.decrement`), focused `.text_field`
 elements expose `snapshot.selection` in UTF-16 offsets (omitted when
 `element.password` is set) and support `.set_selection`, `.paste`, `.select_all`,
 and—for non-password fields—`.copy` and `.cut`, cancelling active IME
-composition cleanly so edits and selection are never overwritten.
+composition cleanly so edits and selection are never overwritten. For picker
+listboxes, `snapshot.announcement` and `snapshot.selected_option` publish at
+most one deduplicated announcement when the active `.option` changes across
+frames (without duplicating across filter revisions that preserve the same
+active option).
 
 ## Edit menu
 

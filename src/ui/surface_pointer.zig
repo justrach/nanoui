@@ -34,12 +34,16 @@ pub fn applyCursor(self: *Surface) void {
 pub fn afterFocus(self: *Surface) void {
     const c = &self.ctx;
     if (c.focus != 0) {
+        self.prior_focus = 0;
         const first = objc.msg(?objc.Object, self.window.nswindow, "firstResponder", .{});
         if (first == null or first.? != self.nsview) _ = objc.msg(objc.BOOL, self.window.nswindow, "makeFirstResponder:", .{self.nsview});
     } else if (self.last_focus != 0 and c.focus == 0) {
         const first = objc.msg(?objc.Object, self.window.nswindow, "firstResponder", .{});
-        if (first != null and first.? == self.nsview and c.selection.hit == null and !c.selection.dragging and c.selection.text.items.len == 0) {
-            if (self.keys_released) |kr| kr.func(kr.ctx, self);
+        if (first != null and first.? == self.nsview) {
+            self.prior_focus = 0;
+            if (c.selection.hit == null and !c.selection.dragging and c.selection.text.items.len == 0) {
+                if (self.keys_released) |kr| kr.func(kr.ctx, self);
+            }
         }
     }
     self.last_focus = c.focus;

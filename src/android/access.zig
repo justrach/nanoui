@@ -1,6 +1,7 @@
 //! An opt-in accessibility bridge for an app-owned Android host.
 const std = @import("std");
 const access = @import("../ui/access.zig");
+const access_selection = @import("../ui/access_selection.zig");
 const input = @import("../ui/input.zig");
 const access_text = @import("access_text.zig");
 const App = @import("app.zig").App;
@@ -17,6 +18,10 @@ pub const Snapshot = struct {
     elements: []const Element,
     /// Current selection & UTF-16 length for the focused text element, omitted for password fields.
     selection: ?Selection = null,
+    /// Optional spoken announcement (explicit view announcement or picker move).
+    announcement: []const u8 = "",
+    /// Newly highlighted listbox option id when active picker selection changed, or 0.
+    selected_option: u64 = 0,
 };
 
 /// Callbacks run on the NanoUI app thread. Copy any snapshot data needed
@@ -39,9 +44,11 @@ var action_paste: ?[]u8 = null;
 pub const State = struct {
     host: ?Host = null,
     window: u64 = 0,
+    selection: access_selection.Tracker = .{},
 
     pub fn clear(state: *State) void {
         reset();
+        state.selection.reset();
         if (state.window == 0) return;
         state.window = 0;
         if (state.host) |host| host.publish(host.context, .{ .window = 0, .scale = 1, .elements = &.{} });
@@ -107,11 +114,23 @@ pub fn publish(surface: *Surface) void {
             break;
         }
     }
+    const sel_change = state.selection.update(elements.items);
+    var ann: []const u8 = "";
+    if (surface.ctx.access.announcement_len > 0) {
+        ann = a.dupe(u8, surface.ctx.access.announcement[0..surface.ctx.access.announcement_len]) catch "";
+        surface.ctx.access.announcement_len = 0;
+    } else if (sel_change) |sc| {
+        var msg_buf: [256]u8 = undefined;
+        const formatted = access_selection.formatAnnouncement(&msg_buf, sc);
+        ann = a.dupe(u8, formatted) catch "";
+    }
     host.publish(host.context, .{
         .window = state.window,
         .scale = surface.scale,
         .elements = elements.items,
         .selection = selection,
+        .announcement = ann,
+        .selected_option = if (sel_change) |sc| sc.option else 0,
     });
 }
 
