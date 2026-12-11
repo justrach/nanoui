@@ -11,6 +11,8 @@
 const std = @import("std");
 const objc = @import("../objc.zig");
 const access = @import("../ui/access.zig");
+const access_selection = @import("../ui/access_selection.zig");
+const model = @import("access_model.zig");
 const Surface = @import("surface.zig").Surface;
 
 extern "c" const UIAccessibilityTraitButton: u64;
@@ -58,6 +60,10 @@ pub const State = struct {
     /// What was read last (ids, labels, values): a change is a new layout.
     hash: u64 = 0,
     arena: std.heap.ArenaAllocator,
+    observed_focus: u64 = 0,
+    selection: access_selection.Tracker = .{},
+    sel_msg: [256]u8 = undefined,
+    sel_len: usize = 0,
     text_category: [64]u8 = undefined,
     text_category_len: usize = 0,
 
@@ -131,17 +137,33 @@ pub fn beforeFrame(s: *Surface) void {
 /// After a frame: what the view asked to say, and a new layout for VoiceOver.
 pub fn afterFrame(s: *Surface) void {
     const a = &s.ctx.access;
+    const st = &s.access;
+    const focus = s.ctx.focus;
+    const focused_text_id: ?u64 = if (s.ctx.focused_text) |f| f.id else null;
     if (a.screen_changed) {
         a.screen_changed = false;
+        st.selection.reset();
+        st.sel_len = 0;
+        st.observed_focus = focus;
         UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, null);
-    } else if (a.screen_reader) {
-        const before = s.access.hash;
+    } else if (a.screen_reader or st.observed_focus != focus) {
+        const before = st.hash;
         _ = elements(s);
-        if (s.access.hash != before) UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, null);
+        const target: ?objc.Object = if (model.wantsTextFocusNotification(st.observed_focus, focus, focused_text_id, s.ctx.focused_password)) st.cache.get(focus) else null;
+        st.observed_focus = focus;
+        if (target) |el| {
+            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, el);
+        } else if (a.screen_reader and st.hash != before) {
+            UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, null);
+        }
     }
     if (a.announcement_len > 0) {
+        st.sel_len = 0;
         UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, objc.nsString(a.announcement[0..a.announcement_len]));
         a.announcement_len = 0;
+    } else if (st.sel_len > 0) {
+        UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, objc.nsString(st.sel_msg[0..st.sel_len]));
+        st.sel_len = 0;
     }
 }
 
@@ -180,7 +202,7 @@ pub fn elements(s: *Surface) ?objc.Object {
         const p = objc.getZig(Payload, el) orelse continue;
         p.seen = st.builds;
         p.adjustable = e.adjustable;
-        p.editable = e.role == .text_field and !e.password;
+        p.editable = model.isEditable(e);
         p.enabled = e.enabled;
         p.role = e.role;
         update(el, e);
@@ -197,6 +219,9 @@ pub fn elements(s: *Surface) ?objc.Object {
     var it = boxes.iterator();
     while (it.next()) |kv| if (st.cache.get(kv.key_ptr.*)) |box| objc.msg(void, box, "setAccessibilityElements:", .{kv.value_ptr.*});
     st.hash = h.final();
+    if (st.selection.update(list.items)) |sc| {
+        st.sel_len = access_selection.formatAnnouncement(&st.sel_msg, sc).len;
+    }
     prune(s);
     if (st.array) |old| objc.release(old);
     st.array = objc.retain(arr);
@@ -206,20 +231,14 @@ pub fn elements(s: *Surface) ?objc.Object {
 fn update(el: objc.Object, e: access.Element) void {
     objc.msg(void, el, "setAccessibilityLabel:", .{objc.nsString(e.label)});
     objc.msg(void, el, "setAccessibilityValue:", .{objc.nsString(valueOf(e))});
-    objc.msg(void, el, "setAccessibilityHint:", .{if (e.hint.len > 0) objc.nsString(e.hint) else if (e.role == .text_field) objc.nsString("Text field. Double tap to edit.") else null});
+    objc.msg(void, el, "setAccessibilityHint:", .{if (model.defaultHint(e)) |h| objc.nsString(h) else null});
     objc.msg(void, el, "setAccessibilityTraits:", .{traitsOf(e)});
     const r: objc.CGRect = .{ .origin = .{ .x = e.rect.x, .y = e.rect.y }, .size = .{ .width = e.rect.w, .height = e.rect.h } };
     objc.msg(void, el, "setAccessibilityFrameInContainerSpace:", .{r});
 }
 
 fn valueOf(e: access.Element) []const u8 {
-    if (e.password) return "";
-    if (e.value.len > 0) return e.value;
-    return switch (e.role) {
-        .switch_toggle => if (e.selected) "on" else "off",
-        .checkbox => if (e.selected) "checked" else "not checked",
-        else => "",
-    };
+    return model.valueOf(e);
 }
 
 /// iOS 17's trait for a control that turns on and off: looked up when
@@ -270,11 +289,11 @@ fn prune(s: *Surface) void {
 fn textInputResponder(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
     const p = objc.getZig(Payload, obj) orelse return null;
     const s = p.surface;
-    if (s.dead or !p.editable or !p.enabled or s.ctx.focused_password) return null;
-    const f = s.ctx.focused_text orelse return null;
-    if (s.ctx.focus != p.id or f.id != p.id) return null;
+    if (s.dead) return null;
     const responder = s.keys.input orelse return null;
-    return if (objc.msg(objc.BOOL, responder, "isFirstResponder", .{})) responder else null;
+    const focused_text_id: ?u64 = if (s.ctx.focused_text) |f| f.id else null;
+    const is_first = objc.msg(objc.BOOL, responder, "isFirstResponder", .{});
+    return if (model.exposesTextResponder(p.editable, p.enabled, s.ctx.focused_password, p.id, s.ctx.focus, focused_text_id, is_first)) responder else null;
 }
 
 fn activate(obj: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {

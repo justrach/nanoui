@@ -12,8 +12,11 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const types = @import("types.zig");
 const access = @import("access.zig");
+const access_selection = @import("access_selection.zig");
 const Theme = @import("theme.zig").Theme;
 const Surface = @import("surface.zig").Surface;
+
+pub var screen_reader_override: ?bool = null;
 
 pub const Payload = struct {
     surface: *Surface,
@@ -87,6 +90,13 @@ pub const State = struct {
     hash: u64 = 0,
     observed_focus: u64 = 0,
     published_focus: u64 = 0,
+    selection: access_selection.Tracker = .{},
+    pending_sel_box: u64 = 0,
+    pending_sel_msg: [256]u8 = undefined,
+    pending_sel_len: usize = 0,
+    selection_announcements: u32 = 0,
+    last_sel_announced: [256]u8 = undefined,
+    last_sel_announced_len: usize = 0,
     arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator),
 };
 
@@ -144,7 +154,7 @@ pub fn beforeFrame(s: *Surface) void {
     const ws = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
     c.access.increase_contrast = objc.msg(objc.BOOL, ws, "accessibilityDisplayShouldIncreaseContrast", .{});
     c.access.reduce_transparency = objc.msg(objc.BOOL, ws, "accessibilityDisplayShouldReduceTransparency", .{});
-    c.access.screen_reader = objc.msg(objc.BOOL, ws, "isVoiceOverEnabled", .{});
+    c.access.screen_reader = screen_reader_override orelse objc.msg(objc.BOOL, ws, "isVoiceOverEnabled", .{});
 }
 
 /// The theme with Increase Contrast's stronger text and borders.
@@ -175,9 +185,24 @@ pub fn afterFrame(s: *Surface) void {
             );
         }
     }
+    if (st.pending_sel_box != 0) {
+        if (st.cache.get(st.pending_sel_box)) |lb| {
+            objc.NSAccessibilityPostNotificationWithUserInfo(lb, objc.nsString("AXSelectedRowsChanged"), null);
+            objc.NSAccessibilityPostNotificationWithUserInfo(lb, objc.nsString("AXSelectedChildrenChanged"), null);
+        }
+        st.pending_sel_box = 0;
+    }
     if (a.announcement_len > 0) {
+        st.pending_sel_len = 0;
         announce(s.nsview, a.announcement[0..a.announcement_len]);
         a.announcement_len = 0;
+    } else if (st.pending_sel_len > 0) {
+        const msg = st.pending_sel_msg[0..st.pending_sel_len];
+        @memcpy(st.last_sel_announced[0..msg.len], msg);
+        st.last_sel_announced_len = msg.len;
+        st.selection_announcements += 1;
+        announce(s.nsview, msg);
+        st.pending_sel_len = 0;
     }
 }
 
@@ -212,6 +237,11 @@ fn focusedElement(s: *Surface, id: u64) ?objc.Object {
 
 fn viewFocus(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
     const s = objc.getZig(Surface, obj) orelse return null;
+    const first = objc.msg(?objc.Object, s.window.nswindow, "firstResponder", .{});
+    if (first) |f| if (f != obj and objc.msg(objc.BOOL, f, "isKindOfClass:", .{objc.class("NSView")}) != objc.NO and objc.msg(objc.BOOL, f, "isDescendantOf:", .{obj}) != objc.NO) {
+        if (s.window.isFocused()) return objc.msg(?objc.Object, f, "accessibilityFocusedUIElement", .{}) orelse f;
+        return f;
+    };
     const id = nativeFocusId(s);
     if (id == 0) return null;
     _ = elements(s);
@@ -260,6 +290,10 @@ pub fn elements(s: *Surface) ?objc.Object {
         objc.msg(void, kids orelse arr, "addObject:", .{el});
     }
     st.hash = h.final();
+    if (st.selection.update(list.items)) |sc| {
+        st.pending_sel_box = sc.container;
+        st.pending_sel_len = access_selection.formatAnnouncement(&st.pending_sel_msg, sc).len;
+    }
     prune(s);
     if (st.array) |old| objc.release(old);
     st.array = objc.retain(arr);

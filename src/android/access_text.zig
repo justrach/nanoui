@@ -201,3 +201,63 @@ test "Android access service tracker invalidates old window IDs across disable a
     try testing.expect(!tracker.accepts(w1));
     try testing.expect(tracker.accepts(w2));
 }
+
+test "Android access supports inline controls inside editable documents while keeping secure trees sealed" {
+    const testing = std.testing;
+    const ui = @import("../ui/ui.zig");
+    const Document = struct {
+        buf: ui.TextBuffer = .{},
+        done: bool = false,
+        secure: bool = false,
+
+        fn deinit(self: *@This()) void {
+            self.buf.deinit();
+        }
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            const editor = ui.div(c).column().p(10).gap(8).control();
+            defer editor.end();
+            ui.access.describe(c, editor.index, .{
+                .role = .text_field,
+                .label = "Draft",
+                .value = if (self.secure) "" else self.buf.text(),
+                .password = self.secure,
+                .expose_controls = true,
+            });
+            ui.text(c, self.buf.text(), .{});
+            _ = ui.checkbox(c, "Approve draft", &self.done);
+        }
+    };
+
+    var doc: Document = .{};
+    defer doc.deinit();
+    _ = doc.buf.insert(0, "Ship v1");
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&doc, Document.view), .{ .width = 320, .height = 240 });
+    defer t.deinit();
+
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var elements: std.ArrayList(ui_access.Element) = .empty;
+    try ui_access.tree(&t.ctx, arena.allocator(), &elements);
+    try testing.expectEqual(@as(usize, 2), elements.items.len);
+    try testing.expectEqual(ui_access.Role.text_field, elements.items[0].role);
+    try testing.expectEqual(ui_access.Role.checkbox, elements.items[1].role);
+    try testing.expectEqualStrings("Approve draft", elements.items[1].label);
+    try testing.expect(supports(elements.items[1], .activate));
+
+    const sel = selectionFor(elements.items[0].id, doc.buf.text(), 0, 4, false).?;
+    try testing.expectEqual(@as(u32, 4), sel.end_utf16);
+    t.ctx.a11yPress(elements.items[1].id);
+    t.frame();
+    try testing.expect(doc.done);
+    t.frame();
+    try testing.expect(doc.done);
+
+    doc.secure = true;
+    t.frame();
+    elements.clearRetainingCapacity();
+    try ui_access.tree(&t.ctx, arena.allocator(), &elements);
+    try testing.expectEqual(@as(usize, 1), elements.items.len);
+    try testing.expect(selectionFor(elements.items[0].id, doc.buf.text(), 0, 4, elements.items[0].password) == null);
+}

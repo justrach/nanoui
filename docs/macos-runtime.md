@@ -41,12 +41,22 @@ Other systems ignore the option and draw every pixel.
 
 ## Embedded AppKit controls
 
-A NanoUI surface publishes both its rendered accessibility elements and
-AppKit's accessible descendants when a native control is added as a
-subview. The rendered elements appear first, followed by AppKit's children.
-With sibling views, the common AppKit parent exposes each branch. AppKit
-owns the native control's responder and accessibility behavior in either
-arrangement.
+NanoUI surfaces support native AppKit controls (`NSTextField`, `NSSecureTextField`,
+embedded subviews) in two supported arrangements:
+
+- **Nested subviews (`surface.nsview.addSubview(control)`):** The NanoUI
+  surface publishes its rendered `NanoUIA11yElement` children first, followed
+  by `NSAccessibilityUnignoredChildren` for native subviews. When focus moves
+  to a native descendant, `accessibilityFocusedUIElement` delegates to that
+  responder/field editor rather than a NanoUI box.
+- **Sibling views (`parent.addSubview(surface.nsview)` and `parent.addSubview(control)`):**
+  The shared AppKit container exposes both branches cleanly to Accessibility.
+
+In either layout, when `NanoUIView` yields `firstResponder` to an AppKit
+control, its prior focused NanoUI control is remembered (`prior_focus`) and
+restored automatically if `firstResponder` returns to `NanoUIView` without an
+explicit focus change. AppKit owns the native control's internal responder and
+editing behavior.
 
 ## Frame logs
 

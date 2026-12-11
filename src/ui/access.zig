@@ -290,7 +290,9 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             const holds = holdsElements(it.role);
             if (it.role == .text_field and it.expose_controls and !it.password) {
                 f.editor_content = true;
-            } else if (!holds) {
+            } else if (holds) {
+                f.editor_content = false;
+            } else {
                 f.claimed = true;
             }
             const place: u32 = if (it.role != .option) 0 else if (options.getPtr(container)) |count| place: {

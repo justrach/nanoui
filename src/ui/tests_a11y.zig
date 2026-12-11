@@ -79,3 +79,46 @@ test "a listbox is an AXList of AXRow options, each knowing its list and place" 
     try testing.expectEqual(@as(u64, 0), p.container);
     try testing.expectEqual(@as(u64, 3), p.controls);
 }
+
+test "editable document with inline container preserves nested options and single-toggle checkbox" {
+    const Doc = struct {
+        checked: bool = false,
+        fn view(self: *@This(), c: *ui.Context) void {
+            const ed = ui.div(c).column().p(10).gap(6).control();
+            defer ed.end();
+            access.describe(c, ed.index, .{
+                .role = .text_field,
+                .label = "Body",
+                .value = "Draft paragraph",
+                .expose_controls = true,
+            });
+            ui.text(c, "Draft paragraph", .{});
+            _ = ui.checkbox(c, "Review ready", &self.checked);
+            const list = ui.div(c).column().wFull();
+            defer list.end();
+            access.describe(c, list.index, .{ .role = .listbox, .label = "Mentions" });
+            const opt = ui.div(c).row().p(4).control();
+            access.describe(c, opt.index, .{ .role = .option, .label = "@ada", .selected = true });
+            ui.text(c, "@ada", .{});
+            opt.end();
+        }
+    };
+    var doc: Doc = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&doc, Doc.view), .{ .width = 300, .height = 240 });
+    defer t.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var els: std.ArrayList(access.Element) = .empty;
+    try access.tree(&t.ctx, arena.allocator(), &els);
+    try testing.expectEqual(@as(usize, 4), els.items.len);
+    try testing.expectEqual(access.Role.text_field, els.items[0].role);
+    try testing.expectEqual(access.Role.checkbox, els.items[1].role);
+    try testing.expectEqual(access.Role.listbox, els.items[2].role);
+    try testing.expectEqual(access.Role.option, els.items[3].role);
+    try testing.expectEqualStrings("@ada", els.items[3].label);
+    try testing.expectEqual(els.items[2].id, els.items[3].container);
+    t.ctx.a11yPress(els.items[1].id);
+    t.frame();
+    try testing.expect(doc.checked);
+}

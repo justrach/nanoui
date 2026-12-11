@@ -1,0 +1,354 @@
+//! Windows UI Automation runtime tests over hidden native Win32 windows.
+const std = @import("std");
+const testing = std.testing;
+const w = @import("win32.zig");
+const ui = @import("../ui/ui.zig");
+const picker = @import("../kit/picker.zig");
+const App = @import("app.zig").App;
+const uia = @import("automation.zig");
+const model = @import("automation_model.zig");
+const patterns = @import("automation_patterns.zig");
+const text_pat = @import("automation_text.zig");
+
+const loop = @import("loop.zig");
+
+fn propString(el: *uia.Interface, id: i32) ![]u8 {
+    const simple_vt: *const extern struct {
+        _: [3]*const anyopaque,
+        options: *const fn (*uia.Interface, *i32) callconv(.winapi) uia.HR,
+        pattern: *const fn (*uia.Interface, i32, *?*uia.Interface) callconv(.winapi) uia.HR,
+        property: *const fn (*uia.Interface, i32, *uia.Variant) callconv(.winapi) uia.HR,
+    } = @ptrCast(@alignCast(el.table));
+    var value: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, simple_vt.property(el, id, &value));
+    const ptr = value.value.string orelse return error.MissingString;
+    defer w.SysFreeString(ptr);
+    const wide: [*:0]const u16 = @ptrCast(@alignCast(ptr));
+    return std.unicode.utf16LeToUtf8Alloc(testing.allocator, std.mem.span(wide));
+}
+
+fn propInt(el: *uia.Interface, id: i32) !i32 {
+    const simple_vt: *const extern struct {
+        _: [3]*const anyopaque,
+        options: *const fn (*uia.Interface, *i32) callconv(.winapi) uia.HR,
+        pattern: *const fn (*uia.Interface, i32, *?*uia.Interface) callconv(.winapi) uia.HR,
+        property: *const fn (*uia.Interface, i32, *uia.Variant) callconv(.winapi) uia.HR,
+    } = @ptrCast(@alignCast(el.table));
+    var value: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, simple_vt.property(el, id, &value));
+    return value.value.integer;
+}
+
+fn propBool(el: *uia.Interface, id: i32) !bool {
+    const simple_vt: *const extern struct {
+        _: [3]*const anyopaque,
+        options: *const fn (*uia.Interface, *i32) callconv(.winapi) uia.HR,
+        pattern: *const fn (*uia.Interface, i32, *?*uia.Interface) callconv(.winapi) uia.HR,
+        property: *const fn (*uia.Interface, i32, *uia.Variant) callconv(.winapi) uia.HR,
+    } = @ptrCast(@alignCast(el.table));
+    var value: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, simple_vt.property(el, id, &value));
+    return value.value.boolean != 0;
+}
+
+fn queryPattern(el: *uia.Interface, iid: *const w.Guid) !*uia.Interface {
+    const unk: *const uia.Unknown = @ptrCast(@alignCast(el.table));
+    var out: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, unk.query(el, iid, &out));
+    return out orelse error.MissingPattern;
+}
+
+test "UI Automation navigates buttons, invokes only enabled controls and rejects late calls" {
+    const Page = struct {
+        presses: usize = 0,
+        fn view(page: *@This(), c: *ui.Context) void {
+            ui.column(c, .{});
+            defer ui.end(c);
+            if (ui.button(c, "Apply", .{ .focusable = true }).clicked) page.presses += 1;
+            if (ui.button(c, "Unavailable", .{ .focusable = true, .disabled = true }).clicked) unreachable;
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+    };
+    defer app.destroy();
+    var page: Page = .{};
+    const window = try app.newWindow(.{ .title = "UIA buttons", .visible = false, .content = .{ .view = .init(&page, Page.view) } });
+    const surface = window.surface.?;
+    surface.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = surface.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+
+    var first: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &first));
+    const button = first orelse return error.MissingButton;
+    defer _ = uia.release(button);
+
+    const utf8_label = try propString(button, model.PropertyId.name);
+    defer testing.allocator.free(utf8_label);
+    try testing.expectEqualStrings("Apply", utf8_label);
+    try testing.expectEqual(model.ControlType.button, try propInt(button, model.PropertyId.control_type));
+    try testing.expect(try propBool(button, model.PropertyId.is_keyboard_focusable));
+    _ = w.SendMessageW(window.hwnd.?, w.WM_KEYDOWN, 9, 0);
+    try testing.expectEqual(button.node.id, surface.ctx.focus);
+
+    var sibling: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(button, 1, &sibling));
+    const unavailable_button = sibling orelse return error.MissingDisabledButton;
+    defer _ = uia.release(unavailable_button);
+    try testing.expect(!(try propBool(unavailable_button, model.PropertyId.is_enabled)));
+    try testing.expectEqual(uia.disabled, uia.post(unavailable_button.node, uia.invoke_message));
+    try testing.expectEqual(uia.ok, uia.post(button.node, uia.invoke_message));
+    loop.runFor(0.1);
+    try testing.expectEqual(@as(usize, 1), page.presses);
+
+    window.destroyNow();
+    try testing.expectEqual(uia.unavailable, uia.post(button.node, uia.invoke_message));
+}
+
+test "UI Automation exposes text, password redaction, toggle, range, and picker selection patterns" {
+    const Controls = struct {
+        const Row = struct { id: picker.Id, label: []const u8 };
+        const rows = [_]Row{
+            .{ .id = 1, .label = "Alpha" },
+            .{ .id = 2, .label = "Beta" },
+        };
+
+        query_buf: ui.TextBuffer = .{},
+        secret_buf: ui.TextBuffer = .{},
+        checked: bool = false,
+        volume: f32 = 0.5,
+        active: ?picker.Id = 1,
+
+        fn deinit(self: *@This()) void {
+            self.query_buf.deinit();
+            self.secret_buf.deinit();
+        }
+
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12).gap(8);
+            defer root.end();
+
+            const ids = [_]picker.Id{ 1, 2 };
+            if (picker.keys(c, .{ .consume = true })) |intent| switch (intent) {
+                .next => _ = picker.step(&self.active, &ids, .next, .wrap),
+                .previous => _ = picker.step(&self.active, &ids, .previous, .wrap),
+                else => {},
+            };
+            _ = ui.textField(c, &self.query_buf, .{ .placeholder = "Search", .width = .{ .px = 200 } });
+            _ = ui.textField(c, &self.secret_buf, .{ .placeholder = "Password", .password = true, .width = .{ .px = 200 } });
+            _ = ui.checkbox(c, "Notifications", &self.checked);
+            _ = ui.slider(c, &self.volume, .{ .label = "Volume", .width = .{ .px = 200 } });
+
+            const list = ui.div(c).column().wFull();
+            defer list.end();
+            ui.access.describe(c, list.index, .{ .role = .listbox, .label = "Results" });
+            ui.access.controls(c, self.query_buf.last_id, c.node(list.index).id);
+            for (rows) |r| {
+                picker.rowKey(c, 1, r.id);
+                const row = ui.div(c).row().p(6).wFull().control();
+                defer row.end();
+                ui.access.describe(c, row.index, .{ .role = .option, .label = r.label, .selected = self.active == r.id });
+                ui.label(c, r.label);
+            }
+        }
+    };
+
+    const app = try testing.allocator.create(App);
+    app.* = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+    };
+    defer app.destroy();
+
+    var model_state: Controls = .{};
+    defer model_state.deinit();
+    _ = model_state.secret_buf.insert(0, "s3cr3t");
+
+    const window = try app.newWindow(.{ .title = "UIA full controls", .width = 360, .height = 420, .visible = false, .content = .{ .view = .init(&model_state, Controls.view) } });
+    const surface = window.surface.?;
+    surface.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = surface.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+
+    // 1. Edit field: Value SetValue/GetValue + Text GetSelection/Select/BoundingRects + UTF-16.
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    try testing.expectEqual(model.ControlType.edit, try propInt(edit, model.PropertyId.control_type));
+
+    const val_iface = try queryPattern(edit, &patterns.value_iid);
+    defer _ = uia.release(val_iface);
+    const val_vt: *const @TypeOf(patterns.value_vtable) = @ptrCast(@alignCast(val_iface.table));
+    const wide_hi = try std.unicode.utf8ToUtf16LeAllocZ(testing.allocator, "hi😀!");
+    defer testing.allocator.free(wide_hi);
+    try testing.expectEqual(uia.ok, val_vt.set_value(val_iface, wide_hi.ptr));
+    loop.runFor(0.1);
+    try testing.expectEqualStrings("hi😀!", model_state.query_buf.text());
+
+    var val_bstr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, val_vt.get_value(val_iface, &val_bstr));
+    defer w.SysFreeString(val_bstr);
+    const got_val = try std.unicode.utf16LeToUtf8Alloc(testing.allocator, std.mem.span(@as([*:0]const u16, @ptrCast(@alignCast(val_bstr.?)))));
+    defer testing.allocator.free(got_val);
+    try testing.expectEqualStrings("hi😀!", got_val);
+
+    const text_iface = try queryPattern(edit, &text_pat.text_iid);
+    defer _ = uia.release(text_iface);
+    const text_vt: *const @TypeOf(text_pat.text_vtable) = @ptrCast(@alignCast(text_iface.table));
+    var doc_range: ?*text_pat.TextRangeInterface = null;
+    try testing.expectEqual(uia.ok, text_vt.get_document_range(text_iface, &doc_range));
+    const doc = doc_range orelse return error.MissingRange;
+    const tr_vt: *const struct {
+        query: *const fn (*text_pat.TextRangeInterface, *const w.Guid, *?*text_pat.TextRangeInterface) callconv(.winapi) uia.HR,
+        retain: *const fn (*text_pat.TextRangeInterface) callconv(.winapi) u32,
+        release: *const fn (*text_pat.TextRangeInterface) callconv(.winapi) u32,
+        clone: *const fn (*text_pat.TextRangeInterface, *?*text_pat.TextRangeInterface) callconv(.winapi) uia.HR,
+        compare: *const anyopaque,
+        compare_endpoints: *const anyopaque,
+        expand: *const anyopaque,
+        find_attr: *const anyopaque,
+        find_text: *const anyopaque,
+        get_attr: *const anyopaque,
+        get_rects: *const fn (*text_pat.TextRangeInterface, *?*anyopaque) callconv(.winapi) uia.HR,
+        enclosing: *const anyopaque,
+        get_text: *const fn (*text_pat.TextRangeInterface, i32, *?*anyopaque) callconv(.winapi) uia.HR,
+        move: *const fn (*text_pat.TextRangeInterface, i32, i32, *i32) callconv(.winapi) uia.HR,
+        move_ep: *const fn (*text_pat.TextRangeInterface, i32, i32, i32, *i32) callconv(.winapi) uia.HR,
+        move_ep_range: *const anyopaque,
+        select: *const fn (*text_pat.TextRangeInterface) callconv(.winapi) uia.HR,
+    } = @ptrCast(@alignCast(doc.table));
+    defer _ = tr_vt.release(doc);
+
+    // Trim end endpoint backward by 1 UTF-16 unit ('!') and select "hi😀" (0..4).
+    var moved: i32 = 0;
+    try testing.expectEqual(uia.ok, tr_vt.move_ep(doc, 1, 0, -1, &moved));
+    try testing.expectEqual(@as(i32, -1), moved);
+    var part_bstr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, tr_vt.get_text(doc, -1, &part_bstr));
+    defer w.SysFreeString(part_bstr);
+    const got_part = try std.unicode.utf16LeToUtf8Alloc(testing.allocator, std.mem.span(@as([*:0]const u16, @ptrCast(@alignCast(part_bstr.?)))));
+    defer testing.allocator.free(got_part);
+    try testing.expectEqualStrings("hi😀", got_part);
+
+    try testing.expectEqual(uia.ok, tr_vt.select(doc));
+    loop.runFor(0.1);
+    var sel_ranges: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, text_vt.get_selection(text_iface, &sel_ranges));
+    defer _ = w.SafeArrayDestroy(sel_ranges);
+    var sel_item: ?*text_pat.TextRangeInterface = null;
+    try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(sel_ranges.?, &@as(i32, 0), @ptrCast(&sel_item)));
+    const sel_range = sel_item orelse return error.MissingSelectionRange;
+    defer _ = tr_vt.release(sel_range);
+    var sel_bstr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, tr_vt.get_text(sel_range, -1, &sel_bstr));
+    defer w.SysFreeString(sel_bstr);
+    const got_sel = try std.unicode.utf16LeToUtf8Alloc(testing.allocator, std.mem.span(@as([*:0]const u16, @ptrCast(@alignCast(sel_bstr.?)))));
+    defer testing.allocator.free(got_sel);
+    try testing.expectEqualStrings("hi😀", got_sel);
+
+    var rects_arr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, tr_vt.get_rects(doc, &rects_arr));
+    defer _ = w.SafeArrayDestroy(rects_arr);
+    var ubound: i32 = -1;
+    try testing.expectEqual(@as(i32, 0), w.SafeArrayGetUBound(rects_arr.?, 1, &ubound));
+    try testing.expectEqual(@as(i32, 3), ubound);
+    var rw: f64 = 0;
+    try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(rects_arr.?, &@as(i32, 2), &rw));
+    try testing.expect(rw > 0);
+
+    // 2. Password field redacts values & text.
+    var sec_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(edit, 1, &sec_el));
+    const sec = sec_el orelse return error.MissingSecret;
+    defer _ = uia.release(sec);
+    try testing.expect(try propBool(sec, model.PropertyId.is_password));
+    const sec_val = try queryPattern(sec, &patterns.value_iid);
+    defer _ = uia.release(sec_val);
+    var sec_bstr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, val_vt.get_value(sec_val, &sec_bstr));
+    defer w.SysFreeString(sec_bstr);
+    try testing.expectEqual(@as(u16, 0), @as([*:0]const u16, @ptrCast(@alignCast(sec_bstr.?)))[0]);
+
+    // 3. Checkbox Toggle.
+    var cb_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(sec, 1, &cb_el));
+    const cb = cb_el orelse return error.MissingCheckbox;
+    defer _ = uia.release(cb);
+    try testing.expectEqual(model.ControlType.checkbox, try propInt(cb, model.PropertyId.control_type));
+    const tog_iface = try queryPattern(cb, &patterns.toggle_iid);
+    defer _ = uia.release(tog_iface);
+    const tog_vt: *const @TypeOf(patterns.toggle_vtable) = @ptrCast(@alignCast(tog_iface.table));
+    var tstate: i32 = -1;
+    try testing.expectEqual(uia.ok, tog_vt.get_toggle_state(tog_iface, &tstate));
+    try testing.expectEqual(@as(i32, 0), tstate);
+    try testing.expectEqual(uia.ok, tog_vt.toggle(tog_iface));
+    loop.runFor(0.1);
+    try testing.expect(model_state.checked);
+    try testing.expectEqual(uia.ok, tog_vt.get_toggle_state(tog_iface, &tstate));
+    try testing.expectEqual(@as(i32, 1), tstate);
+
+    // 4. Slider RangeValue.
+    var sl_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(cb, 1, &sl_el));
+    const sl = sl_el orelse return error.MissingSlider;
+    defer _ = uia.release(sl);
+    try testing.expectEqual(model.ControlType.slider, try propInt(sl, model.PropertyId.control_type));
+    const rng_iface = try queryPattern(sl, &patterns.range_value_iid);
+    defer _ = uia.release(rng_iface);
+    const rng_vt: *const @TypeOf(patterns.range_value_vtable) = @ptrCast(@alignCast(rng_iface.table));
+    var cur_v: f64 = 0;
+    try testing.expectEqual(uia.ok, rng_vt.get_value(rng_iface, &cur_v));
+    try testing.expectApproxEqAbs(@as(f64, 50), cur_v, 1.0);
+    try testing.expectEqual(uia.ok, rng_vt.set_value(rng_iface, 70));
+    loop.runFor(0.1);
+    try testing.expect(model_state.volume > 0.55);
+
+    // 5. Listbox hierarchy + Selection/SelectionItem + arrow move selection event.
+    var lb_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(sl, 1, &lb_el));
+    const lb = lb_el orelse return error.MissingListbox;
+    defer _ = uia.release(lb);
+    try testing.expectEqual(model.ControlType.list, try propInt(lb, model.PropertyId.control_type));
+    var opt0_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(lb, 3, &opt0_el));
+    const opt0 = opt0_el orelse return error.MissingOption0;
+    defer _ = uia.release(opt0);
+    try testing.expectEqual(@as(i32, 1), try propInt(opt0, model.PropertyId.position_in_set));
+    try testing.expectEqual(@as(i32, 2), try propInt(opt0, model.PropertyId.size_of_set));
+
+    const sel_pat = try queryPattern(lb, &patterns.selection_iid);
+    defer _ = uia.release(sel_pat);
+    const sel_vt: *const @TypeOf(patterns.selection_vtable) = @ptrCast(@alignCast(sel_pat.table));
+    var lb_sel_arr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, sel_vt.get_selection(sel_pat, &lb_sel_arr));
+    defer _ = w.SafeArrayDestroy(lb_sel_arr);
+    var sel_child: ?*uia.Interface = null;
+    try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(lb_sel_arr.?, &@as(i32, 0), @ptrCast(&sel_child)));
+    const chosen = sel_child orelse return error.MissingSelectedChild;
+    defer _ = uia.release(chosen);
+    try testing.expectEqual(opt0.node.id, chosen.node.id);
+
+    const before_ev = state.selection_events;
+    _ = w.SendMessageW(window.hwnd.?, w.WM_KEYDOWN, 0x28, 0); // VK_DOWN
+    try testing.expectEqual(@as(?picker.Id, 2), model_state.active);
+    try testing.expectEqual(before_ev + 1, state.selection_events);
+
+    // 6. Teardown invalidates TextRangeNode too.
+    window.destroyNow();
+    var late_bstr: ?*anyopaque = null;
+    try testing.expectEqual(uia.unavailable, tr_vt.get_text(doc, -1, &late_bstr));
+}

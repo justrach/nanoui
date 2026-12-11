@@ -114,8 +114,10 @@ pub const Surface = struct {
     /// Behind a stage (`attachBackdrop`): presents in a transaction when
     /// native views or geometry move.
     hosted: bool = false,
-    /// The focused box after the last frame, and the tooltip shown.
+    /// The focused box after the last frame, the prior focus across AppKit
+    /// responder handoffs, and the tooltip shown.
     last_focus: u64 = 0,
+    prior_focus: u64 = 0,
     tip: ?[]const u8 = null,
     frame_log: ?FrameLog = null,
     frame_kind: frame_log_mod.Kind = .input,

@@ -234,6 +234,7 @@ test {
     if (builtin.os.tag != .ios) _ = @import("update_portable.zig");
     // The Windows tray's menu model and callback decoding, platform-free.
     if (builtin.os.tag != .ios) _ = @import("windows/tray_model.zig");
+    if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
@@ -249,6 +250,8 @@ test {
     _ = @import("android/share_text_model.zig");
     _ = @import("android/ime_sync_model.zig");
     _ = @import("android/access_text.zig");
+    _ = @import("ui/access_selection.zig");
+    _ = @import("ios/access_model.zig");
     if (is_android) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/window_timer.zig"), @import("android/document_read.zig"), @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
@@ -316,6 +319,7 @@ test {
             _ = @import("windows/task_dialog.zig");
             _ = @import("windows/tests_task_dialog.zig");
             _ = @import("windows/automation.zig");
+            _ = @import("windows/tests_automation.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
@@ -352,6 +356,7 @@ test {
     _ = @import("apple_window_timer.zig");
     _ = @import("tests_mac_keys.zig");
     _ = @import("tests_mac_layout.zig");
+    _ = @import("tests_mac_a11y.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");
     // The drawable with fewer pixels than the display (`Options.render_scale`).

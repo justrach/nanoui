@@ -308,7 +308,6 @@ pub const Surface = struct {
         // CAMetalDisplayLink's): here, the layer's next one.
         self.renderer.given_drawable = objc.msg(?objc.Object, self.renderer.layer, "nextDrawable", .{});
         self.renderer.draw(self.instances.items, self.text.texture(), self.size, c.theme.background);
-        ios_access.afterFrame(self);
         pool.pop();
         self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
@@ -319,6 +318,12 @@ pub const Surface = struct {
         // After the pace: the keyboard coming or going asks for a frame.
         keys.syncFocus(self);
         selecting.afterFrame(self);
+        if (!self.dead) {
+            // Sync responder state first so accessibilityTextInputResponder is live on focus frames.
+            const a_pool = objc.Pool.push();
+            defer a_pool.pop();
+            ios_access.afterFrame(self);
+        }
     }
 
     /// The app's view inside the safe area; the view sees none left.
