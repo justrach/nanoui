@@ -37,14 +37,23 @@ pub const Staging = struct {
     }
 
     /// Removes the staging directory and whatever the engine left in it
-    /// (a partial payload, an intermediate file).
-    pub fn deinit(stage: Staging, gpa: std.mem.Allocator, io: std.Io) void {
+    /// (a partial payload, an intermediate file). Returns false if removal failed.
+    pub fn deinitCheck(stage: Staging, gpa: std.mem.Allocator, io: std.Io) bool {
         stage.dir.close(io);
+        var removed = true;
         stage.parent.deleteTree(io, &stage.name) catch |err| {
-            std.log.warn("could not remove download staging directory: {s}", .{@errorName(err)});
+            if (err != error.FileNotFound) {
+                removed = false;
+                std.log.warn("could not remove download staging directory: {s}", .{@errorName(err)});
+            }
         };
         stage.parent.close(io);
         gpa.free(stage.path);
+        return removed;
+    }
+
+    pub fn deinit(stage: Staging, gpa: std.mem.Allocator, io: std.Io) void {
+        _ = stage.deinitCheck(gpa, io);
     }
 
     pub fn size(stage: Staging, io: std.Io) !u64 {

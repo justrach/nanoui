@@ -39,7 +39,11 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   downloads. The engine writes into a staging directory beside the
   chosen destination, and an existing file is replaced only when the
   transfer finishes, so it survives failure and cancellation
-  ([#293][replacement]). WebKitGTK differences are in the
+  ([#293][replacement]). Returning `false` from `should_download` cancels
+  before destination selection and does not invoke `on_complete`.
+  WKWebView and WebKitGTK keep pending or active downloads across subsequent
+  page navigation; WebView2 cancels pending and in-flight downloads when
+  navigating. WebKitGTK differences are in the
   [Linux pages guide](linux-pages.md#downloads). WebView2's download event does
   not identify the initiating frame, so its request reports
   `is_main_frame = false` for all downloads. If the runtime cannot register

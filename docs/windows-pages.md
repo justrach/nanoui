@@ -78,6 +78,13 @@ app's assets.
   `NANOUI_WEBVIEW_PROFILE`. If that folder cannot be made (a run from a
   directory Windows denies writes to), the runtime's own default is used
   rather than failing the window.
+- **`PageOptions.download` differences**: Returning `false` from
+  `should_download` cancels before `decide_destination` without invoking
+  `on_complete` (matching WKWebView and WebKitGTK). Navigating the WebView2
+  page cancels any pending or in-flight intercepted downloads cleanly and keeps
+  existing files intact, whereas WKWebView and WebKitGTK allow transfers to
+  continue across navigation. If the runtime lacks download APIs, the opt-in
+  page tears down its controller and reports `on_load_error`.
 
 ## Checking a page without a window
 

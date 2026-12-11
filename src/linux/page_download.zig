@@ -309,8 +309,12 @@ fn onFailed(_: *anyopaque, err: ?*const GError, data: ?*anyopaque) callconv(.c) 
 }
 
 fn isCancellation(e: *const GError) bool {
+    return matchesCancellation(e.domain, e.code, wk.dl_api.g_quark_try_string);
+}
+
+pub fn matchesCancellation(domain: u32, code: c_int, lookup: *const fn ([*:0]const u8) callconv(.c) u32) bool {
     for (cancelled_errors) |c| {
-        if (e.code == c.code and e.domain != 0 and e.domain == wk.dl_api.g_quark_try_string(c.domain)) return true;
+        if (code == c.code and domain != 0 and domain == lookup(c.domain)) return true;
     }
     return false;
 }
