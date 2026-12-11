@@ -37,7 +37,7 @@ pub const TextRangeInterface = extern struct {
     range: *TextRangeNode,
 };
 
-const text_range_vtable = (extern struct {
+pub const TextRangeVTable = extern struct {
     query: *const fn (*TextRangeInterface, *const w.Guid, *?*TextRangeInterface) callconv(.winapi) HR = trQuery,
     retain: *const fn (*TextRangeInterface) callconv(.winapi) u32 = trRetain,
     release: *const fn (*TextRangeInterface) callconv(.winapi) u32 = trRelease,
@@ -59,7 +59,8 @@ const text_range_vtable = (extern struct {
     remove_from_selection: *const fn (*TextRangeInterface) callconv(.winapi) HR = trNoop,
     scroll_into_view: *const fn (*TextRangeInterface, w.BOOL) callconv(.winapi) HR = trScrollIntoView,
     get_children: *const fn (*TextRangeInterface, *?*anyopaque) callconv(.winapi) HR = trGetChildren,
-}){};
+};
+const text_range_vtable: TextRangeVTable = .{};
 
 pub const TextRangeNode = struct {
     refs: std.atomic.Value(u32) = .init(1),

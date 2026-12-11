@@ -12,15 +12,16 @@ const text_pat = @import("automation_text.zig");
 
 const loop = @import("loop.zig");
 
+fn querySimple(el: *uia.Interface) !*uia.Interface {
+    return try queryPattern(el, &uia.simple_iid);
+}
+
 fn propString(el: *uia.Interface, id: i32) ![]u8 {
-    const simple_vt: *const extern struct {
-        _: [3]*const anyopaque,
-        options: *const fn (*uia.Interface, *i32) callconv(.winapi) uia.HR,
-        pattern: *const fn (*uia.Interface, i32, *?*uia.Interface) callconv(.winapi) uia.HR,
-        property: *const fn (*uia.Interface, i32, *uia.Variant) callconv(.winapi) uia.HR,
-    } = @ptrCast(@alignCast(el.table));
+    const simple_el = try querySimple(el);
+    defer _ = uia.release(simple_el);
+    const simple_vt: *const uia.SimpleVTable = @ptrCast(@alignCast(simple_el.table));
     var value: uia.Variant = .{};
-    try testing.expectEqual(uia.ok, simple_vt.property(el, id, &value));
+    try testing.expectEqual(uia.ok, simple_vt.property(simple_el, id, &value));
     const ptr = value.value.string orelse return error.MissingString;
     defer w.SysFreeString(ptr);
     const wide: [*:0]const u16 = @ptrCast(@alignCast(ptr));
@@ -28,26 +29,20 @@ fn propString(el: *uia.Interface, id: i32) ![]u8 {
 }
 
 fn propInt(el: *uia.Interface, id: i32) !i32 {
-    const simple_vt: *const extern struct {
-        _: [3]*const anyopaque,
-        options: *const fn (*uia.Interface, *i32) callconv(.winapi) uia.HR,
-        pattern: *const fn (*uia.Interface, i32, *?*uia.Interface) callconv(.winapi) uia.HR,
-        property: *const fn (*uia.Interface, i32, *uia.Variant) callconv(.winapi) uia.HR,
-    } = @ptrCast(@alignCast(el.table));
+    const simple_el = try querySimple(el);
+    defer _ = uia.release(simple_el);
+    const simple_vt: *const uia.SimpleVTable = @ptrCast(@alignCast(simple_el.table));
     var value: uia.Variant = .{};
-    try testing.expectEqual(uia.ok, simple_vt.property(el, id, &value));
+    try testing.expectEqual(uia.ok, simple_vt.property(simple_el, id, &value));
     return value.value.integer;
 }
 
 fn propBool(el: *uia.Interface, id: i32) !bool {
-    const simple_vt: *const extern struct {
-        _: [3]*const anyopaque,
-        options: *const fn (*uia.Interface, *i32) callconv(.winapi) uia.HR,
-        pattern: *const fn (*uia.Interface, i32, *?*uia.Interface) callconv(.winapi) uia.HR,
-        property: *const fn (*uia.Interface, i32, *uia.Variant) callconv(.winapi) uia.HR,
-    } = @ptrCast(@alignCast(el.table));
+    const simple_el = try querySimple(el);
+    defer _ = uia.release(simple_el);
+    const simple_vt: *const uia.SimpleVTable = @ptrCast(@alignCast(simple_el.table));
     var value: uia.Variant = .{};
-    try testing.expectEqual(uia.ok, simple_vt.property(el, id, &value));
+    try testing.expectEqual(uia.ok, simple_vt.property(simple_el, id, &value));
     return value.value.boolean != 0;
 }
 
@@ -212,30 +207,12 @@ test "UI Automation exposes text, password redaction, toggle, range, and picker 
     var doc_range: ?*text_pat.TextRangeInterface = null;
     try testing.expectEqual(uia.ok, text_vt.get_document_range(text_iface, &doc_range));
     const doc = doc_range orelse return error.MissingRange;
-    const tr_vt: *const struct {
-        query: *const fn (*text_pat.TextRangeInterface, *const w.Guid, *?*text_pat.TextRangeInterface) callconv(.winapi) uia.HR,
-        retain: *const fn (*text_pat.TextRangeInterface) callconv(.winapi) u32,
-        release: *const fn (*text_pat.TextRangeInterface) callconv(.winapi) u32,
-        clone: *const fn (*text_pat.TextRangeInterface, *?*text_pat.TextRangeInterface) callconv(.winapi) uia.HR,
-        compare: *const anyopaque,
-        compare_endpoints: *const anyopaque,
-        expand: *const anyopaque,
-        find_attr: *const anyopaque,
-        find_text: *const anyopaque,
-        get_attr: *const anyopaque,
-        get_rects: *const fn (*text_pat.TextRangeInterface, *?*anyopaque) callconv(.winapi) uia.HR,
-        enclosing: *const anyopaque,
-        get_text: *const fn (*text_pat.TextRangeInterface, i32, *?*anyopaque) callconv(.winapi) uia.HR,
-        move: *const fn (*text_pat.TextRangeInterface, i32, i32, *i32) callconv(.winapi) uia.HR,
-        move_ep: *const fn (*text_pat.TextRangeInterface, i32, i32, i32, *i32) callconv(.winapi) uia.HR,
-        move_ep_range: *const anyopaque,
-        select: *const fn (*text_pat.TextRangeInterface) callconv(.winapi) uia.HR,
-    } = @ptrCast(@alignCast(doc.table));
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(doc.table));
     defer _ = tr_vt.release(doc);
 
     // Trim end endpoint backward by 1 UTF-16 unit ('!') and select "hi😀" (0..4).
     var moved: i32 = 0;
-    try testing.expectEqual(uia.ok, tr_vt.move_ep(doc, 1, 0, -1, &moved));
+    try testing.expectEqual(uia.ok, tr_vt.move_endpoint_by_unit(doc, 1, 0, -1, &moved));
     try testing.expectEqual(@as(i32, -1), moved);
     var part_bstr: ?*anyopaque = null;
     try testing.expectEqual(uia.ok, tr_vt.get_text(doc, -1, &part_bstr));
@@ -261,7 +238,7 @@ test "UI Automation exposes text, password redaction, toggle, range, and picker 
     try testing.expectEqualStrings("hi😀", got_sel);
 
     var rects_arr: ?*anyopaque = null;
-    try testing.expectEqual(uia.ok, tr_vt.get_rects(doc, &rects_arr));
+    try testing.expectEqual(uia.ok, tr_vt.get_bounding_rectangles(doc, &rects_arr));
     defer _ = w.SafeArrayDestroy(rects_arr);
     var ubound: i32 = -1;
     try testing.expectEqual(@as(i32, 0), w.SafeArrayGetUBound(rects_arr.?, 1, &ubound));

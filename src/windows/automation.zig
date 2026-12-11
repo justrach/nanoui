@@ -36,8 +36,8 @@ pub const select_text_message: u32 = invoke_message + 3;
 pub const step_message: u32 = invoke_message + 4;
 
 pub const unknown_iid: w.Guid = .{ .a = 0, .b = 0, .c = 0, .d = .{ 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
-const simple_iid: w.Guid = .{ .a = 0xd6dd68d1, .b = 0x86fd, .c = 0x4332, .d = .{ 0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c } };
-const fragment_iid: w.Guid = .{ .a = 0xf7063da8, .b = 0x8359, .c = 0x439c, .d = .{ 0x92, 0x97, 0xbb, 0xc5, 0x29, 0x9a, 0x7d, 0x87 } };
+pub const simple_iid: w.Guid = .{ .a = 0xd6dd68d1, .b = 0x86fd, .c = 0x4332, .d = .{ 0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c } };
+pub const fragment_iid: w.Guid = .{ .a = 0xf7063da8, .b = 0x8359, .c = 0x439c, .d = .{ 0x92, 0x97, 0xbb, 0xc5, 0x29, 0x9a, 0x7d, 0x87 } };
 const root_iid: w.Guid = .{ .a = 0x620ce2a5, .b = 0xab8f, .c = 0x40a9, .d = .{ 0x86, 0xcb, 0xde, 0x3c, 0x75, 0x59, 0x9b, 0x58 } };
 const invoke_iid: w.Guid = .{ .a = 0x54fcb24b, .b = 0xe18e, .c = 0x47a2, .d = .{ 0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2 } };
 
@@ -72,13 +72,14 @@ pub const Unknown = extern struct {
     release: *const fn (*Interface) callconv(.winapi) u32 = release,
 };
 
-const simple = (extern struct {
+pub const SimpleVTable = extern struct {
     unknown: Unknown = .{},
     options: *const fn (*Interface, *i32) callconv(.winapi) HR = options,
     pattern: *const fn (*Interface, i32, *?*Interface) callconv(.winapi) HR = pattern,
     property: *const fn (*Interface, i32, *Variant) callconv(.winapi) HR = property,
     host: *const fn (*Interface, *?*anyopaque) callconv(.winapi) HR = host,
-}){};
+};
+const simple: SimpleVTable = .{};
 const fragment = (extern struct {
     unknown: Unknown = .{},
     navigate: *const fn (*Interface, i32, *?*Interface) callconv(.winapi) HR = navigate,
