@@ -188,3 +188,22 @@ test "glass sidebar progressively blurs both edges and updates its live sources"
     defer other.deinit(gpa);
     try testing.expectEqual(at(plain, t.scale, 80, 100), at(other, t.scale, 80, 100));
 }
+
+test "glass exact and padded grids match at odd clipped edges" {
+    if (@import("text.zig").portable) return error.SkipZigTest;
+    const gpa = testing.allocator;
+    var scene: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&scene, Scene.view), .{ .width = 317, .height = 263, .scale = 1 });
+    defer t.deinit();
+    t.settle(1);
+    const g = &t.renderer.glass;
+    if (!g.exact_grid) return error.SkipZigTest;
+    const exact = try t.renderer.drawOffscreen(gpa, t.instances.items, t.text.texture(), t.size, t.scale, t.theme.background);
+    defer exact.deinit(gpa);
+    g.exact_grid = false;
+    defer g.exact_grid = true;
+    const padded = try t.renderer.drawOffscreen(gpa, t.instances.items, t.text.texture(), t.size, t.scale, t.theme.background);
+    defer padded.deinit(gpa);
+    try testing.expectEqualSlices(u8, padded.bytes, exact.bytes);
+}

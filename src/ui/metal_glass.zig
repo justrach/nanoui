@@ -9,6 +9,8 @@ const gpu = @import("gpu.zig");
 const glass = @import("glass.zig");
 
 const MTLSize = extern struct { w: objc.NSUInteger, h: objc.NSUInteger, d: objc.NSUInteger };
+const group = MTLSize{ .w = 16, .h = 16, .d = 1 };
+const supports = @import("gpu_info.zig").supports;
 
 /// What `glass.metal`'s kernels read (its GlassBackdrop).
 const BackdropArgs = extern struct {
@@ -34,6 +36,7 @@ pub const Pane = extern struct {
 };
 
 pub const Glass = struct {
+    exact_grid: bool,
     pipeline: objc.Object,
     down: objc.Object,
     blur: objc.Object,
@@ -44,7 +47,10 @@ pub const Glass = struct {
     h: usize = 0,
 
     pub fn init(device: objc.Object, library: objc.Object, pipeline: objc.Object) !Glass {
-        return .{ .pipeline = pipeline, .down = try kernel(device, library, "glass_down"), .blur = try kernel(device, library, "glass_blur") };
+        const exact = supports(device, 5001);
+        const down = try kernel(device, library, "glass_down", exact);
+        errdefer objc.release(down);
+        return .{ .pipeline = pipeline, .exact_grid = exact, .down = down, .blur = try kernel(device, library, "glass_blur", exact) };
     }
 
     pub fn releaseTextures(g: *Glass) void {
@@ -63,10 +69,19 @@ pub const Glass = struct {
         objc.release(g.blur);
     }
 
-    fn kernel(device: objc.Object, library: objc.Object, comptime name: []const u8) !objc.Object {
+    fn kernel(device: objc.Object, library: objc.Object, comptime name: []const u8, exact: bool) !objc.Object {
         const f = objc.msg(objc.Object, library, "newFunctionWithName:", .{objc.nsString(name)});
         defer objc.release(f);
         var err: ?objc.Object = null;
+        if (exact) {
+            const desc = objc.new("MTLComputePipelineDescriptor");
+            defer objc.release(desc);
+            objc.msg(void, desc, "setComputeFunction:", .{f});
+            objc.msg(void, desc, "setMaxTotalThreadsPerThreadgroup:", .{group.w * group.h});
+            if (objc.msg(bool, desc, "respondsToSelector:", .{objc.sel("setRequiredThreadsPerThreadgroup:")}) and supports(device, 5002))
+                objc.msg(void, desc, "setRequiredThreadsPerThreadgroup:", .{group});
+            if (objc.msg(?objc.Object, device, "newComputePipelineStateWithDescriptor:options:reflection:error:", .{ desc, @as(objc.NSUInteger, 0), @as(?*anyopaque, null), &err })) |p| return p;
+        }
         return objc.msg(?objc.Object, device, "newComputePipelineStateWithFunction:error:", .{ f, &err }) orelse error.PipelineCreate;
     }
 
@@ -111,14 +126,19 @@ pub const Glass = struct {
         };
     }
 
-    fn pass(_: *Glass, enc: objc.Object, pipeline: objc.Object, src: objc.Object, dst: objc.Object, args: *const BackdropArgs, dir: ?[2]i32, w: usize, h: usize) void {
+    fn pass(g: *Glass, enc: objc.Object, pipeline: objc.Object, src: objc.Object, dst: objc.Object, args: *const BackdropArgs, dir: ?[2]i32, w: usize, h: usize) void {
         objc.msg(void, enc, "setComputePipelineState:", .{pipeline});
         objc.msg(void, enc, "setTexture:atIndex:", .{ src, @as(objc.NSUInteger, 0) });
         objc.msg(void, enc, "setTexture:atIndex:", .{ dst, @as(objc.NSUInteger, 1) });
         objc.msg(void, enc, "setBytes:length:atIndex:", .{ @as(*const anyopaque, args), @as(objc.NSUInteger, @sizeOf(BackdropArgs)), @as(objc.NSUInteger, 0) });
         if (dir) |d| objc.msg(void, enc, "setBytes:length:atIndex:", .{ @as(*const anyopaque, &d), @as(objc.NSUInteger, 8), @as(objc.NSUInteger, 1) });
-        // Whole groups of 16 × 16 (the kernels skip what's past the edge).
-        objc.msg(void, enc, "dispatchThreadgroups:threadsPerThreadgroup:", .{ MTLSize{ .w = (w + 15) / 16, .h = (h + 15) / 16, .d = 1 }, MTLSize{ .w = 16, .h = 16, .d = 1 } });
+        // Metal 3 devices can launch just the visible texels of edge groups.
+        if (g.exact_grid) {
+            objc.msg(void, enc, "dispatchThreads:threadsPerThreadgroup:", .{ MTLSize{ .w = w, .h = h, .d = 1 }, group });
+        } else {
+            const groups = MTLSize{ .w = (w + group.w - 1) / group.w, .h = (h + group.h - 1) / group.h, .d = 1 };
+            objc.msg(void, enc, "dispatchThreadgroups:threadsPerThreadgroup:", .{ groups, group });
+        }
     }
 };
 

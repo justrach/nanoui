@@ -14,7 +14,7 @@ struct GlassBackdrop {
     float4 progressive;
 };
 
-kernel void glass_down(texture2d<float, access::read> frame [[texture(0)]],
+kernel void glass_down(texture2d<float, access::sample> frame [[texture(0)]],
                        texture2d<float, access::write> dst [[texture(1)]],
                        constant GlassBackdrop &b [[buffer(0)]],
                        uint2 gid [[thread_position_in_grid]]) {
@@ -24,6 +24,16 @@ kernel void glass_down(texture2d<float, access::read> frame [[texture(0)]],
     int x1 = min(x0 + b.down, b.area.z);
     int y1 = min(y0 + b.down, b.area.w);
     float3 sum = float3(0.0);
+    // At the corner between four texels the bilinear weights are all
+    // exactly 1/4. Clipped odd edges keep their original footprint.
+    if (((x1 - x0) & 1) == 0 && ((y1 - y0) & 1) == 0) {
+        constexpr sampler box(coord::pixel, address::clamp_to_edge, filter::linear);
+        for (int y = y0 + 1; y < y1; y += 2)
+            for (int x = x0 + 1; x < x1; x += 2)
+                sum += frame.sample(box, float2(x, y)).rgb;
+        dst.write(float4(sum * (4.0 / float((x1 - x0) * (y1 - y0))), 1.0), gid);
+        return;
+    }
     for (int y = y0; y < y1; y++)
         for (int x = x0; x < x1; x++) sum += frame.read(uint2(x, y)).rgb;
     dst.write(float4(sum / float((x1 - x0) * (y1 - y0)), 1.0), gid);
