@@ -72,7 +72,7 @@ fn onMenuMethod(_: ?*anyopaque, _: [*:0]const u8, _: [*:0]const u8, _: [*:0]cons
     if (eql(u8, m, "GetGroupProperties")) return getGroupProperties(t, params, invocation);
     if (eql(u8, m, "GetProperty")) return getProperty(t, params, invocation);
     if (eql(u8, m, "Event")) return event(t, params, invocation);
-    if (eql(u8, m, "EventGroup")) return gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(@ai)", gio.Array.init("ai").end()));
+    if (eql(u8, m, "EventGroup")) return eventGroup(t, params, invocation);
     if (eql(u8, m, "AboutToShow")) return gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(b)", @as(c_int, 0)));
     if (eql(u8, m, "AboutToShowGroup")) return gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(@ai@ai)", gio.Array.init("ai").end(), gio.Array.init("ai").end()));
     gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
@@ -115,9 +115,36 @@ fn getProperty(t: *Tray, params: ?*anyopaque, invocation: ?*anyopaque) void {
 }
 
 fn event(t: *Tray, params: ?*anyopaque, invocation: ?*anyopaque) void {
-    const id = gio.int32At(params, 0);
-    if (std.mem.eql(u8, gio.stringAt(params, 1), "clicked")) t.click(id);
+    const revision = if (t.menu) |menu| menu.revision else null;
+    _ = t.menuEvent(revision, gio.int32At(params, 0), gio.stringAt(params, 1));
     gio.api.g_dbus_method_invocation_return_value(invocation, null);
+}
+
+/// Process the batch in order while it still refers to the same menu.
+fn eventGroup(t: *Tray, params: ?*anyopaque, invocation: ?*anyopaque) void {
+    // GDBus has validated the method signature, so the array and its tuples exist.
+    const events = gio.child(params, 0).?;
+    defer gio.unref(events);
+    const revision = if (t.menu) |menu| menu.revision else null;
+    const count = gio.api.g_variant_n_children(events);
+    const failed = gio.Array.init("ai");
+    var handled = false;
+    for (0..count) |i| {
+        const item = gio.child(events, i).?;
+        defer gio.unref(item);
+        const id = gio.int32At(item, 0);
+        if (t.menuEvent(revision, id, gio.stringAt(item, 1))) {
+            handled = true;
+        } else {
+            failed.add(gio.api.g_variant_new_int32(id));
+        }
+    }
+    const ids = failed.end();
+    if (!handled) {
+        gio.unref(ids);
+        return gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.InvalidArgs", "no matching menu item");
+    }
+    gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(@ai)", ids));
 }
 
 fn unknownProperty(invocation: ?*anyopaque) void {

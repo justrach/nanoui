@@ -45,6 +45,17 @@ fn unwrap(reply: ?*anyopaque) ?*anyopaque {
     return gio.api.g_variant_get_variant(wrapped);
 }
 
+fn menuEvent(id: c_int, name: [*:0]const u8) ?*anyopaque {
+    return gio.api.g_variant_new("(is@vu)", id, name, gio.variant(gio.api.g_variant_new_int32(0)), @as(c_uint, 0));
+}
+
+fn expectRejectedId(batch: ?*anyopaque, id: i32) !void {
+    const failed = gio.child(batch, 0) orelse return error.NoReply;
+    defer gio.unref(failed);
+    try std.testing.expectEqual(@as(usize, 1), gio.api.g_variant_n_children(failed));
+    try std.testing.expectEqual(id, gio.int32At(failed, 0));
+}
+
 test "a tray answers the bus: its title, its menu, a click" {
     if (!gio.ready()) return error.SkipZigTest;
     if (std.c.getenv("DBUS_SESSION_BUS_ADDRESS") == null) return error.SkipZigTest;
@@ -86,7 +97,7 @@ test "a tray answers the bus: its title, its menu, a click" {
     const rows = gio.child(root, 2) orelse return error.NoReply;
     defer gio.unref(rows);
     try std.testing.expectEqual(@as(usize, 1), gio.api.g_variant_n_children(rows));
-    const row = gio.api.g_variant_get_variant(gio.child(rows, 0) orelse return error.NoReply) orelse return error.NoReply;
+    const row = unwrap(rows) orelse return error.NoReply;
     defer gio.unref(row);
     const row_props = gio.child(row, 1) orelse return error.NoReply;
     defer gio.unref(row_props);
@@ -94,10 +105,92 @@ test "a tray answers the bus: its title, its menu, a click" {
 
     // A host clicks the checkbox: the template's item toggles and the
     // callback runs.
-    const ev = try call(t, "/MenuBar", "com.canonical.dbusmenu", "Event", gio.api.g_variant_new("(is@vu)", @as(c_int, 1), "clicked", gio.variant(gio.api.g_variant_new_int32(0)), @as(c_uint, 0)));
+    const ev = try call(t, "/MenuBar", "com.canonical.dbusmenu", "Event", menuEvent(1, "clicked"));
     defer gio.unref(ev);
     try std.testing.expect(clicked);
     try std.testing.expect(t.menuItem("box").?.checked);
+
+    // Xfce batches the open notification and the click. The click must
+    // toggle the same item, and an unknown ID must be returned to the host.
+    const group = gio.Array.init("a(isvu)");
+    for ([_]c_int{ 1, 999, 1 }, [_][*:0]const u8{ "opened", "clicked", "clicked" }) |id, name| {
+        group.add(menuEvent(id, name));
+    }
+    const batch = try call(t, "/MenuBar", "com.canonical.dbusmenu", "EventGroup", gio.api.g_variant_new("(@a(isvu))", group.end()));
+    defer gio.unref(batch);
+    try std.testing.expect(!clicked);
+    try std.testing.expect(!t.menuItem("box").?.checked);
+    try expectRejectedId(batch, 999);
+}
+
+const MenuReplacement = struct {
+    tray: *tray_mod.Tray,
+    replaced: bool = false,
+    clicked: bool = false,
+
+    fn replace(ctx: *anyopaque, _: *@import("../menu_accel.zig").Item) void {
+        const fixture: *MenuReplacement = @ptrCast(@alignCast(ctx));
+        fixture.tray.updateMenu(&.{
+            .{ .id = "replacement", .label = "Replacement", .kind = .checkbox, .click = .{ .ctx = fixture, .func = click } },
+        }) catch return;
+        fixture.replaced = true;
+    }
+
+    fn click(ctx: *anyopaque, _: *@import("../menu_accel.zig").Item) void {
+        const fixture: *MenuReplacement = @ptrCast(@alignCast(ctx));
+        fixture.clicked = true;
+    }
+};
+
+test "a tray rejects grouped clicks for a replaced menu and missing IDs" {
+    if (!gio.ready()) return error.SkipZigTest;
+    if (std.c.getenv("DBUS_SESSION_BUS_ADDRESS") == null) return error.SkipZigTest;
+    const t = try tray_mod.Tray.create(std.testing.allocator, "nanoui-tests", .{ .title = "nanoui test" });
+    defer t.destroy();
+    var fixture = MenuReplacement{ .tray = t };
+    try t.updateMenu(&.{
+        .{ .id = "original", .label = "Original", .kind = .checkbox, .click = .{ .ctx = &fixture, .func = MenuReplacement.replace } },
+    });
+
+    const group = gio.Array.init("a(isvu)");
+    for (0..2) |_| group.add(menuEvent(1, "clicked"));
+    const batch = try call(t, "/MenuBar", "com.canonical.dbusmenu", "EventGroup", gio.api.g_variant_new("(@a(isvu))", group.end()));
+    defer gio.unref(batch);
+    try std.testing.expect(fixture.replaced);
+    try std.testing.expect(!fixture.clicked);
+    try std.testing.expect(!t.menuItem("replacement").?.checked);
+    try expectRejectedId(batch, 1);
+
+    const missing = gio.Array.init("a(isvu)");
+    missing.add(menuEvent(999, "clicked"));
+    try std.testing.expectError(error.CallFailed, call(t, "/MenuBar", "com.canonical.dbusmenu", "EventGroup", gio.api.g_variant_new("(@a(isvu))", missing.end())));
+}
+
+test "a tray reports remaining grouped clicks after callback teardown" {
+    if (!gio.ready()) return error.SkipZigTest;
+    if (std.c.getenv("DBUS_SESSION_BUS_ADDRESS") == null) return error.SkipZigTest;
+    const t = try tray_mod.Tray.create(std.testing.allocator, "nanoui-tests", .{ .title = "nanoui test" });
+    const Fixture = struct {
+        tray: ?*tray_mod.Tray,
+
+        fn close(ctx: *anyopaque, _: *@import("../menu_accel.zig").Item) void {
+            const fixture: *@This() = @ptrCast(@alignCast(ctx));
+            if (fixture.tray) |tray| tray.destroy();
+            fixture.tray = null;
+        }
+    };
+    var fixture = Fixture{ .tray = t };
+    defer if (fixture.tray) |tray| tray.destroy();
+    try t.updateMenu(&.{
+        .{ .id = "close", .label = "Close", .click = .{ .ctx = &fixture, .func = Fixture.close } },
+    });
+
+    const group = gio.Array.init("a(isvu)");
+    for (0..2) |_| group.add(menuEvent(1, "clicked"));
+    const batch = try call(t, "/MenuBar", "com.canonical.dbusmenu", "EventGroup", gio.api.g_variant_new("(@a(isvu))", group.end()));
+    defer gio.unref(batch);
+    try std.testing.expect(fixture.tray == null);
+    try expectRejectedId(batch, 1);
 }
 
 const watcher_xml =
