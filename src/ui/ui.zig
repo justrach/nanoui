@@ -192,6 +192,8 @@ pub const BeforeEncode = @import("gpu.zig").BeforeEncode;
 pub const webgpuDevice = @import("ui_gpu.zig").webgpuDevice;
 pub const webgpuDeviceGeneration = @import("ui_gpu.zig").webgpuDeviceGeneration;
 pub const metalDevice = @import("ui_gpu.zig").metalDevice;
+pub const GpuInfo = @import("gpu_info.zig").GpuInfo;
+pub const gpuInfo = @import("gpu_info.zig").gpuInfo;
 pub const d3d11Device = @import("ui_gpu.zig").d3d11Device;
 pub const d3d11DeviceGeneration = @import("ui_gpu.zig").d3d11DeviceGeneration;
 /// Cursors from the app's pixels (`Cursor.custom`).
@@ -408,6 +410,7 @@ test {
     _ = @import("tests_texture_encoding.zig");
     _ = @import("tests_hdr_surface.zig");
     _ = @import("tests_gpu_hook.zig");
+    _ = @import("gpu_info.zig");
     _ = @import("tests_encode_into.zig");
     _ = @import("color.zig");
     _ = @import("ui_gpu.zig");
