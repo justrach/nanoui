@@ -135,6 +135,8 @@ pub const Options = struct {
     /// leaves the selection alone; a dropped composition is still taken
     /// out. A timecode field's digits, a number field's.
     filter: ?*const fn (cp: u21) ?u21 = null,
+    /// Color visible multiline rows without changing shaping or hit testing.
+    decoration: ?lines_mod.Decoration = null,
 };
 
 /// `t` through `filter`, into `out` (truncated to it).
@@ -509,7 +511,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         // Past its most lines it scrolls: the wheel's, and a scrollbar.
         c.node(i).style.scroll = lines.len > opts.max_lines;
         const follow = result.changed or e.caret != caret_before[0] or e.anchor != caret_before[1] or s.len != caret_before[2];
-        const d = lines_mod.draw(c, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent);
+        const d = lines_mod.draw(c, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent, opts.decoration);
         c.scroll.put(c.gpa, it.id, e.scroll_y) catch {};
         result.line = d.line;
         result.lines = d.lines;
@@ -561,7 +563,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     if (caret_shown) {
         // Vim's normal mode: a block over the character under the caret.
         const block = result.vim_normal;
-        const w: f32 = if (!block) opts.caret.width else if (e.caret < s.len) @max(4, c.text.caretX(shown, style, shownIndex(s, opts.password, @min(s.len, e.caret + 1))) - caret_x) else c.text.width("m", style);
+        const w: f32 = if (!block) opts.caret.width else if (e.caret < s.len) @max(4, c.text.caretX(shown, style, shownIndex(s, opts.password, nextBoundary(s, e.caret))) - caret_x) else c.text.width("m", style);
         const inset: f32 = if (block) 0 else opts.caret.inset;
         _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else opts.caret.radius, .background = if (block) th.accent.alpha(0.45) else opts.caret_color orelse th.accent, .offset = .{ .x = caret_x - e.scroll_x, .y = inset } }, .none, null);
     }

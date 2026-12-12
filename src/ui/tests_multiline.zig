@@ -157,6 +157,55 @@ test "past its most lines a multiline field scrolls, by the caret and the wheel"
     try testing.expectEqual(@as(usize, 6), k.last.line);
 }
 
+test "multiline decorations color visible rows and number logical lines, not wraps" {
+    const Field = struct {
+        buf: ui.TextBuffer = .{},
+        saw_first: bool = false,
+        saw_wrap: bool = false,
+        tail_number: ?usize = null,
+
+        fn row(ctx: *anyopaque, arena: std.mem.Allocator, s: []const u8, start: usize, end: usize, number: ?usize, _: f32) []const ui.Span {
+            const f: *@This() = @ptrCast(@alignCast(ctx));
+            if (start == 0) f.saw_first = true;
+            if (number == null) f.saw_wrap = true;
+            if (!std.mem.eql(u8, s[start..end], "tail")) return &.{};
+            f.tail_number = number;
+            return arena.dupe(ui.Span, &.{.{ .start = 0, .end = 4, .color = .hex(0xff0000) }}) catch unreachable;
+        }
+
+        fn view(f: *@This(), c: *ui.Context) void {
+            c.focus = c.peekId(null);
+            f.saw_first = false;
+            f.saw_wrap = false;
+            f.tail_number = null;
+            _ = ui.textField(c, &f.buf, .{
+                .width = .{ .px = 120 },
+                .multiline = true,
+                .max_lines = 2,
+                .decoration = .{ .context = f, .row = row },
+            });
+        }
+    };
+    var f: Field = .{};
+    defer f.buf.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&f, Field.view), .{ .width = 400, .height = 300 });
+    defer t.deinit();
+    t.settle(1);
+    t.typeText("one\n\nthis paragraph wraps over several rows before its final word\ntail");
+    t.frame();
+    try testing.expect(!f.saw_first);
+    try testing.expect(f.saw_wrap);
+    try testing.expectEqual(@as(?usize, 4), f.tail_number);
+    for (t.ctx.nodes.items) |n| if (n.content == .text and std.mem.eql(u8, n.content.text.str, "tail")) {
+        const spans = n.content.text.spans;
+        try testing.expectEqual(@as(usize, 1), spans.len);
+        try testing.expectEqual(@as(u32, 4), spans[0].end);
+        return;
+    };
+    return error.TextNotFound;
+}
+
 test "the caret moves as a space is typed, and the next character after it" {
     var k: Composer = .{};
     var t: ui.Tester = undefined;

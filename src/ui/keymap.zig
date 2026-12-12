@@ -49,7 +49,8 @@ fn ringPush(k: *@import("input.zig").KeyState, s: []const u8) void {
         k.ring[i] = k.ring[i - 1];
         k.ring_len[i] = k.ring_len[i - 1];
     }
-    const n = @min(s.len, k.ring[0].len);
+    // Truncating the register must not split a character on the next put.
+    const n = @import("text_selection.zig").graphemeRange(s, k.ring[0].len)[0];
     @memcpy(k.ring[0][0..n], s[0..n]);
     k.ring_len[0] = @intCast(n);
     k.ring_count = @min(k.ring_count + 1, k.ring.len);

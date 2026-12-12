@@ -100,6 +100,15 @@ pub fn byteOfCodepoint(s: []const u8, n: usize) usize {
     return @min(i, s.len);
 }
 
+/// Paint-only decoration after input and scrolling. `start` and `end` are
+/// byte offsets in the full text. `number` is one-based on the first row of
+/// a logical line, null on wrapped rows; `y` is relative to the viewport.
+/// Return row-local color spans (no font changes) in the frame's memory.
+pub const Decoration = struct {
+    context: *anyopaque,
+    row: *const fn (context: *anyopaque, frame: std.mem.Allocator, text: []const u8, start: usize, end: usize, number: ?usize, y: f32) []const types.Span,
+};
+
 pub const Drawn = struct {
     /// The caret's place in the field's content, scrolled.
     caret: types.Point,
@@ -112,7 +121,7 @@ pub const Drawn = struct {
 /// over a spacer as tall as the lines): selection, text, composition and
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
 /// keep the caret in view within `view_h`; else where the wheel left it.
-pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color) Drawn {
+pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, decoration: ?Decoration) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
@@ -127,9 +136,17 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
     _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = total } }, .none, null);
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
+    var number: usize = 0;
     for (lines, 0..) |l, row| {
         const y = @as(f32, @floatFromInt(row)) * lh;
-        if (y + lh < e.scroll_y or y > e.scroll_y + view_h) continue;
+        if (y > e.scroll_y + view_h) break;
+        const first = decoration != null and (row == 0 or l.start > lines[row - 1].stop);
+        if (first) number += 1;
+        if (y + lh < e.scroll_y) continue;
+        const spans = if (decoration) |d|
+            d.row(d.context, c.alloc(), s, l.start, l.end, if (first) number else null, y - e.scroll_y)
+        else
+            &.{};
         if (focused and hi > lo and hi >= l.start and lo <= l.stop) {
             const x0 = caretX(c, s, style, l, @max(lo, l.start));
             // A selection across the line's end covers a space's width past it.
@@ -137,7 +154,7 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
             const x1 = caretX(c, s, style, l, @min(hi, l.end)) + past;
             if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.accent.alpha(0.3), .offset = .{ .x = x0, .y = y } }, .none, null);
         }
-        if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text } }, null);
+        if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text, .spans = spans } }, null);
         if (focused) if (e.marked) |m| if (m[1] > l.start and m[0] < l.stop) {
             const x0 = caretX(c, s, style, l, @max(m[0], l.start));
             const x1 = caretX(c, s, style, l, @min(m[1], l.end));
@@ -152,7 +169,7 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
     // The field owns blink timing, including when this bar is not drawn.
     if (caret_shown) {
         const l = lines[k];
-        const w: f32 = if (!block) caret.width else if (e.caret < l.end) @max(4, caretX(c, s, style, l, e.caret + 1) - cx) else c.text.width("m", style);
+        const w: f32 = if (!block) caret.width else if (e.caret < l.end) @max(4, caretX(c, s, style, l, @import("textfield.zig").nextBoundary(s, e.caret)) - cx) else c.text.width("m", style);
         const inset: f32 = if (block) 0 else caret.inset;
         _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else caret.radius, .background = if (block) th.accent.alpha(0.45) else caret_color, .offset = .{ .x = cx, .y = cy + inset } }, .none, null);
     }

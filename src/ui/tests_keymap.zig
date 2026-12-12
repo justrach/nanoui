@@ -6,13 +6,14 @@ const ui = @import("ui.zig");
 const Keys = struct {
     buf: ui.TextBuffer = .{},
     keys: ui.Keymap,
+    multiline: bool = false,
     last: ui.TextFieldResult = .{},
     history: i8 = 0,
     fn view(k: *@This(), c: *ui.Context) void {
         ui.column(c, .{ .padding = .all(10) });
         defer ui.end(c);
         c.focus = c.peekId(null);
-        k.last = ui.textField(c, &k.buf, .{ .keys = k.keys });
+        k.last = ui.textField(c, &k.buf, .{ .keys = k.keys, .multiline = k.multiline });
         // Kept: the frame may be built again, without the key.
         if (k.last.history != 0) k.history = k.last.history;
     }
@@ -122,6 +123,62 @@ test "Vim: counts, text objects, f and ;, undo and redo as one insert" {
     try esc(&t);
     t.typeText("u");
     try testing.expectEqualStrings(",Bc,d", k.buf.text());
+}
+
+test "Vim: replace counts whole graphemes and rejects partial commands" {
+    var k: Keys = .{ .keys = .vim };
+    defer k.buf.deinit();
+    var t: ui.Tester = undefined;
+    try field(&k, &t);
+    defer t.deinit();
+    t.typeText("ée\u{301}猫");
+    try esc(&t);
+    t.typeText("02rx");
+    try testing.expectEqualStrings("xx猫", k.buf.text());
+    try testing.expectEqual(@as(usize, 1), k.last.caret);
+    t.typeText("99999h");
+    try testing.expectEqual(@as(usize, 0), k.last.caret);
+    t.typeText("r");
+    t.textOps(&.{.{ .insert = "猫" }});
+    try testing.expectEqualStrings("xx猫", k.buf.text());
+    t.typeText("G2rz"); // Not enough characters: no change and no caret move.
+    try testing.expectEqualStrings("xx猫", k.buf.text());
+    try testing.expectEqual(@as(usize, 2), k.last.caret);
+    t.typeText("Aλ"); // The rest of the same event is ordinary insert text.
+    try testing.expectEqualStrings("xx猫λ", k.buf.text());
+}
+
+test "Vim: word and till motions, visual replace and put keep UTF-8 intact" {
+    var k: Keys = .{ .keys = .vim, .multiline = true };
+    defer k.buf.deinit();
+    var t: ui.Tester = undefined;
+    try field(&k, &t);
+    defer t.deinit();
+    t.typeText("a猫,犬\ne\u{301}");
+    try esc(&t);
+    t.typeText("gge");
+    try testing.expectEqual(@as(usize, 1), k.last.caret);
+    t.typeText("0t,");
+    try testing.expectEqual(@as(usize, 1), k.last.caret);
+    t.typeText("vy0vp");
+    try testing.expectEqualStrings("猫猫,犬\ne\u{301}", k.buf.text());
+    try testing.expectEqual(@as(usize, 0), k.last.caret);
+    t.typeText("vGr-");
+    try testing.expectEqualStrings("----\n-", k.buf.text());
+}
+
+test "Vim: a full register never puts back half a character" {
+    var k: Keys = .{ .keys = .vim };
+    defer k.buf.deinit();
+    var t: ui.Tester = undefined;
+    try field(&k, &t);
+    defer t.deinit();
+    const prefix: [255]u8 = @splat('a');
+    k.buf.set(&prefix ++ "猫");
+    t.frame();
+    try esc(&t);
+    t.typeText("ddp");
+    try testing.expectEqualStrings(&prefix, k.buf.text());
 }
 
 test "Vim: visual mode, yank and put, dd, ^W in insert mode" {

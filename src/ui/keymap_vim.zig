@@ -21,7 +21,11 @@ pub fn handle(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r
     const sc = c.input.shortcut;
     const esc = if (sc) |x| x.key == ctx_mod.Shortcut.escape and !x.cmd and !x.ctrl else c.input.key == .escape;
     if (!k.vim_normal) return insert(c, b, e, opts, r, esc);
-    if (k.vim_visual) e.caret = visualCaret(b.text(), e);
+    if (k.vim_visual) {
+        // The app may have replaced the buffer since the selection began.
+        k.vim_anchor = graphemeRange(b.text(), k.vim_anchor)[0];
+        e.caret = visualCaret(b.text(), e);
+    }
     defer if (k.vim_normal) settle(b.text(), e);
     // Esc in normal mode is the app's (stop what runs), unless it ends
     // visual mode or something waiting for its next key.
@@ -48,6 +52,12 @@ pub fn handle(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r
         if (!k.vim_normal) {
             tf.apply(b, e, .{ .insert = typed.items[i..] }, opts, c.clipboard, r);
             break;
+        }
+        // Commands and their arguments are ASCII. In particular, never
+        // use one byte of an input method's multibyte text as r's argument.
+        if (ch >= 0x80) {
+            reset(k);
+            continue;
         }
         command(c, b, e, opts, r, ch);
         if (k.vim_normal and !k.vim_visual) clampCaret(b.text(), e);
@@ -90,22 +100,12 @@ fn reset(k: *KeyState) void {
 }
 
 fn count(k: *const KeyState) usize {
-    return @as(usize, @max(1, k.vim_count)) * @max(1, k.vim_op_count);
+    return @min(9999, @as(usize, @max(1, k.vim_count)) * @max(1, k.vim_op_count));
 }
 
-fn nextChar(s: []const u8, i: usize) usize {
-    if (i >= s.len) return s.len;
-    var j = i + 1;
-    while (j < s.len and (s[j] & 0xc0) == 0x80) j += 1;
-    return j;
-}
-
-fn prevChar(s: []const u8, i: usize) usize {
-    if (i == 0) return 0;
-    var j = i - 1;
-    while (j > 0 and (s[j] & 0xc0) == 0x80) j -= 1;
-    return j;
-}
+const nextChar = tf.nextBoundary;
+const prevChar = tf.prevBoundary;
+const graphemeRange = @import("text_selection.zig").graphemeRange;
 
 /// The last character of the caret's line (its start when empty).
 fn lastOnLine(s: []const u8, i: usize) usize {
@@ -116,7 +116,7 @@ fn lastOnLine(s: []const u8, i: usize) usize {
 
 /// In normal mode the caret is on a character, never past its line's last.
 fn clampCaret(s: []const u8, e: *EditState) void {
-    e.caret = @min(e.caret, lastOnLine(s, e.caret));
+    e.caret = graphemeRange(s, @min(e.caret, lastOnLine(s, e.caret)))[0];
     e.anchor = e.caret;
 }
 
@@ -150,8 +150,12 @@ fn motion(s: []const u8, e: *const EditState, ch: u8, n: usize) ?Motion {
     const at = e.caret;
     var to = at;
     switch (ch) {
-        'h' => for (0..n) |_| {
-            if (to > km.lineStart(s, at)) to = prevChar(s, to);
+        'h' => {
+            const limit = km.lineStart(s, at);
+            for (0..n) |_| {
+                if (to <= limit) break;
+                to = prevChar(s, to);
+            }
         },
         'l' => {
             const limit = if (k.vim_op != 0) km.lineEnd(s, at) else lastOnLine(s, at);
@@ -161,11 +165,14 @@ fn motion(s: []const u8, e: *const EditState, ch: u8, n: usize) ?Motion {
             // cw is ce on a word, as Vim has it.
             if (k.vim_op == 'c' and at < s.len and !km.blank(s[at])) return motion(s, e, if (ch == 'w') 'e' else 'E', n);
             for (0..n) |_| to = km.nextStart(s, to, ch == 'W');
-            if (k.vim_op == 0) to = @min(to, s.len -| 1);
+            if (k.vim_op == 0) to = @min(to, prevChar(s, s.len));
         },
         'e', 'E' => {
+            // endOf works in bytes: start its search past the entire
+            // current character, then land on the last character's start.
+            to = nextChar(s, at) -| 1;
             for (0..n) |_| to = km.endOf(s, to, ch == 'E');
-            return .{ .to = to, .inclusive = true };
+            return .{ .to = graphemeRange(s, to)[0], .inclusive = true };
         },
         'b', 'B' => for (0..n) |_| {
             to = km.prevStart(s, to, ch == 'B');
@@ -173,7 +180,7 @@ fn motion(s: []const u8, e: *const EditState, ch: u8, n: usize) ?Motion {
         '0' => to = km.lineStart(s, at),
         '^' => to = km.firstNonBlank(s, at),
         '$' => return .{ .to = lastOnLine(s, at), .inclusive = km.lineEnd(s, at) > km.lineStart(s, at) },
-        'G' => return .{ .to = s.len -| 1, .inclusive = s.len > 0 },
+        'G' => return .{ .to = prevChar(s, s.len), .inclusive = s.len > 0 },
         ';', ',' => {
             if (k.vim_find[0] == 0) return null;
             var kind = k.vim_find[0];
@@ -198,12 +205,15 @@ fn find(s: []const u8, at: usize, kind: u8, target: u8, n: usize, repeat: bool) 
     var left = n;
     if (kind == 'f' or kind == 't') {
         // ; after t starts past the character it stopped before.
-        if (repeat and kind == 't' and j + 1 < le and s[j + 1] == target) j += 1;
+        if (repeat and kind == 't') {
+            const next = nextChar(s, j);
+            if (next < le and s[next] == target) j = next;
+        }
         while (j + 1 < le) {
             j += 1;
             if (s[j] == target) {
                 left -= 1;
-                if (left == 0) return .{ .to = if (kind == 't') j - 1 else j, .inclusive = true };
+                if (left == 0) return .{ .to = if (kind == 't') prevChar(s, j) else j, .inclusive = true };
             }
         }
     } else {
@@ -212,7 +222,7 @@ fn find(s: []const u8, at: usize, kind: u8, target: u8, n: usize, repeat: bool) 
             j -= 1;
             if (s[j] == target) {
                 left -= 1;
-                if (left == 0) return .{ .to = if (kind == 'T') j + 1 else j };
+                if (left == 0) return .{ .to = if (kind == 'T') nextChar(s, j) else j };
             }
         }
     }
@@ -284,7 +294,7 @@ fn command(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *
         return prefixed(c, b, e, r, p, ch);
     }
     if ((ch >= '1' and ch <= '9') or (ch == '0' and k.vim_count > 0)) {
-        k.vim_count = @min(9999, k.vim_count * 10 + (ch - '0'));
+        k.vim_count = @min(9999, k.vim_count *| 10 +| (ch - '0'));
         return;
     }
     const n = count(k);
@@ -430,19 +440,42 @@ fn prefixed(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *tf.Result, p: u8,
         },
         'g' => if (ch == 'g') moved(c, b, e, r, .{ .to = 0 }) else reset(k),
         'r' => {
-            if (k.vim_visual) {
-                const sel = selection(s, e);
-                @memset(b.buf.items[sel[0]..sel[1]], ch);
-                k.vim_visual = false;
-                e.caret = sel[0];
-            } else {
-                // `n` characters, if the line has them.
-                const le = km.lineEnd(s, e.caret);
-                if (e.caret + n <= le) @memset(b.buf.items[e.caret .. e.caret + n], ch);
-                e.caret = @min(e.caret + n -| 1, le -| 1);
+            defer reset(k);
+            if (!k.vim_visual) {
+                // Validate all n characters before overwriting any of them.
+                const from = graphemeRange(s, e.caret)[0];
+                var end = from;
+                for (0..n) |_| {
+                    if (end >= s.len) return;
+                    end = @import("text_selection.zig").graphemeEnd(s, end);
+                    if (s[end - 1] == '\n') return;
+                }
+                @memset(b.buf.items[from..][0..n], ch);
+                if (from + n < end) b.remove(from + n, end);
+                e.caret = from + n - 1;
+                r.changed = true;
+                return;
             }
-            r.changed = true;
-            reset(k);
+            // An ASCII replacement never grows a grapheme. Walk forward
+            // through unread text, keeping line breaks in visual selections.
+            const sel = selection(s, e);
+            k.vim_visual = false;
+            var write = sel[0];
+            var read = sel[0];
+            while (read < sel[1]) {
+                const next = @import("text_selection.zig").graphemeEnd(s, read);
+                if (s[next - 1] == '\n') {
+                    std.mem.copyForwards(u8, b.buf.items[write..][0 .. next - read], s[read..next]);
+                    write += next - read;
+                } else {
+                    b.buf.items[write] = ch;
+                    write += 1;
+                }
+                read = next;
+            }
+            if (write < sel[1]) b.remove(write, sel[1]);
+            e.caret = sel[0];
+            if (write > sel[0]) r.changed = true;
         },
         'i', 'a' => {
             const range = km.object(s, e.caret, p == 'i', ch) orelse return reset(k);
@@ -458,9 +491,9 @@ fn prefixed(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *tf.Result, p: u8,
 
 /// Visual mode's selection: [start, end), both ends' characters included.
 fn selection(s: []const u8, e: *const EditState) [2]usize {
-    const a = @min(e.keys.vim_anchor, s.len);
-    const at = @min(e.caret, s.len);
-    return .{ @min(a, at), @min(nextChar(s, @max(a, at)), s.len) };
+    const a = e.keys.vim_anchor;
+    const at = e.caret;
+    return .{ graphemeRange(s, @min(a, at))[0], nextChar(s, @max(a, at)) };
 }
 
 fn visual(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *tf.Result, ch: u8, n: usize) void {
@@ -504,7 +537,7 @@ fn visual(c: *Context, b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *t
             @memcpy(keep[0..n_], k.ring[0][0..n_]);
             km.kill(b, e, sel[0], sel[1], r, false);
             const ins = b.insert(sel[0], keep[0..n_]);
-            e.caret = sel[0] + ins -| 1;
+            e.caret = if (ins == 0) sel[0] else prevChar(b.text(), sel[0] + ins);
         },
         '~', 'u', 'U' => {
             for (b.buf.items[sel[0]..sel[1]]) |*x| x.* = switch (ch) {
