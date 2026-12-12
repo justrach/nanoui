@@ -26,6 +26,7 @@ pub const State = struct {
     /// The text field the keyboard was brought up for (0: none).
     keyboard_for: u64 = 0,
     show_on_sync: bool = false,
+    keyboard_multiline: bool = false,
 
     /// The text last known to be in the EditText (mirrored there from the
     /// field, or read back from it): the base the IME composed on. C heap,
@@ -280,9 +281,11 @@ fn character(device: i32, code: i32, meta: i32) ?u21 {
 /// and it goes when no field has the focus.
 pub fn syncFocus(s: *Surface) void {
     const want: u64 = if (s.ctx.focused_text) |f| f.id else 0;
-    if (want == s.keys.keyboard_for) return;
+    const multiline = want != 0 and s.ctx.focused_multiline;
+    if (want == s.keys.keyboard_for and multiline == s.keys.keyboard_multiline) return;
     const had = s.keys.keyboard_for != 0;
     s.keys.keyboard_for = want;
+    s.keys.keyboard_multiline = multiline;
     s.keys.show_on_sync = want != 0 and (!had or s.keys.show_on_sync);
     discardFieldSync(&s.keys);
     if (want == 0) {
@@ -342,7 +345,7 @@ pub fn syncText(s: *Surface) void {
     if (st.sync.nextWriteKind(st.show_on_sync, st.have_mirror, !std.mem.eql(u8, f.text, st.mirror.items))) |kind| {
         st.sync_field = 0;
         st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
-        st.write_in_flight = ime.postWrite(f.text, f.caret, kind) orelse return;
+        st.write_in_flight = ime.postWrite(f.text, f.caret, kind, st.keyboard_multiline) orelse return;
         st.mirror.clearRetainingCapacity();
         st.mirror.appendSliceAssumeCapacity(f.text);
         st.sync.markWritePosted();
