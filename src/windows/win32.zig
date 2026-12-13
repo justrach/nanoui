@@ -173,6 +173,7 @@ pub extern "user32" fn SetClipboardData(format: u32, mem: ?*anyopaque) callconv(
 pub extern "user32" fn GetClipboardData(format: u32) callconv(.winapi) ?*anyopaque;
 pub extern "gdi32" fn SetDIBitsToDevice(hdc: HDC, x: i32, y: i32, w: u32, h: u32, sx: i32, sy: i32, start: u32, lines: u32, bits: *const anyopaque, info: *const BITMAPINFOHEADER, usage: u32) callconv(.winapi) i32;
 pub extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) ?HINSTANCE;
+pub extern "kernel32" fn GetProcAddress(module: HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
 pub extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) u32;
 pub extern "user32" fn GetWindow(hwnd: HWND, cmd: u32) callconv(.winapi) ?HWND;
 pub extern "kernel32" fn CreateDirectoryW(path: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) BOOL;
