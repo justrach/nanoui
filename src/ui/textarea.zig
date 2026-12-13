@@ -29,8 +29,9 @@ pub const AreaOptions = struct {
     color: ?types.Color = null,
 };
 
-/// A visual line: bytes [start, end) of the text, without its newline.
-const Line = struct { start: usize, end: usize };
+/// A visual line: bytes [start, end) of the text, without its newline
+/// (`stop` is `end`: a wrapped line keeps its spaces).
+const Line = @import("textfield_lines.zig").Line;
 
 /// The visual lines of `s` in `w` points: each paragraph wrapped.
 fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const Line {
@@ -42,9 +43,9 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
         const wrapped = c.text.wrap(s[start..nl], style, w);
         for (wrapped, 0..) |l, i| {
             const end = if (i + 1 < wrapped.len) start + wrapped[i + 1].start else nl;
-            out.append(c.alloc(), .{ .start = start + l.start, .end = end }) catch break;
+            out.append(c.alloc(), .{ .start = start + l.start, .end = end, .stop = end }) catch break;
         }
-        if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl }) catch {};
+        if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl, .stop = nl }) catch {};
         if (nl == s.len) break;
         start = nl + 1;
     }
@@ -444,6 +445,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             .caret_rect = .{ .x = origin.x + caret_x, .y = origin.y + caret_y, .w = 1.5, .h = lh },
             .ends = if (hi > lo and it.rect != null) selectionEnds(c, s, style, lines, lo, hi, origin, lh) else null,
             .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
+            .lines = .{ .lines = lines, .style = style, .origin = origin, .line_height = lh },
         };
     }
     return result;

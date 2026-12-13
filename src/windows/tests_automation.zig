@@ -329,3 +329,62 @@ test "UI Automation exposes text, password redaction, toggle, range, and picker 
     var late_bstr: ?*anyopaque = null;
     try testing.expectEqual(uia.unavailable, tr_vt.get_text(doc, -1, &late_bstr));
 }
+
+test "UI Automation gives a wrapped text area's range one bounding rectangle per line" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        lines: usize = 0,
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12);
+            defer root.end();
+            // Each word too wide to share a line with the next.
+            self.lines = ui.textArea(c, &self.buf, .{ .width = .{ .px = 120 } }).lines;
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .flags = .{ .hidden = true }, .gui = true };
+    defer app.destroy();
+    var area: Area = .{};
+    defer area.buf.deinit();
+    area.buf.set("aaaaaaaaaa bbbbbbbbbb cccccccccc");
+    area.buf.focus();
+    const window = try app.newWindow(.{ .title = "UIA text area", .width = 240, .height = 200, .visible = false, .content = .{ .view = .init(&area, Area.view) } });
+    window.surface.?.frame();
+    window.surface.?.frame();
+    try testing.expectEqual(@as(usize, 3), area.lines);
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = window.surface.?.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    const text_iface = try queryPattern(edit, &text_pat.text_iid);
+    defer _ = uia.release(text_iface);
+    const text_vt: *const @TypeOf(text_pat.text_vtable) = @ptrCast(@alignCast(text_iface.table));
+    var doc_range: ?*text_pat.TextRangeInterface = null;
+    try testing.expectEqual(uia.ok, text_vt.get_document_range(text_iface, &doc_range));
+    const doc = doc_range orelse return error.MissingRange;
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(doc.table));
+    defer _ = tr_vt.release(doc);
+
+    var arr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, tr_vt.get_bounding_rectangles(doc, &arr));
+    defer _ = w.SafeArrayDestroy(arr);
+    var ubound: i32 = -1;
+    try testing.expectEqual(@as(i32, 0), w.SafeArrayGetUBound(arr.?, 1, &ubound));
+    // Three lines of left, top, width, height.
+    try testing.expectEqual(@as(i32, 11), ubound);
+    var prev_top: f64 = -1e9;
+    for (0..3) |k| {
+        var top: f64 = 0;
+        var width: f64 = 0;
+        try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(arr.?, &@as(i32, @intCast(k * 4 + 1)), &top));
+        try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(arr.?, &@as(i32, @intCast(k * 4 + 2)), &width));
+        try testing.expect(top > prev_top);
+        try testing.expect(width > 0);
+        prev_top = top;
+    }
+    window.destroyNow();
+}

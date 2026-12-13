@@ -45,6 +45,13 @@ pub fn layout(c: *Context, s: []const u8, style: types.TextStyle, width: f32) []
     return out.items;
 }
 
+/// A one-line field's text as its only line, from `origin`, for range
+/// geometry (`FocusedText.lines`).
+pub fn single(c: *Context, s: []const u8, style: types.TextStyle, origin: types.Point, lh: f32) ?@import("input.zig").TextLines {
+    const one = c.alloc().dupe(Line, &.{.{ .start = 0, .end = s.len, .stop = s.len }}) catch return null;
+    return .{ .lines = one, .style = style, .origin = origin, .line_height = lh };
+}
+
 /// The line the caret at byte `at` is drawn on: at a wrap, the next one.
 pub fn lineOf(lines: []const Line, at: usize) usize {
     var k: usize = 0;

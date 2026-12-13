@@ -45,3 +45,31 @@ observe published `.listbox` and `.option` elements through
   - **Windows (UI Automation):** `List` (`ISelectionProvider`) and `ListItem`
     (`ISelectionItemProvider`, `PositionInSet`, `SizeOfSet`) raise
     `UIA_SelectionItem_ElementSelectedEventId` once per active move.
+
+## Text range geometry (`access_range`)
+
+`src/ui/access_range.zig` answers where a range of an element's text is
+drawn, without platform code: `rangeRects(c, element_id, range, out)` gives
+one rectangle per visual line the UTF-8 byte range covers, in view points.
+
+- Built-in text fields, multiline fields and text areas publish the lines
+  they laid out (`FocusedText.lines`), so a range over three wrapped lines
+  is three rectangles, each from where the range starts on that line to
+  where it ends.
+- A custom editor answers through `FocusedText.services.rect_for_range`,
+  the callback it already publishes for text services: each answer's
+  `actual` range ends at its line, and the next question starts there.
+- An empty range is the caret's place at that offset (the caret's own
+  rectangle when it is at the caret).
+- The caller's `out` bounds the work. `rangeRects` writes the first
+  `out.len` rectangles and returns how many there are, so a caller can ask
+  again with room. It returns 0 for an element that is not the focused
+  text: only the focused text keeps its layout between frames.
+
+**Windows (UI Automation):** `ITextRangeProvider::GetBoundingRectangles`
+returns these rectangles in screen pixels, cut to the element's visible box
+(lines scrolled out of view are left out). For an element that is not
+focused it returns the element's bounds. Password fields report the caret
+or the whole selection, not their characters' places. Still to come on
+Windows: `ScrollIntoView`, text attributes (`GetAttributeValue`,
+`FindAttribute`), the caret range and spelling-error annotations.

@@ -192,11 +192,23 @@ pub const FocusedText = struct {
     carry_selection: bool = false,
     /// Platform text services contract (range geometry, hit testing, revision, capabilities).
     services: @import("text_services.zig").Callbacks = .{},
+    /// The built-in field's visual lines, for range geometry (`access_range`).
+    lines: ?TextLines = null,
 
     /// Whether this hit belongs to the field or its separate selection surface.
     pub fn ownsHit(f: FocusedText, hit: u64) bool {
         return hit != 0 and (hit == f.id or hit == f.selection_hit);
     }
+};
+
+/// A field's visual lines as the frame laid them out: each line's bytes,
+/// drawn `line_height` below the one before, from `origin` (in view points,
+/// the field's scroll taken off).
+pub const TextLines = struct {
+    lines: []const @import("textfield_lines.zig").Line,
+    style: types.TextStyle,
+    origin: types.Point,
+    line_height: f32,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.

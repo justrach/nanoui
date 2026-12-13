@@ -1,0 +1,106 @@
+//! Where a range of an element's text is drawn, for the platforms'
+//! accessibility text ranges (UI Automation's GetBoundingRectangles): one
+//! rectangle per visual line the range covers. Built-in fields answer from
+//! the lines they laid out (`FocusedText.lines`), a custom editor from its
+//! `services.rect_for_range`. Only the focused text keeps its layout
+//! between frames; for another element the caller has its bounds.
+const types = @import("types.zig");
+const input = @import("input.zig");
+const lines_mod = @import("textfield_lines.zig");
+const text_services = @import("text_services.zig");
+const Context = @import("context.zig").Context;
+
+pub const ByteRange = text_services.ByteRange;
+
+/// The rectangles of `range` (UTF-8 bytes) in element `element_id`'s text,
+/// in view points: one per visual line, from where the range starts on it
+/// to where it ends. An empty range is the caret's place at it. Writes the
+/// first `out.len` and returns how many there are: more than `out.len`
+/// when it is too short (call again with room). 0 when the element is not
+/// the focused text.
+pub fn rangeRects(c: *Context, element_id: u64, range: ByteRange, out: []types.Rect) usize {
+    const f = c.focused_text orelse return 0;
+    if (f.id != element_id) return 0;
+    const r = range.clampIn(f.text);
+    if (f.services.rect_for_range) |cb| {
+        const n = fromCallback(f, cb, r, out);
+        if (n > 0) return n;
+    }
+    if (f.lines) |l| if (l.lines.len > 0) return fromLines(c, f, l, r, out);
+    return put(out, 0, frameRect(f, r));
+}
+
+/// Keeps the parts of `rects` inside `bounds` (the element's visible box),
+/// in order at the front, dropping lines scrolled out of it; returns how
+/// many are left. A caret's zero width is kept.
+pub fn clip(rects: []types.Rect, bounds: types.Rect) usize {
+    var n: usize = 0;
+    for (rects) |r| {
+        const x0 = @max(r.x, bounds.x);
+        const x1 = @min(r.x + r.w, bounds.x + bounds.w);
+        const y0 = @max(r.y, bounds.y);
+        const y1 = @min(r.y + r.h, bounds.y + bounds.h);
+        if (x1 < x0 or y1 <= y0) continue;
+        rects[n] = .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+        n += 1;
+    }
+    return n;
+}
+
+fn put(out: []types.Rect, n: usize, rect: types.Rect) usize {
+    if (n < out.len) out[n] = rect;
+    return n + 1;
+}
+
+const RectForRange = *const fn (?*anyopaque, ByteRange) ?text_services.RangeRect;
+
+/// A custom editor's lines: each answer covers the range up to its line's
+/// end (`actual`), and the next question starts there.
+fn fromCallback(f: input.FocusedText, cb: RectForRange, r: ByteRange, out: []types.Rect) usize {
+    var n: usize = 0;
+    var at = r.start;
+    while (cb(f.services.ctx, .{ .start = at, .end = r.end })) |rr| {
+        n = put(out, n, rr.rect);
+        const next = rr.actual.clampIn(f.text).end;
+        if (next <= at or next >= r.end) break;
+        at = next;
+    }
+    return n;
+}
+
+fn fromLines(c: *Context, f: input.FocusedText, l: input.TextLines, r: ByteRange, out: []types.Rect) usize {
+    if (r.start == r.end) {
+        if (r.start == f.caret) return put(out, 0, f.caret_rect);
+        const k = lines_mod.lineOf(l.lines, r.start);
+        const x = lines_mod.caretX(c, f.text, l.style, l.lines[k], r.start);
+        return put(out, 0, .{ .x = l.origin.x + x, .y = lineY(l, k), .w = f.caret_rect.w, .h = l.line_height });
+    }
+    var n: usize = 0;
+    for (l.lines, 0..) |line, k| {
+        const lo = @max(r.start, line.start);
+        const hi = @min(r.end, line.stop);
+        // An empty line counts when the range takes its newline.
+        const empty = line.start == line.stop and r.start <= line.start and r.end > line.start;
+        if (lo >= hi and !empty) continue;
+        const x0 = lines_mod.caretX(c, f.text, l.style, line, lo);
+        const x1 = lines_mod.caretX(c, f.text, l.style, line, @max(lo, hi));
+        n = put(out, n, .{ .x = l.origin.x + x0, .y = lineY(l, k), .w = x1 - x0, .h = l.line_height });
+    }
+    return n;
+}
+
+fn lineY(l: input.TextLines, k: usize) f32 {
+    return l.origin.y + @as(f32, @floatFromInt(k)) * l.line_height;
+}
+
+/// One box from what the frame reported, for text with neither lines nor
+/// a callback: the caret, or the union of the selection's ends.
+fn frameRect(f: input.FocusedText, r: ByteRange) types.Rect {
+    const e = f.ends orelse return f.caret_rect;
+    if (r.start == r.end) return f.caret_rect;
+    const x0 = @min(e[0].x, e[1].x);
+    const y0 = @min(e[0].y, e[1].y);
+    const x1 = @max(e[0].x + e[0].w, e[1].x + e[1].w);
+    const y1 = @max(e[0].y + e[0].h, e[1].y + e[1].h);
+    return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
+}

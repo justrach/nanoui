@@ -2,6 +2,8 @@
 //! for Windows native NanoUI text fields.
 const std = @import("std");
 const access = @import("../ui/access.zig");
+const access_range = @import("../ui/access_range.zig");
+const types = @import("../ui/types.zig");
 const w = @import("win32.zig");
 const model = @import("automation_model.zig");
 const core = @import("automation.zig");
@@ -257,6 +259,9 @@ fn trGetAttributeValue(iface: *TextRangeInterface, _: i32, out: *core.Variant) c
     return ok;
 }
 
+/// One rectangle per visual line the range covers (`access_range`), cut to
+/// the element's visible box; the whole element when its text is not the
+/// focused text, whose lines only the frame keeps.
 fn trGetBoundingRectangles(iface: *TextRangeInterface, out: *?*anyopaque) callconv(.winapi) HR {
     out.* = null;
     var items: core.Snapshot = .{};
@@ -264,26 +269,29 @@ fn trGetBoundingRectangles(iface: *TextRangeInterface, out: *?*anyopaque) callco
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
     const s = surf.?;
+    const text = model.valueText(item);
     const r = iface.range;
-    var local = item.rect;
-    if (s.ctx.focus == item.id) if (s.ctx.focused_text) |ft| if (ft.id == item.id) {
-        if (r.start_u16 == r.end_u16 or ft.ends == null) {
-            local = .{ .x = ft.caret_rect.x, .y = ft.caret_rect.y, .w = @max(2.0, ft.caret_rect.w), .h = ft.caret_rect.h };
-        } else if (ft.ends) |ends| {
-            const x0 = @min(ends[0].x, ends[1].x);
-            const y0 = @min(ends[0].y, ends[1].y);
-            const x1 = @max(ends[0].x + ends[0].w, ends[1].x + ends[1].w);
-            const y1 = @max(ends[0].y + ends[0].h, ends[1].y + ends[1].h);
-            local = .{ .x = x0, .y = y0, .w = @max(2.0, x1 - x0), .h = @max(1.0, y1 - y0) };
-        }
-    };
-    const screen = core.rectToScreen(s, local);
-    const coords = [_]f64{ screen.x, screen.y, screen.width, screen.height };
-    const arr = w.SafeArrayCreateVector(5, 0, coords.len) orelse return out_of_memory;
-    for (coords, 0..) |val, idx| {
-        if (w.SafeArrayPutElement(arr, &@as(i32, @intCast(idx)), &val) < 0) {
-            _ = w.SafeArrayDestroy(arr);
-            return failed;
+    const range: access_range.ByteRange = .{ .start = model.utf16ToUtf8(text, r.start_u16), .end = model.utf16ToUtf8(text, r.end_u16) };
+    var buf: [16]types.Rect = undefined;
+    var rects: []types.Rect = &buf;
+    const total = access_range.rangeRects(&s.ctx, item.id, range, rects);
+    if (total > rects.len) {
+        rects = items.arena.allocator().alloc(types.Rect, total) catch return out_of_memory;
+        _ = access_range.rangeRects(&s.ctx, item.id, range, rects);
+    }
+    if (total == 0) {
+        buf[0] = item.rect;
+        rects = buf[0..1];
+    } else rects = rects[0..access_range.clip(rects[0..total], item.rect)];
+    const arr = w.SafeArrayCreateVector(5, 0, @intCast(rects.len * 4)) orelse return out_of_memory;
+    for (rects, 0..) |rect, k| {
+        const screen = core.rectToScreen(s, rect);
+        const coords = [_]f64{ screen.x, screen.y, screen.width, screen.height };
+        for (coords, 0..) |val, j| {
+            if (w.SafeArrayPutElement(arr, &@as(i32, @intCast(k * 4 + j)), &val) < 0) {
+                _ = w.SafeArrayDestroy(arr);
+                return failed;
+            }
         }
     }
     out.* = arr;
