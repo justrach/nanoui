@@ -212,7 +212,7 @@ pub fn entry() ?Entry {
         ReleaseActCtx(context);
         return null;
     }
-    found = .{ .show = @ptrCast(proc.?), .context = context };
+    found = .{ .show = @ptrCast(@alignCast(proc.?)), .context = context };
     return found;
 }
 
