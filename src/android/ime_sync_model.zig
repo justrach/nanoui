@@ -1,6 +1,61 @@
 //! Platform-free state machine synchronizing Android's EditText mirror across
 //! IME composing commits, field switches, and long-press/handle selection holds.
 const std = @import("std");
+const access_text = @import("access_text.zig");
+
+/// A selection in the field's text, in UTF-8 bytes: where it was started
+/// and where the caret is (before the anchor when it was made backwards).
+pub const Selection = struct {
+    anchor: usize,
+    caret: usize,
+
+    pub fn at(offset: usize) Selection {
+        return .{ .anchor = offset, .caret = offset };
+    }
+
+    pub fn eql(a: Selection, b: Selection) bool {
+        return a.anchor == b.anchor and a.caret == b.caret;
+    }
+};
+
+/// The EditText's selection (`getSelectionStart`, `getSelectionEnd`: UTF-16
+/// units of its whole text) in `committed`, the text read from it without
+/// the run the IME is composing. An end inside that run goes to its start;
+/// one in the middle of a character, to the character's start. Null when
+/// the EditText has no selection (-1).
+pub fn readSelection(committed: []const u8, anchor: i32, caret: i32, composing: ?[2]i32) ?Selection {
+    if (anchor < 0 or caret < 0) return null;
+    return .{ .anchor = committedOffset(committed, anchor, composing), .caret = committedOffset(committed, caret, composing) };
+}
+
+fn committedOffset(committed: []const u8, at: i32, composing: ?[2]i32) usize {
+    var units = at;
+    if (composing) |run| {
+        if (units >= run[1]) units -= run[1] - run[0] else if (units > run[0]) units = run[0];
+    }
+    return access_text.utf16ToUtf8(committed, @intCast(units));
+}
+
+/// What a read of the EditText changes in the field.
+pub const ReadSync = struct {
+    /// The field's text is replaced with the read's.
+    text: bool,
+    /// Then this selection is set; null where the replacement leaves the
+    /// caret anyway (the end).
+    select: ?Selection,
+};
+
+/// The field's ops for a read, against the mirror (the text and selection
+/// last known in the EditText); null when the read changes neither.
+pub fn syncRead(mirror_text: []const u8, mirror_selection: Selection, text: []const u8, selection: ?Selection) ?ReadSync {
+    if (!std.mem.eql(u8, text, mirror_text)) {
+        const select = selection orelse return .{ .text = true, .select = null };
+        return .{ .text = true, .select = if (select.eql(Selection.at(text.len))) null else select };
+    }
+    const select = selection orelse return null;
+    if (select.eql(mirror_selection)) return null;
+    return .{ .text = false, .select = select };
+}
 
 pub const WriteKind = enum { same_field, change_field, open_keyboard, cancel_composition };
 
@@ -72,4 +127,54 @@ test "IME sync model isolates field switches and incremental edits" {
     model.resetField();
     try testing.expect(!model.acceptRead(first_epoch));
     try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, false, false));
+}
+
+test "IME read selection maps UTF-16 ends to UTF-8 boundaries" {
+    const testing = std.testing;
+    const text = "a日本😀b";
+    try testing.expectEqual(@as(?Selection, .{ .anchor = 1, .caret = 7 }), readSelection(text, 1, 3, null));
+    // Backwards selections keep their direction.
+    try testing.expectEqual(@as(?Selection, .{ .anchor = 11, .caret = 0 }), readSelection(text, 5, 0, null));
+    // The middle of the emoji's surrogate pair goes to its start; past the end, to the end.
+    try testing.expectEqual(@as(?Selection, Selection.at(7)), readSelection(text, 4, 4, null));
+    try testing.expectEqual(@as(?Selection, Selection.at(12)), readSelection(text, 99, 99, null));
+    try testing.expectEqual(@as(?Selection, null), readSelection(text, -1, -1, null));
+}
+
+test "IME read selection leaves out the composing run" {
+    const testing = std.testing;
+    // "ab" + composing "ni" + "cd": the read's text is "abcd".
+    const run: [2]i32 = .{ 2, 4 };
+    try testing.expectEqual(@as(?Selection, Selection.at(1)), readSelection("abcd", 1, 1, run));
+    try testing.expectEqual(@as(?Selection, Selection.at(2)), readSelection("abcd", 4, 4, run));
+    try testing.expectEqual(@as(?Selection, Selection.at(2)), readSelection("abcd", 3, 3, run));
+    try testing.expectEqual(@as(?Selection, .{ .anchor = 0, .caret = 3 }), readSelection("abcd", 0, 5, run));
+}
+
+test "IME read keeps the IME's caret in the middle of the text" {
+    const testing = std.testing;
+    // A suggestion committed mid-paragraph: the caret stays after the word.
+    const after_word: Selection = Selection.at(12);
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = after_word }), syncRead("harbor fery dock", Selection.at(11), "harbor ferry dock", after_word));
+    // Return splits a paragraph: the caret starts the new one.
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = Selection.at(4) }), syncRead("red ferry", Selection.at(3), "red\n ferry", Selection.at(4)));
+    // A backwards selection keeps its direction.
+    const back: Selection = .{ .anchor = 5, .caret = 1 };
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = back }), syncRead("abc", Selection.at(3), "abcdef", back));
+}
+
+test "IME read leaves the caret at the end where the insert puts it" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = null }), syncRead("ca", Selection.at(2), "cat", Selection.at(3)));
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = null }), syncRead("ca", Selection.at(2), "cat", null));
+}
+
+test "IME read moves only the selection when the text is the same" {
+    const testing = std.testing;
+    // The keyboard's cursor control moved the caret.
+    try testing.expectEqual(@as(?ReadSync, .{ .text = false, .select = Selection.at(1) }), syncRead("cat", Selection.at(3), "cat", Selection.at(1)));
+    // Selecting to the end is still a move when the text is the same.
+    try testing.expectEqual(@as(?ReadSync, .{ .text = false, .select = Selection.at(3) }), syncRead("cat", Selection.at(0), "cat", Selection.at(3)));
+    try testing.expectEqual(@as(?ReadSync, null), syncRead("cat", Selection.at(1), "cat", Selection.at(1)));
+    try testing.expectEqual(@as(?ReadSync, null), syncRead("cat", Selection.at(1), "cat", null));
 }
