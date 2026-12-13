@@ -507,3 +507,88 @@ test "UI Automation reports a text field's font attributes and finds them over i
     try testing.expect(found == null);
     window.destroyNow();
 }
+
+/// Stands in for UiaRaiseNotificationEvent: counts what would be spoken.
+const Spoken = struct {
+    var count: u32 = 0;
+    var kind: i32 = -1;
+    var processing: i32 = -1;
+    var text: [64]u8 = undefined;
+    var text_len: usize = 0;
+
+    fn raise(_: *uia.Interface, k: i32, p: i32, display: ?*anyopaque, _: ?*anyopaque) callconv(.winapi) uia.HR {
+        count += 1;
+        kind = k;
+        processing = p;
+        const wide: [*:0]const u16 = @ptrCast(@alignCast(display.?));
+        text_len = std.unicode.utf16LeToUtf8(&text, std.mem.span(wide)) catch 0;
+        return uia.ok;
+    }
+
+    fn last() []const u8 {
+        return text[0..text_len];
+    }
+};
+
+test "UI Automation raises one notification per announcement and picker move, none on a redraw" {
+    const Page = struct {
+        say: ?[]const u8 = null,
+        active: ?picker.Id = 1,
+
+        fn view(page: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull();
+            defer root.end();
+            if (page.say) |m| ui.access.announce(c, m);
+            page.say = null;
+            const ids = [_]picker.Id{ 1, 2 };
+            if (picker.keys(c, .{ .consume = true })) |intent| switch (intent) {
+                .next => _ = picker.step(&page.active, &ids, .next, .wrap),
+                else => {},
+            };
+            const list = ui.div(c).column().wFull();
+            defer list.end();
+            ui.access.describe(c, list.index, .{ .role = .listbox, .label = "Results" });
+            for (ids, [_][]const u8{ "Alpha", "Beta" }) |id, label| {
+                picker.rowKey(c, 1, id);
+                const row = ui.div(c).row().p(6).wFull().control();
+                defer row.end();
+                ui.access.describe(c, row.index, .{ .role = .option, .label = label, .selected = page.active == id });
+                ui.label(c, label);
+            }
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+    };
+    defer app.destroy();
+    var page: Page = .{};
+    const window = try app.newWindow(.{ .title = "UIA announcements", .visible = false, .content = .{ .view = .init(&page, Page.view) } });
+    const surface = window.surface.?;
+    surface.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = surface.automation orelse return error.MissingProvider;
+    state.notify = Spoken.raise;
+    Spoken.count = 0;
+
+    page.say = "Stop starred";
+    surface.frame();
+    try testing.expectEqual(@as(u32, 1), Spoken.count);
+    try testing.expectEqualStrings("Stop starred", Spoken.last());
+    try testing.expectEqual(model.Notification.action_completed, Spoken.kind);
+    try testing.expectEqual(model.Notification.most_recent, Spoken.processing);
+    surface.frame();
+    try testing.expectEqual(@as(u32, 1), Spoken.count);
+
+    _ = w.SendMessageW(window.hwnd.?, w.WM_KEYDOWN, 0x28, 0); // VK_DOWN
+    try testing.expectEqual(@as(?picker.Id, 2), page.active);
+    try testing.expectEqual(@as(u32, 2), Spoken.count);
+    try testing.expectEqualStrings("Beta, 2 of 2", Spoken.last());
+    surface.frame();
+    try testing.expectEqual(@as(u32, 2), Spoken.count);
+    window.destroyNow();
+}

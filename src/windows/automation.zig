@@ -111,10 +111,16 @@ const invoke = (extern struct {
     action: *const fn (*Interface) callconv(.winapi) HR = invokeAction,
 }){};
 
+/// UiaRaiseNotificationEvent: the provider, NotificationKind,
+/// NotificationProcessing, the text and an activity id, both BSTRs.
+pub const RaiseNotification = *const fn (*Interface, i32, i32, ?*anyopaque, ?*anyopaque) callconv(.winapi) HR;
+
 pub const State = struct {
     refs: std.atomic.Value(u32) = .init(1),
     thread: u32,
     surface: ?*Surface,
+    /// How announcements are spoken; null before Windows 10 1709.
+    notify: ?RaiseNotification = null,
     focused: u64 = 0,
     selection: access_selection.Tracker = .{},
     last_selected_option: u64 = 0,
