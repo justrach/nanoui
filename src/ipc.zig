@@ -39,7 +39,8 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
             label: []const u8 = "",
             /// The URL of the document that sent the call, as the webview
             /// reports it with the message (WKWebView's frame request,
-            /// WebView2's message `Source`), so a page that navigated itself
+            /// WebView2's message `Source`, WebKitGTK's view URI: it names
+            /// no frame), so a page that navigated itself
             /// is seen where it went. Absolute: the app's own assets are on
             /// `origin` (`nanoui://localhost/code.html`). Only when the
             /// webview gives none is it the URL the page was last told to
@@ -183,6 +184,12 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
         /// document that posted it, as the webview reports it ("" when it
         /// reports none): what `Call.url` and `Call.origin` say.
         pub fn handlePageMessage(window: *Window, page: anytype, body: []const u8, source: []const u8) void {
+            handleFrameMessage(window, page, body, source, true);
+        }
+
+        /// `handlePageMessage` from a webview that says which frame sent the
+        /// message: `is_main_frame` is false for a subframe's (an iframe's).
+        pub fn handleFrameMessage(window: *Window, page: anytype, body: []const u8, source: []const u8, is_main_frame: bool) void {
             const app = window.app;
             var arena: std.heap.ArenaAllocator = .init(app.gpa);
             defer arena.deinit();
@@ -207,7 +214,9 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
                 else
                     page_mod.fullUrl(a.alloc(u8, page.queue.current_url.len + page_mod.origin.len + 1) catch return, page.queue.current_url);
                 var call: Call = .{ .arena = a, .window = window, .page = @ptrCast(page), .label = page.queue.options.label, .url = url };
-                callMethod(app, &call, env.m, env.a, &aw.writer) catch |err| {
+                // Refused by the page's policy: the error reply, and no service sees it.
+                const allowed = page.queue.options.ipc.allows(call.origin(), is_main_frame);
+                (if (allowed) callMethod(app, &call, env.m, env.a, &aw.writer) else error.CallerNotAllowed) catch |err| {
                     aw.shrinkRetainingCapacity(mark);
                     aw.writer.writeAll("\"ok\":false,\"e\":") catch return;
                     const text = std.fmt.allocPrint(a, "{s}: {s}", .{ env.m, @errorName(err) }) catch return;

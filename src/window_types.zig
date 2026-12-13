@@ -2,6 +2,8 @@
 //! a page's or a native view's content, and the files pages are served.
 const ui = @import("ui/ui.zig");
 
+pub const PageIpc = @import("page_ipc.zig").PageIpc;
+
 /// A file served to pages at `nanoui://localhost<path>`.
 pub const Asset = struct {
     path: []const u8,
@@ -99,6 +101,9 @@ pub const PageOptions = struct {
     /// redirects, subframes, and new-window actions across WKWebView, WebView2,
     /// and WebKitGTK while keeping NanoUI's scoped headers and downloads intact.
     navigation_policy: ?PageNavigationPolicy = null,
+    /// Which documents may call bound services: listed origins only, and
+    /// the main frame only (`PageIpc`). The default lets every one.
+    ipc: PageIpc = .{},
 };
 
 /// Host navigation decision returned from `PageNavigationPolicy.decide`.

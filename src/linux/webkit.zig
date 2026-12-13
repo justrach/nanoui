@@ -30,6 +30,7 @@ pub const Api = struct {
     webkit_security_manager_register_uri_scheme_as_cors_enabled: *const fn (manager: Obj, scheme: Str) callconv(.c) void,
     webkit_web_view_get_type: *const fn () callconv(.c) usize,
     webkit_web_view_load_uri: *const fn (view: Obj, uri: Str) callconv(.c) void,
+    webkit_web_view_get_uri: *const fn (view: Obj) callconv(.c) OptStr,
     webkit_web_view_get_settings: *const fn (view: Obj) callconv(.c) Obj,
     webkit_web_view_get_user_content_manager: *const fn (view: Obj) callconv(.c) Obj,
     webkit_web_view_evaluate_javascript: *const fn (view: Obj, script: [*]const u8, length: isize, world: OptStr, source_uri: OptStr, cancellable: ?Obj, callback: ?*anyopaque, data: ?*anyopaque) callconv(.c) void,

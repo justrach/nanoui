@@ -21,9 +21,10 @@ For WKWebView, use `navigation_policy` (and `configure` content rules) rather th
 
 `Call.page` and `Call.label` identify the NanoUI page instance, while `Call.url`
 and `Call.origin()` carry the sending document's URL/origin on backends that
-report frame URLs (WKWebView `frameInfo.request.URL`, WebView2 `Source`, falling
-back to `Page.queue.current_url` when none is reported). Gate sensitive methods
-using both `call.label` and `call.origin()`:
+report frame URLs (WKWebView `frameInfo.request.URL`, WebView2 `Source`,
+WebKitGTK the view's current URI, falling back to `Page.queue.current_url` when
+none is reported). Gate sensitive methods using both `call.label` and
+`call.origin()`:
 
 ```zig
 const AuthService = struct {
@@ -39,3 +40,28 @@ const AuthService = struct {
     }
 };
 ```
+
+A page that loads remote or mixed content can refuse callers before any
+service sees them, instead of checking in every method, with `PageOptions.ipc`:
+
+```zig
+.content = .{ .page = .{
+    .url = "/",
+    .assets = &assets,
+    .ipc = .{ .origins = &.{ "nanoui://localhost", "https://app.example.com" }, .main_frame_only = true },
+} },
+```
+
+A refused call gets the usual error reply (`"Auth.getToken: CallerNotAllowed"`)
+and never reaches the service. `origins` are matched whole against
+`call.origin()`: scheme, host and port, without regard to case, a trailing `/`
+ignored, no prefixes and no implied default port. An unknown origin matches
+none. Empty `origins` allows any origin, and the default policy allows every
+call, as before. The policy covers calls to bound services, not the bridge's
+window messages (drag, close, title).
+
+| Backend | Origin | Frame |
+| --- | --- | --- |
+| WKWebView (macOS, iOS) | `frameInfo.request.URL` | `frameInfo.isMainFrame`: subframes are refused under `main_frame_only`. |
+| WebView2 | the message's `Source` | Only the main frame's `chrome.webview` reaches the page's handler (an iframe's would come through `CoreWebView2Frame`, which nanoui doesn't use), so every call is the main frame's. |
+| WebKitGTK | the view's current URI | Not reported: script messages carry no frame, so calls count as the main frame's and carry its origin. A subframe that posts to `window.webkit.messageHandlers.nanoui` directly is not told apart; restrict subframes with `navigation_policy` or `allow_request`. |

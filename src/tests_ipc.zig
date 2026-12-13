@@ -132,6 +132,32 @@ test "without a source the app's path resolves onto its origin" {
     try testing.expectEqualStrings("http://localhost:5173", r.code.seen.origin[0..r.code.seen.origin_len]);
 }
 
+test "a page's IPC policy refuses a foreign origin before the service" {
+    var r: Rig = undefined;
+    try r.init("", "/");
+    defer r.deinit();
+    r.page.queue.options.ipc = .{ .origins = &.{page_mod.origin} };
+    I.handlePageMessage(&r.window, &r.page, call_body, "https://evil.example/x");
+    try testing.expectEqual(@as(?*anyopaque, null), r.code.seen.page);
+    try testing.expectEqualStrings("{\"t\":\"reply\",\"id\":7,\"ok\":false,\"e\":\"Code.who: CallerNotAllowed\"}", r.page.sent.items);
+    // Its own origin is served.
+    r.page.sent.clearRetainingCapacity();
+    I.handlePageMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/index.html");
+    try testing.expectEqualStrings(page_mod.origin, r.code.seen.origin[0..r.code.seen.origin_len]);
+}
+
+test "a page's IPC policy refuses a subframe when main_frame_only" {
+    var r: Rig = undefined;
+    try r.init("", "/");
+    defer r.deinit();
+    r.page.queue.options.ipc = .{ .origins = &.{page_mod.origin}, .main_frame_only = true };
+    I.handleFrameMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/frame.html", false);
+    try testing.expectEqual(@as(?*anyopaque, null), r.code.seen.page);
+    try testing.expect(std.mem.indexOf(u8, r.page.sent.items, "\"ok\":false") != null);
+    I.handleFrameMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/index.html", true);
+    try testing.expectEqual(@as(?*anyopaque, @ptrCast(&r.page)), r.code.seen.page);
+}
+
 test "a URL too long to keep clears the current one" {
     const Q = page_mod.Queue(FakeWindow);
     var q: Q = .{ .window = undefined, .gpa = testing.allocator, .options = .{} };

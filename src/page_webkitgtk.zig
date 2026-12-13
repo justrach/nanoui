@@ -317,7 +317,10 @@ fn onMessage(_: *anyopaque, value: *anyopaque, data: ?*anyopaque) callconv(.c) v
     const text = wk.api.jsc_value_to_string(js_value) orelse return;
     defer gtk.api.g_free(text);
     // The page may close its window here: `self` is not used after this.
-    ipc.handleMessage(self.queue.window, std.mem.span(text));
+    // WebKitGTK says neither the frame nor its URL: the source is the main
+    // frame's URL now, where the page is even if it navigated itself.
+    const uri = wk.api.webkit_web_view_get_uri(self.view);
+    ipc.handlePageMessage(self.queue.window, self, std.mem.span(text), if (uri) |u| std.mem.span(u) else "");
 }
 
 /// The web process died, by a crash (0) or out of memory (1), and the window
