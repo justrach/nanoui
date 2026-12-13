@@ -61,10 +61,12 @@ pub fn lineOf(lines: []const Line, at: usize) usize {
 
 /// The caret's x in its line. A line's `end` leaves its trailing spaces out
 /// (nothing of them is drawn), but the caret can sit among and after them, up
-/// to `stop`: measure through them to it.
+/// to `stop`: measure through them to it. Measured in the whole line, as it
+/// is shaped and drawn: a prefix alone loses the kerning across the caret.
+/// Every field and `access_range` place carets and range ends with this.
 pub fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, at: usize) f32 {
     const to = @min(@max(at, l.start), l.stop);
-    return c.text.caretX(s[l.start..to], style, to - l.start);
+    return c.text.caretX(s[l.start..l.stop], style, to - l.start);
 }
 
 /// The byte nearest to `x` on line `l`.

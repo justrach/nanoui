@@ -29,9 +29,14 @@ pub const AreaOptions = struct {
     color: ?types.Color = null,
 };
 
+const lines_mod = @import("textfield_lines.zig");
 /// A visual line: bytes [start, end) of the text, without its newline
 /// (`stop` is `end`: a wrapped line keeps its spaces).
-const Line = @import("textfield_lines.zig").Line;
+const Line = lines_mod.Line;
+/// The line the caret at a byte is on, and its x there: as the multiline
+/// field and `access_range` measure them.
+const lineAt = lines_mod.lineOf;
+const caretX = lines_mod.caretX;
 
 /// The visual lines of `s` in `w` points: each paragraph wrapped.
 fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const Line {
@@ -55,17 +60,6 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
 fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
     const l = lines[@min(i, lines.len - 1)];
     return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
-}
-
-/// The line the caret at `pos` is on.
-fn lineAt(lines: []const Line, pos: usize) usize {
-    var i: usize = 0;
-    while (i + 1 < lines.len and lines[i + 1].start <= pos) i += 1;
-    return i;
-}
-
-fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, pos: usize) f32 {
-    return c.text.caretX(s[l.start..l.end], style, @min(pos, l.end) -| l.start);
 }
 
 /// The byte under `x` on line `i`.

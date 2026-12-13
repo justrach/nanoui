@@ -203,7 +203,8 @@ pub const FocusedText = struct {
 
 /// A field's visual lines as the frame laid them out: each line's bytes,
 /// drawn `line_height` below the one before, from `origin` (in view points,
-/// the field's scroll taken off).
+/// the field's scroll taken off). `lines` is the frame's memory: it lasts
+/// until the next frame.
 pub const TextLines = struct {
     lines: []const @import("textfield_lines.zig").Line,
     style: types.TextStyle,

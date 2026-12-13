@@ -72,10 +72,12 @@ test "rangeRects gives a wrapped text area and multiline field one rect per visu
 }
 
 test "rangeRects gives a range inside one line one rect from its start to its end" {
-    for ([_]@TypeOf(@as(Field, .{}).kind){ .single, .area }) |kind| {
+    for ([_]@TypeOf(@as(Field, .{}).kind){ .single, .multiline, .area }) |kind| {
         var s: Field = .{ .kind = kind };
         defer s.buf.deinit();
-        s.buf.set(if (kind == .single) "hello world" else three);
+        // Kerned pairs at both ends ("A|V", "V|A"): measuring a prefix
+        // instead of the line moves the ends with nanoui's own text.
+        s.buf.set("WAVE AVATAR");
         s.buf.focus();
         var t: ui.Tester = undefined;
         try t.init(testing.allocator, .init(&s, Field.view), .{ .width = 240, .height = 200 });
