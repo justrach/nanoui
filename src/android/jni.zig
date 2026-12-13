@@ -301,6 +301,17 @@ pub fn long(j: i64) Value {
     return .{ .j = j };
 }
 
+pub fn float(f: f32) Value {
+    return .{ .f = f };
+}
+
+/// A `java.nio.ByteBuffer` over `bytes`, which outlive it: Java writes
+/// into them in place.
+pub fn directBuffer(env: Env, bytes: []u8) Object {
+    const r = at(env, 229, *const fn (Env, *anyopaque, i64) callconv(.c) Object)(env, bytes.ptr, @intCast(bytes.len));
+    return if (failed(env)) null else r;
+}
+
 /// A native method, as `RegisterNatives` takes it (JNINativeMethod).
 pub const NativeMethod = extern struct {
     name: [*:0]const u8,

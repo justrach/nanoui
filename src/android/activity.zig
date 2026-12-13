@@ -559,6 +559,7 @@ fn appThread(vm: jni.VM) void {
     unlock();
     if (env) |e| {
         @import("dialog.zig").threadEnded(e);
+        @import("glyphs.zig").release(e);
         jni.detach(vm);
     }
     env = null;
