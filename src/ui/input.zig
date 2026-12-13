@@ -192,7 +192,9 @@ pub const FocusedText = struct {
     carry_selection: bool = false,
     /// Platform text services contract (range geometry, hit testing, revision, capabilities).
     services: @import("text_services.zig").Callbacks = .{},
-    /// The built-in field's visual lines, for range geometry (`access_range`).
+    /// The style the text is drawn in, and the built-in field's visual
+    /// lines in it: for range geometry (`access_range`).
+    style: ?types.TextStyle = null,
     lines: ?TextLines = null,
 
     /// Whether this hit belongs to the field or its separate selection surface.
@@ -207,7 +209,6 @@ pub const FocusedText = struct {
 /// until the next frame.
 pub const TextLines = struct {
     lines: []const @import("textfield_lines.zig").Line,
-    style: types.TextStyle,
     origin: types.Point,
     line_height: f32,
 };

@@ -53,9 +53,10 @@ drawn, without platform code: `rangeRects(c, element_id, range, out)` gives
 one rectangle per visual line the UTF-8 byte range covers, in view points.
 
 - Built-in text fields, multiline fields and text areas publish the lines
-  they laid out (`FocusedText.lines`), so a range over three wrapped lines
-  is three rectangles, each from where the range starts on that line to
-  where it ends.
+  they laid out and their style (`FocusedText.lines`, `FocusedText.style`),
+  so a range over three wrapped lines is three rectangles, each from where
+  the range starts on that line to where it ends. Their carets and
+  selection ends are measured the same way, so the two agree.
 - A custom editor answers through `FocusedText.services.rect_for_range`,
   the callback it already publishes for text services: each answer's
   `actual` range ends at its line, and the next question starts there.

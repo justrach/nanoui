@@ -1,9 +1,9 @@
 //! Where a range of an element's text is drawn, for the platforms'
 //! accessibility text ranges (UI Automation's GetBoundingRectangles): one
 //! rectangle per visual line the range covers. Built-in fields answer from
-//! the lines they laid out (`FocusedText.lines`), a custom editor from its
-//! `services.rect_for_range`. Only the focused text keeps its layout
-//! between frames; for another element the caller has its bounds.
+//! the lines they laid out (`FocusedText.lines` and `style`), a custom
+//! editor from its `services.rect_for_range`. Only the focused text keeps
+//! its layout between frames; for another element the caller has its bounds.
 const types = @import("types.zig");
 const input = @import("input.zig");
 const lines_mod = @import("textfield_lines.zig");
@@ -26,7 +26,7 @@ pub fn rangeRects(c: *Context, element_id: u64, range: ByteRange, out: []types.R
         const n = fromCallback(f, cb, r, out);
         if (n > 0) return n;
     }
-    if (f.lines) |l| if (l.lines.len > 0) return fromLines(c, f, l, r, out);
+    if (f.lines) |l| if (f.style) |style| if (l.lines.len > 0) return fromLines(c, f, l, style, r, out);
     return put(out, 0, frameRect(f, r));
 }
 
@@ -68,11 +68,11 @@ fn fromCallback(f: input.FocusedText, cb: RectForRange, r: ByteRange, out: []typ
     return n;
 }
 
-fn fromLines(c: *Context, f: input.FocusedText, l: input.TextLines, r: ByteRange, out: []types.Rect) usize {
+fn fromLines(c: *Context, f: input.FocusedText, l: input.TextLines, style: types.TextStyle, r: ByteRange, out: []types.Rect) usize {
     if (r.start == r.end) {
         if (r.start == f.caret) return put(out, 0, f.caret_rect);
         const k = lines_mod.lineOf(l.lines, r.start);
-        const x = lines_mod.caretX(c, f.text, l.style, l.lines[k], r.start);
+        const x = lines_mod.caretX(c, f.text, style, l.lines[k], r.start);
         return put(out, 0, .{ .x = l.origin.x + x, .y = lineY(l, k), .w = f.caret_rect.w, .h = l.line_height });
     }
     var n: usize = 0;
@@ -82,8 +82,8 @@ fn fromLines(c: *Context, f: input.FocusedText, l: input.TextLines, r: ByteRange
         // An empty line counts when the range takes its newline.
         const empty = line.start == line.stop and r.start <= line.start and r.end > line.start;
         if (lo >= hi and !empty) continue;
-        const x0 = lines_mod.caretX(c, f.text, l.style, line, lo);
-        const x1 = lines_mod.caretX(c, f.text, l.style, line, @max(lo, hi));
+        const x0 = lines_mod.caretX(c, f.text, style, line, lo);
+        const x1 = lines_mod.caretX(c, f.text, style, line, @max(lo, hi));
         n = put(out, n, .{ .x = l.origin.x + x0, .y = lineY(l, k), .w = x1 - x0, .h = l.line_height });
     }
     return n;
