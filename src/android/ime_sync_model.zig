@@ -13,8 +13,14 @@ pub const Model = struct {
         self.needs_cancel_write = true;
     }
 
-    pub fn nextWriteKind(self: *const Model, show_on_sync: bool, have_mirror: bool, text_changed: bool) ?WriteKind {
-        if (!have_mirror) return if (show_on_sync) .open_keyboard else .change_field;
+    /// The write the field needs now, if any. A keyboard asked for before the
+    /// activity is resumed and its window focused would not come up
+    /// (`showSoftInput` does nothing then), so it waits for `window_focused`.
+    pub fn nextWriteKind(self: *const Model, show_on_sync: bool, window_focused: bool, have_mirror: bool, text_changed: bool) ?WriteKind {
+        if (!have_mirror) {
+            if (!show_on_sync) return .change_field;
+            return if (window_focused) .open_keyboard else null;
+        }
         if (self.needs_cancel_write) return .cancel_composition;
         if (text_changed) return .same_field;
         return null;
@@ -40,18 +46,18 @@ test "IME sync model cancels active composition on unchanged text and drops stal
     var model: Model = .{};
 
     // Initial field sync opens the keyboard once.
-    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
     model.markWritePosted();
     const composing_epoch = model.epoch;
     try testing.expect(model.acceptRead(composing_epoch));
-    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(false, true, false));
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(false, true, true, false));
 
     // Long-press word selection while Gboard is composing invalidates any queued read
     // and requests a cancel write even though the field's text did not change.
     model.cancelComposition();
     try testing.expect(!model.acceptRead(composing_epoch));
     try testing.expect(!model.acceptRead(model.epoch));
-    try testing.expectEqual(@as(?WriteKind, .cancel_composition), model.nextWriteKind(false, true, false));
+    try testing.expectEqual(@as(?WriteKind, .cancel_composition), model.nextWriteKind(false, true, true, false));
 
     // After posting the cancel write, fresh reads in the newer epoch are accepted again.
     model.markWritePosted();
@@ -63,13 +69,27 @@ test "IME sync model isolates field switches and incremental edits" {
     const testing = std.testing;
     var model: Model = .{};
 
-    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, true));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, true));
     model.markWritePosted();
     const first_epoch = model.epoch;
-    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, true, true));
+    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, true, true, true));
 
     model.cancelComposition();
     model.resetField();
     try testing.expect(!model.acceptRead(first_epoch));
-    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+}
+
+test "IME sync model holds the keyboard until the window has focus" {
+    const testing = std.testing;
+    const model: Model = .{};
+
+    // A cold launch into a focused field: nothing is written until the
+    // resumed window has focus, then the keyboard opens.
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+    // A field that wants no keyboard is written at once.
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, true));
+    // Edits after the first write do not wait.
+    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, false, true, true));
 }

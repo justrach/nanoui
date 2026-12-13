@@ -288,7 +288,6 @@ pub fn syncFocus(s: *Surface) void {
     s.keys.keyboard_multiline = multiline;
     s.keys.show_on_sync = want != 0 and (!had or s.keys.show_on_sync);
     discardFieldSync(&s.keys);
-    activity.keyboard.drop();
     if (want == 0) {
         _ = activity.onUiThread(null, ime.hide);
     }
@@ -341,13 +340,10 @@ pub fn syncText(s: *Surface) void {
         if (applied) st.show_on_sync = false;
     }
 
-    // On a cold launch this can run before the window has focus, when the
-    // keyboard would not come up: its request waits for it.
-    if (st.show_on_sync and !st.have_mirror and !activity.keyboard.request(f.id)) return;
-
     // A field edit or composition cancel takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
-    if (st.sync.nextWriteKind(st.show_on_sync, st.have_mirror, !std.mem.eql(u8, f.text, st.mirror.items))) |kind| {
+    const changed = !std.mem.eql(u8, f.text, st.mirror.items);
+    if (st.sync.nextWriteKind(st.show_on_sync, s.app.focused(), st.have_mirror, changed)) |kind| {
         st.sync_field = 0;
         st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
         st.write_in_flight = ime.postWrite(f.text, f.caret, kind, st.keyboard_multiline) orelse return;
@@ -358,6 +354,9 @@ pub fn syncText(s: *Surface) void {
         st.key_ready = false;
         return;
     }
+    // Until the field's first write, the EditText holds no text of its own:
+    // nothing to read (the keyboard waits for the window's focus).
+    if (!st.have_mirror) return;
 
     // A key must wait for a fresh read, even if a background read was queued.
     // UI-thread jobs run in order, and only the newest ID is accepted.

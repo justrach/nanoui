@@ -431,9 +431,9 @@ pub const App = struct {
                 self.quit();
             },
             .focus => |focused_now| {
-                if (focused_now) {
-                    if (self.accessibility.host != null) self.wantFrame();
-                } else self.accessibility.clear();
+                // A keyboard a field asked for before the focus comes up
+                // now (`keys.syncText`), and accessibility catches up.
+                if (focused_now) self.wantFrame() else self.accessibility.clear();
             },
             .pause => {
                 self.accessibility.clear();
@@ -441,8 +441,6 @@ pub const App = struct {
             },
             .input_created, .input_destroyed => {},
         }
-        // A keyboard held for the window may come up now.
-        if (activity.keyboard.due()) self.wantFrame();
     }
 
     fn takes(ctx: *anyopaque, e: *const Event) bool {
