@@ -241,6 +241,8 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
+    // Linux global shortcuts: the session's path, X11 grabs, portal triggers.
+    _ = @import("linux/global_shortcuts_model.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
     // An HDR output's display info, worked out on any host.
@@ -334,6 +336,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
+        // X11 grabs: collisions, once per press, release on teardown (Xvfb in CI).
+        if (builtin.os.tag == .linux) _ = @import("linux/global_shortcuts.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
         // `PageOptions.download` in WebKitGTK, end to end.

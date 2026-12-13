@@ -82,21 +82,30 @@ content is laid out outside the owner's normal flow. `Tester.hoverText`,
 
 ## Global shortcuts
 
-On macOS (Carbon `RegisterEventHotKey`) and Windows (`RegisterHotKey`), call
+On macOS (Carbon `RegisterEventHotKey`), Windows (`RegisterHotKey`) and
+Linux under X11 (`XGrabKey` on the root window), call
 `app.registerGlobalShortcut` on the app/main thread with a qualified
 `ui.Shortcut` and a callback. Use Command (macOS), Control, Alt, or Shift to
 qualify the key. The callback runs on the app/main thread even while the
-application's windows are unfocused. Hidden-mode apps (`--nanoui-hidden`)
-reject registration with `error.GlobalShortcutsUnavailable`; duplicate
-chords or system-reserved chords return `error.ShortcutUnavailable`.
+application's windows are unfocused, once per press. Hidden-mode apps
+(`--nanoui-hidden`) reject registration with
+`error.GlobalShortcutsUnavailable`; duplicate chords or system-reserved
+chords return `error.ShortcutUnavailable`.
 
 Keep the callback context alive until `app.unregisterGlobalShortcut` or
 until the app is destroyed (which automatically unregisters remaining chords),
 and retain an in-window route to the same action.
 
-Linux (GTK / Wayland portals), iOS, and Android do not expose a uniform
-window-independent global hotkey API and return
-`error.GlobalShortcutsUnsupported`.
+On Linux the session decides: with `WAYLAND_DISPLAY` set, keys can only be
+bound through the XDG GlobalShortcuts portal, which nanoui does not use yet,
+so Wayland sessions return `error.GlobalShortcutsUnsupported` (an Xwayland
+grab would see keys only while an Xwayland window has focus). Otherwise
+`DISPLAY` names the X server: nanoui opens a connection of its own with
+libX11 (loaded at run time, as GTK is), grabs the chord with and without
+CapsLock and NumLock, and reads its events on GLib's main loop, before any
+window. Without libX11 or a display, registration returns
+`error.GlobalShortcutsUnsupported`. iOS and Android have no system-wide
+hotkeys and return `error.GlobalShortcutsUnsupported`.
 
 ## Windows UI Automation
 
