@@ -2,6 +2,7 @@
 //! for Windows native NanoUI windows.
 const std = @import("std");
 const access = @import("../ui/access.zig");
+const access_selection = @import("../ui/access_selection.zig");
 const input = @import("../ui/input.zig");
 const w = @import("win32.zig");
 const model = @import("automation_model.zig");
@@ -16,6 +17,14 @@ const failed = core.failed;
 
 extern "uiautomationcore" fn UiaClientsAreListening() callconv(.winapi) w.BOOL;
 extern "uiautomationcore" fn UiaRaiseAutomationEvent(provider: *core.Interface, event: i32) callconv(.winapi) HR;
+extern "kernel32" fn GetProcAddress(module: w.HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+
+/// UiaRaiseNotificationEvent, found at run time: Windows 10 1709 added it,
+/// and older systems go on without announcements.
+fn notification() ?core.RaiseNotification {
+    const module = w.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("uiautomationcore.dll")) orelse return null;
+    return @ptrCast(@alignCast(GetProcAddress(module, "UiaRaiseNotificationEvent") orelse return null));
+}
 
 pub fn canFocus(surface: *core.Surface, item: access.Element) bool {
     return item.enabled and std.mem.indexOfScalar(u64, surface.ctx.last_focusable_ids.items, item.id) != null;
@@ -64,7 +73,11 @@ fn postId(surface: *core.Surface, id: u64, action: u32) HR {
 }
 
 pub fn afterFrame(surface: *core.Surface) void {
-    const state = surface.automation orelse return;
+    const state = surface.automation orelse {
+        // No client has asked yet: nothing is spoken later that was meant now.
+        surface.ctx.access.announcement_len = 0;
+        return;
+    };
     const focus_id = if (surface.window.isFocused()) surface.ctx.focus else 0;
     const focus_changed = state.focused != focus_id;
     state.focused = focus_id;
@@ -76,13 +89,32 @@ pub fn afterFrame(surface: *core.Surface) void {
     if (focus_changed and focus_id != 0 and items.find(focus_id) != null) {
         raiseChecked(state, focus_id, model.EventId.focus_changed);
     }
-    if (state.selection.update(items.elements.items)) |sc| {
+    const change = state.selection.update(items.elements.items);
+    if (change) |sc| {
         state.last_selected_option = sc.option;
         state.selection_events += 1;
         if (items.find(sc.option) != null) {
             raiseChecked(state, sc.option, model.EventId.selection_item_selected);
         }
     }
+    var said: [256]u8 = undefined;
+    announce(state, access_selection.takeAnnouncement(&surface.ctx.access, change, &said));
+}
+
+/// Speaks `text` through the window's provider, as Narrator's notification.
+fn announce(state: *core.State, text: []const u8) void {
+    if (text.len == 0) return;
+    const raise = state.notify orelse return;
+    var wide: [257]u16 = undefined;
+    const len = std.unicode.utf8ToUtf16Le(wide[0 .. wide.len - 1], text) catch return;
+    wide[len] = 0;
+    const display = w.SysAllocString(wide[0..len :0].ptr) orelse return;
+    defer w.SysFreeString(display);
+    const activity = w.SysAllocString(std.unicode.utf8ToUtf16LeStringLiteral("nanoui.announcement")) orelse return;
+    defer w.SysFreeString(activity);
+    const n = core.Node.create(state, 0) orelse return;
+    defer _ = core.release(&n.simple);
+    _ = raise(&n.simple, model.Notification.action_completed, model.Notification.most_recent, display, activity);
 }
 
 fn raiseChecked(state: *core.State, id: u64, event: i32) void {
@@ -102,7 +134,7 @@ pub fn message(window: *core.Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LR
         if (@as(i32, @truncate(lp)) != w.UiaRootObjectId) return null;
         const state = surface.automation orelse create: {
             const result = allocator.create(core.State) catch return 0;
-            result.* = .{ .thread = w.GetCurrentThreadId(), .surface = surface };
+            result.* = .{ .thread = w.GetCurrentThreadId(), .surface = surface, .notify = notification() };
             surface.automation = result;
             break :create result;
         };

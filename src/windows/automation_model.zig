@@ -61,6 +61,14 @@ pub const EventId = struct {
     pub const text_changed: i32 = 20015;
 };
 
+/// UiaRaiseNotificationEvent's NotificationKind and NotificationProcessing
+/// (uiautomationcoreapi.h): an announcement is a finished action, and a newer
+/// one replaces an older one not yet spoken.
+pub const Notification = struct {
+    pub const action_completed: i32 = 2;
+    pub const most_recent: i32 = 3;
+};
+
 pub const NavigateDirection = enum(i32) {
     parent = 0,
     next_sibling = 1,
