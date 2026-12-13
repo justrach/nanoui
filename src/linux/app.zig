@@ -54,6 +54,9 @@ pub const App = struct {
     /// System-wide shortcuts, and the session's way of making them.
     global_shortcuts: global_shortcuts.Registry = .{},
     shortcut_session: global_shortcuts.Session = .none,
+    /// The thread that created the app: global shortcuts are made and
+    /// released only there.
+    main_thread: ?std.Thread.Id = null,
     flags: dev.Flags = .{},
     /// The services pages call (`bind`) and the events they listen for.
     services: std.StringHashMapUnmanaged(ipc.Service) = .empty,
@@ -119,6 +122,7 @@ pub const App = struct {
             .set_gsk_cairo = decision.set_gsk_cairo,
             .headless = headless,
             .shortcut_session = @import("global_shortcuts_model.zig").session(init.environ_map.get("WAYLAND_DISPLAY"), init.environ_map.get("DISPLAY")),
+            .main_thread = std.Thread.getCurrentId(),
         };
         // `kv.standard()` kept between launches, in the app's data
         // directory; never for headless runs (tests, snapshots).
@@ -448,12 +452,14 @@ pub const App = struct {
     /// remains owned by the caller through cancellation or app destruction.
     /// A collision returns error.ShortcutUnavailable.
     pub fn registerGlobalShortcut(self: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
+        if (self.main_thread != std.Thread.getCurrentId()) return error.WrongThread;
         if (self.headless or self.flags.hidden or self.stopping) return error.GlobalShortcutsUnavailable;
         return self.global_shortcuts.register(self.gpa, self.shortcut_session, shortcut, callback);
     }
 
     /// Releases the registration on the main thread. Repeated calls are safe.
     pub fn unregisterGlobalShortcut(self: *App, registration: GlobalShortcut) !void {
+        if (self.main_thread != std.Thread.getCurrentId()) return error.WrongThread;
         self.global_shortcuts.unregister(registration);
     }
 };

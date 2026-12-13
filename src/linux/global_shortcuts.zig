@@ -299,10 +299,8 @@ test "Linux global shortcuts grab on X11, collide across connections and call on
 
     try testing.expectError(error.GlobalShortcutsUnsupported, owner.register(gpa, .portal, chord, cb));
     try testing.expectError(error.UnsupportedShortcut, owner.register(gpa, .x11, .{ .key = 'k' }, cb));
-    const first = owner.register(gpa, .x11, chord, cb) catch |e| switch (e) {
-        error.GlobalShortcutsUnsupported => return error.SkipZigTest,
-        else => return e,
-    };
+    // With a display named and libX11 present, failing to open it is a failure.
+    const first = try owner.register(gpa, .x11, chord, cb);
     try testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .x11, chord, cb));
     try testing.expectError(error.ShortcutUnavailable, other.register(gpa, .x11, chord, cb));
     other.unregister(first);
@@ -326,4 +324,28 @@ test "Linux global shortcuts grab on X11, collide across connections and call on
     owner_live = false;
     const third = try other.register(gpa, .x11, chord, cb);
     other.unregister(third);
+}
+
+test "Linux global shortcuts are made and released only on the app's thread" {
+    const testing = std.testing;
+    const App = @import("app.zig").App;
+    var app: App = .{ .gpa = testing.allocator, .io = testing.io, .options = .{}, .main_thread = std.Thread.getCurrentId() };
+    const Off = struct {
+        register: anyerror = error.Unset,
+        unregister: anyerror = error.Unset,
+        fn run(o: *@This(), a: *App) void {
+            const nop = struct {
+                fn f(_: ?*anyopaque) void {}
+            }.f;
+            if (a.registerGlobalShortcut(.{ .key = 'k', .ctrl = true }, .{ .func = nop })) |_| {} else |e| o.register = e;
+            if (a.unregisterGlobalShortcut(.{ .owner = &a.global_shortcuts, .id = 1 })) |_| {} else |e| o.unregister = e;
+        }
+    };
+    var off: Off = .{};
+    const thread = try std.Thread.spawn(.{}, Off.run, .{ &off, &app });
+    thread.join();
+    try testing.expectEqual(error.WrongThread, off.register);
+    try testing.expectEqual(error.WrongThread, off.unregister);
+    // On its own thread the check passes, and an unknown registration is ignored.
+    try app.unregisterGlobalShortcut(.{ .owner = &app.global_shortcuts, .id = 1 });
 }
