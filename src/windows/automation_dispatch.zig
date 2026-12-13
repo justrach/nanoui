@@ -17,13 +17,12 @@ const failed = core.failed;
 
 extern "uiautomationcore" fn UiaClientsAreListening() callconv(.winapi) w.BOOL;
 extern "uiautomationcore" fn UiaRaiseAutomationEvent(provider: *core.Interface, event: i32) callconv(.winapi) HR;
-extern "kernel32" fn GetProcAddress(module: w.HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
 
 /// UiaRaiseNotificationEvent, found at run time: Windows 10 1709 added it,
 /// and older systems go on without announcements.
 fn notification() ?core.RaiseNotification {
     const module = w.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("uiautomationcore.dll")) orelse return null;
-    return @ptrCast(@alignCast(GetProcAddress(module, "UiaRaiseNotificationEvent") orelse return null));
+    return @ptrCast(@alignCast(w.GetProcAddress(module, "UiaRaiseNotificationEvent") orelse return null));
 }
 
 pub fn canFocus(surface: *core.Surface, item: access.Element) bool {
@@ -98,17 +97,15 @@ pub fn afterFrame(surface: *core.Surface) void {
         }
     }
     var said: [256]u8 = undefined;
-    announce(state, access_selection.takeAnnouncement(&surface.ctx.access, change, &said));
+    announce(state, items.arena.allocator(), access_selection.takeAnnouncement(&surface.ctx.access, change, &said));
 }
 
 /// Speaks `text` through the window's provider, as Narrator's notification.
-fn announce(state: *core.State, text: []const u8) void {
+fn announce(state: *core.State, arena: std.mem.Allocator, text: []const u8) void {
     if (text.len == 0) return;
     const raise = state.notify orelse return;
-    var wide: [257]u16 = undefined;
-    const len = std.unicode.utf8ToUtf16Le(wide[0 .. wide.len - 1], text) catch return;
-    wide[len] = 0;
-    const display = w.SysAllocString(wide[0..len :0].ptr) orelse return;
+    var display: ?*anyopaque = null;
+    if (core.allocBstr(arena, text, &display) != ok) return;
     defer w.SysFreeString(display);
     const activity = w.SysAllocString(std.unicode.utf8ToUtf16LeStringLiteral("nanoui.announcement")) orelse return;
     defer w.SysFreeString(activity);
