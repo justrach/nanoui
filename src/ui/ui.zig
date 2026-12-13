@@ -366,6 +366,7 @@ test {
     _ = @import("tests_access.zig");
     _ = @import("tests_access_modal.zig");
     _ = @import("tests_text_select.zig");
+    _ = @import("tests_caret_affinity.zig");
     _ = @import("tests_shadow_x.zig");
     _ = @import("tests_text_style.zig");
     _ = @import("tests_text_extras.zig");

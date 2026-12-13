@@ -79,6 +79,13 @@ fn caretLine(lines: []const Line, e: *const EditState) usize {
     return row;
 }
 
+/// A caret placed by the pointer on row `row` stays on that row: past the
+/// end of a soft-wrapped row it is at that row's end, not the next's start.
+fn pointerWrapEnd(lines: []const Line, row: usize, e: *EditState) void {
+    const i = @min(row, lines.len - 1);
+    if (e.caret == lines[i].end and i + 1 < lines.len and lines[i + 1].start == e.caret) e.wrap_end = e.caret;
+}
+
 fn resetNavigation(e: *EditState) void {
     e.vertical_goal = null;
     e.wrap_end = null;
@@ -267,6 +274,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                 const hi = @max(e.caret, e.anchor);
                 const in_sel = pointInSelection(c, buffer.text(), style, lines, lo, hi, x, y_content, lh);
                 drag.armOrSelect(c, e, buffer.text(), press_at, in_sel);
+                pointerWrapEnd(lines, row, e);
             } else if (secondary) {
                 drag.cancel(e);
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
@@ -281,6 +289,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             } else if (!drag.updateDrag(c, buffer, e, pointerIndexOn(c, buffer.text(), style, lines, row, x, false), &result) and e.selecting and c.input.down) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
+                pointerWrapEnd(lines, row, e);
             }
             if (!c.input.down or c.input.pointer_cancelled) e.selecting = false;
         }
