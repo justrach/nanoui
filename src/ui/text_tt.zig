@@ -207,12 +207,13 @@ pub const TextSystem = struct {
         return st.pick(self.run_fonts.items, cp) != null;
     }
 
-    /// The family name of the font a line in `style` takes its metrics from, in `buf`.
+    /// The family name of the font a line in `style` takes its metrics from, in `buf`:
+    /// cut to fit, at a character's start.
     pub fn familyName(self: *TextSystem, style: types.TextStyle, buf: []u8) []const u8 {
         const f = self.font(style);
         if (f.id >= self.run_fonts.items.len) return "";
         const name = self.run_fonts.items[f.id].font.style.name();
-        const n = @min(name.len, buf.len);
+        const n = utf8.floorBoundary(name, buf.len);
         @memcpy(buf[0..n], name[0..n]);
         return buf[0..n];
     }
