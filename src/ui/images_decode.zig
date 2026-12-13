@@ -81,6 +81,40 @@ pub fn load(gpa: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
     return .{ .width = d.width, .height = d.height, .w = scaled.w, .h = scaled.h, .bgra = scaled.bgra };
 }
 
+/// A picture an app decoded (`ui.decodeImage`): BGRA8, premultiplied, top row
+/// first, `width * 4` bytes a row. The caller owns it.
+pub const Image = struct {
+    /// The pixels' size, at most the side asked on the longer side.
+    width: u32,
+    height: u32,
+    /// The picture's own size, upright.
+    full_width: u32,
+    full_height: u32,
+    bgra: []u8,
+
+    /// The pixels as `ui.image` takes them (`.source = .{ .pixels = ... }`),
+    /// kept while they are shown.
+    pub fn pixels(im: Image) Source.Pixels {
+        return .{ .bgra = im.bgra, .width = im.width, .height = im.height };
+    }
+
+    pub fn deinit(im: Image, gpa: std.mem.Allocator) void {
+        gpa.free(im.bgra);
+    }
+};
+
+/// Decodes `bytes` as `ui.image` does, upright (EXIF orientation applied) and
+/// no larger than `max_side` pixels on its longer side: PNG, JPEG and GIF
+/// everywhere, and what ImageIO reads on Apple systems. Safe on any thread:
+/// nothing is shared between calls (ImageIO and CoreGraphics get objects of
+/// their own), so an app decodes on its worker and draws the result through
+/// `.pixels` without stalling a frame. `gpa` is used from the calling thread.
+pub fn decodeImage(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Image {
+    std.debug.assert(max_side > 0);
+    const d = try load(gpa, bytes, max_side);
+    return .{ .width = d.w, .height = d.h, .full_width = d.width, .full_height = d.height, .bgra = d.bgra };
+}
+
 /// Whether `p` holds whole rows within the picture and allocation limits.
 pub fn pixelsOk(p: Source.Pixels) bool {
     const w: u64 = p.width;
