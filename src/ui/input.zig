@@ -192,8 +192,10 @@ pub const FocusedText = struct {
     carry_selection: bool = false,
     /// Platform text services contract (range geometry, hit testing, revision, capabilities).
     services: @import("text_services.zig").Callbacks = .{},
-    /// The style the text is drawn in, and the built-in field's visual
-    /// lines in it: for range geometry (`access_range`).
+    /// The style the text is drawn in (its color set), and the built-in
+    /// field's visual lines in it: for range geometry and text attributes
+    /// (`access_range`). A password field and a custom editor may publish a
+    /// style without lines.
     style: ?types.TextStyle = null,
     lines: ?TextLines = null,
 

@@ -52,6 +52,13 @@ pub fn single(c: *Context, s: []const u8, origin: types.Point, lh: f32) ?@import
     return .{ .lines = one, .origin = origin, .line_height = lh };
 }
 
+/// `style` with the color its text is drawn in, for text attributes.
+pub fn drawn(style: types.TextStyle, color: types.Color) types.TextStyle {
+    var out = style;
+    out.color = color;
+    return out;
+}
+
 /// The line the caret at byte `at` is drawn on: at a wrap, the next one.
 pub fn lineOf(lines: []const Line, at: usize) usize {
     var k: usize = 0;

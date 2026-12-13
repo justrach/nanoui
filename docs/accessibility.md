@@ -72,8 +72,8 @@ returns these rectangles in screen pixels, cut to the element's visible box
 (lines scrolled out of view are left out). For an element that is not
 focused it returns the element's bounds. Password fields report the caret
 or the whole selection, not their characters' places. Still to come on
-Windows: text attributes (`GetAttributeValue`, `FindAttribute`), the caret
-range and spelling-error annotations.
+Windows: the caret range, spelling-error annotations, and per-range text
+attributes (UIA's mixed value) for custom editors.
 
 ### Scrolling a range into view
 
@@ -89,3 +89,38 @@ does not scroll the boxes around the text, nor a one-line field sideways.
 **Windows (UI Automation):** `ITextRangeProvider::ScrollIntoView(alignToTop)`
 posts the request to the window's thread, as `Select` does, with
 `alignToTop` as `.top` and `FALSE` as `.bottom`.
+
+### Text attributes
+
+`access_range.attributes(c, element_id, name_buf)` gives how the focused
+text is drawn (`TextAttributes`): the font's name, its size in view
+points, its weight on CSS's scale (kept within 100 to 900), whether it is
+italic, its color, and whether it is read-only. A field draws all its text
+in one style, so these hold for every range of it.
+
+- The style is `FocusedText.style`, with the color the text is drawn in
+  set (the theme's text when the field names none). A password field
+  publishes it too, though not its lines. A custom editor may publish its
+  one style there; without it, it has no attributes.
+- The font's name is the family the text system resolved for the style
+  (`TextSystem.familyName`), not the family list asked for: what a font
+  menu would show, and what a screen reader says.
+- Read-only is `services.capabilities.editable` turned around. Built-in
+  fields have no read-only or disabled state, so they are always editable.
+- It returns null for an element that is not the focused text.
+
+There is no source of per-range styles yet: built-in fields have one style,
+and a custom editor has no way to publish runs. When one does, a range over
+several of them reports UIA's mixed value.
+
+**Windows (UI Automation):** `ITextRangeProvider::GetAttributeValue`
+answers `UIA_FontNameAttributeId` (a BSTR), `UIA_FontSizeAttributeId` (in
+typographic points: view points are 1/96 inch on Windows, so 14 is 10.5),
+`UIA_FontWeightAttributeId`, `UIA_IsItalicAttributeId`,
+`UIA_ForegroundColorAttributeId` (a COLORREF, 0x00BBGGRR) and
+`UIA_IsReadOnlyAttributeId` (also true where the Value pattern is
+read-only). Any other attribute, and any but read-only for text that is not
+focused, is `UiaGetReservedNotSupportedValue`'s object.
+`FindAttribute` returns the whole range when the attribute has the value
+over it, and no range otherwise (nor for an empty range).
+

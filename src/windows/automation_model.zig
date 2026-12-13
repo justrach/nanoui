@@ -53,6 +53,32 @@ pub const PropertyId = struct {
     pub const size_of_set: i32 = 30153;
 };
 
+/// Text attribute ids (`UIA_*AttributeId`) a text range answers.
+pub const TextAttributeId = struct {
+    pub const font_name: i32 = 40005;
+    pub const font_size: i32 = 40006;
+    pub const font_weight: i32 = 40007;
+    pub const foreground_color: i32 = 40008;
+    pub const is_italic: i32 = 40014;
+    pub const is_read_only: i32 = 40015;
+};
+
+/// A color as UIA's ForegroundColor takes it: a COLORREF, 0x00BBGGRR.
+pub fn colorRef(c: @import("../ui/types.zig").Color) i32 {
+    const byte = struct {
+        fn f(v: f32) i32 {
+            return @intFromFloat(@round(@min(1, @max(0, v)) * 255));
+        }
+    }.f;
+    return byte(c.r) | byte(c.g) << 8 | byte(c.b) << 16;
+}
+
+/// A size in view points (on Windows 1/96 inch, a device-independent
+/// pixel) as UIA's FontSize takes it: typographic points, 1/72 inch.
+pub fn fontPoints(size: f32) f64 {
+    return @as(f64, size) * 72 / 96;
+}
+
 pub const EventId = struct {
     pub const focus_changed: i32 = 20005;
     pub const invoke_invoked: i32 = 20009;
@@ -401,4 +427,15 @@ test "UIA model maps full control set, patterns, password redaction, and hierarc
     try testing.expectEqual(@as(usize, 4), utf16Len(tree[0].value));
     try testing.expectEqualStrings("hi", sliceUtf16(tree[0].value, 0, 2, null));
     try testing.expectEqualStrings("😀", sliceUtf16(tree[0].value, 2, 4, null));
+}
+
+test "UIA text attributes give a color as a COLORREF and a size in typographic points" {
+    const types = @import("../ui/types.zig");
+    try testing.expectEqual(@as(i32, 0x0011_22cc), colorRef(types.Color.hex(0xcc2211)));
+    try testing.expectEqual(@as(i32, 0x00ff_ffff), colorRef(.{ .r = 2, .g = 1, .b = 1.5, .a = 0.5 }));
+    try testing.expectEqual(@as(i32, 0), colorRef(.{ .r = -1 }));
+    try testing.expectEqual(@as(i32, 40006), TextAttributeId.font_size);
+    // nanoui's default 14 points are Windows' 10.5 (Segoe UI's 9 are 12).
+    try testing.expectEqual(@as(f64, 10.5), fontPoints(14));
+    try testing.expectEqual(@as(f64, 9), fontPoints(12));
 }

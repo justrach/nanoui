@@ -49,7 +49,9 @@ pub const Variant = extern struct {
     value: extern union {
         integer: i32,
         boolean: i16,
+        real: f64,
         string: ?*anyopaque,
+        unknown: ?*anyopaque,
         storage: [2]usize,
     } = .{ .storage = @splat(0) },
 
@@ -63,6 +65,14 @@ pub const Variant = extern struct {
 
     pub fn bstr(ptr: ?*anyopaque) Variant {
         return .{ .kind = 8, .value = .{ .string = ptr } };
+    }
+
+    pub fn real(value: f64) Variant {
+        return .{ .kind = 5, .value = .{ .real = value } };
+    }
+
+    pub fn unknown(ptr: ?*anyopaque) Variant {
+        return .{ .kind = 13, .value = .{ .unknown = ptr } };
     }
 };
 

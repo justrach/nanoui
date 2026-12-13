@@ -4,6 +4,7 @@
 //! the lines they laid out (`FocusedText.lines` and `style`), a custom
 //! editor from its `services.rect_for_range`. Only the focused text keeps
 //! its layout between frames; for another element the caller has its bounds.
+//! Also how the focused text is drawn (`attributes`), for its text attributes.
 const types = @import("types.zig");
 const input = @import("input.zig");
 const lines_mod = @import("textfield_lines.zig");
@@ -132,4 +133,38 @@ pub fn revealScroll(c: *const Context, id: u64, text: []const u8, lines: []const
     const top = @as(f32, @floatFromInt(first)) * lh;
     const bottom = @as(f32, @floatFromInt(last + 1)) * lh;
     return revealOffset(scroll, view_h, top, bottom, rv.edge);
+}
+
+/// How the focused text is drawn, for the platforms' text attributes (UI
+/// Automation's GetAttributeValue). A field draws all its text in one style.
+pub const TextAttributes = struct {
+    /// The family of the font the text system resolved, as a font menu
+    /// names it; it lives in the caller's buffer.
+    font_name: []const u8,
+    /// The style's size, in points.
+    size: f32,
+    /// On CSS's scale, kept within UI Automation's 100 to 900.
+    weight: u16,
+    italic: bool,
+    color: types.Color,
+    /// The text cannot be edited (`services.capabilities.editable`).
+    read_only: bool,
+};
+
+/// The attributes of element `element_id`'s text, from the style it is
+/// drawn in (`FocusedText.style`, its color set); the font's name is
+/// written to `name_buf`, cut to fit in whole characters. Null when the
+/// element is not the focused text or publishes no style.
+pub fn attributes(c: *Context, element_id: u64, name_buf: []u8) ?TextAttributes {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    const style = f.style orelse return null;
+    return .{
+        .font_name = c.text.familyName(style, name_buf),
+        .size = style.size,
+        .weight = @min(900, @max(100, style.weightValue())),
+        .italic = style.italic,
+        .color = style.color orelse c.theme.text,
+        .read_only = !f.services.capabilities.editable,
+    };
 }

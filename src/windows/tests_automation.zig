@@ -441,3 +441,69 @@ test "UI Automation ScrollIntoView scrolls a long text area to the range" {
     try testing.expectEqual(@as(i32, 1), try Rects.count(tr_vt, range));
     window.destroyNow();
 }
+
+test "UI Automation reports a text field's font attributes and finds them over its range" {
+    const Form = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12);
+            defer root.end();
+            _ = ui.textField(c, &self.buf, .{ .size = 18, .weight = .bold, .color = ui.Color.hex(0xcc2211) });
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .flags = .{ .hidden = true }, .gui = true };
+    defer app.destroy();
+    var form: Form = .{};
+    defer form.buf.deinit();
+    form.buf.set("hello");
+    form.buf.focus();
+    const window = try app.newWindow(.{ .title = "UIA attributes", .width = 240, .height = 120, .visible = false, .content = .{ .view = .init(&form, Form.view) } });
+    window.surface.?.frame();
+    window.surface.?.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = window.surface.?.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    const node = text_pat.TextRangeNode.create(state, edit.node.id, 0, 5) orelse return error.OutOfMemory;
+    const range = &node.iface;
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(range.table));
+    defer _ = tr_vt.release(range);
+    const A = model.TextAttributeId;
+
+    var size: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, A.font_size, &size));
+    try testing.expectEqual(@as(u16, 5), size.kind);
+    // 18 view points (device-independent pixels) are 13.5 points.
+    try testing.expectEqual(@as(f64, 13.5), size.value.real);
+    var weight: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, A.font_weight, &weight));
+    try testing.expectEqual(@as(i32, 700), weight.value.integer);
+    var color: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, A.foreground_color, &color));
+    try testing.expectEqual(@as(i32, 0x0011_22cc), color.value.integer);
+
+    // An attribute it does not keep: UIA's not-supported object.
+    var sentinel: ?*anyopaque = null;
+    try testing.expectEqual(@as(i32, 0), w.UiaGetReservedNotSupportedValue(&sentinel));
+    var culture: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, 40004, &culture));
+    try testing.expectEqual(@as(u16, 13), culture.kind);
+    try testing.expectEqual(sentinel, culture.value.unknown);
+
+    // One style for all the text: the whole range matches, or nothing.
+    var found: ?*text_pat.TextRangeInterface = null;
+    try testing.expectEqual(uia.ok, tr_vt.find_attribute(range, A.font_size, .real(13.5), 0, &found));
+    const match = found orelse return error.MissingRange;
+    try testing.expectEqual(@as(usize, 0), match.range.start_u16);
+    try testing.expectEqual(@as(usize, 5), match.range.end_u16);
+    _ = tr_vt.release(match);
+    found = null;
+    try testing.expectEqual(uia.ok, tr_vt.find_attribute(range, A.font_size, .real(9), 0, &found));
+    try testing.expect(found == null);
+    window.destroyNow();
+}

@@ -524,7 +524,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
                 .marked = e.marked,
                 .caret_rect = .{ .x = r.x + pad_x + d.caret.x, .y = r.y + pad_y + d.caret.y, .w = opts.caret.width, .h = lh_ },
                 .ends = if (e.caret != e.anchor) lines_mod.ends(c, s, style, lines, @min(e.caret, e.anchor), @max(e.caret, e.anchor), r.x + pad_x, r.y + pad_y - e.scroll_y, lh_) else null,
-                .style = style,
+                .style = lines_mod.drawn(style, opts.color orelse th.text),
                 .lines = .{ .lines = lines, .origin = .{ .x = r.x + pad_x, .y = r.y + pad_y - e.scroll_y }, .line_height = lh_ },
             };
         }
@@ -586,7 +586,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             .marked = e.marked,
             .caret_rect = .{ .x = r.x + pad_x + caret_x - e.scroll_x, .y = r.y + (r.h - lh) / 2, .w = opts.caret.width, .h = lh },
             .clause_rect = clause,
-            .style = style,
+            .style = lines_mod.drawn(style, opts.color orelse th.text),
             .lines = if (opts.password) null else lines_mod.single(c, s, .{ .x = r.x + pad_x - e.scroll_x, .y = r.y + (r.h - lh) / 2 }, lh),
             // As `access_range` measures the published line.
             .ends = if (hi > lo) lines_mod.ends(c, shown, style, &.{.{ .start = 0, .end = shown.len, .stop = shown.len }}, shownIndex(s, opts.password, lo), shownIndex(s, opts.password, hi), r.x + pad_x - e.scroll_x, r.y + (r.h - lh) / 2, lh) else null,

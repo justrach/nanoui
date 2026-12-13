@@ -241,10 +241,43 @@ fn trExpandToEnclosingUnit(iface: *TextRangeInterface, unit_raw: i32) callconv(.
     return ok;
 }
 
-fn trFindAttribute(iface: *TextRangeInterface, _: i32, _: core.Variant, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
+/// The range itself when attribute `id` is `value` over it, else none: a
+/// field draws all its text in one style, so a match is all of it or
+/// nothing. Per-range styles (and UIA's mixed value) would come from a
+/// custom editor publishing them; none does yet.
+fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
     out.* = null;
-    _ = iface.range.state.live() orelse return unavailable;
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
+    const r = iface.range;
+    if (r.start_u16 == r.end_u16) return ok;
+    var have: core.Variant = .{};
+    const hr = attributeValue(surf.?, item, id, items.arena.allocator(), &have);
+    if (hr != ok) return hr;
+    defer if (have.kind == 8) w.SysFreeString(have.value.string);
+    if (!sameValue(have, value)) return ok;
+    const copy = TextRangeNode.create(r.state, r.id, r.start_u16, r.end_u16) orelse return out_of_memory;
+    out.* = &copy.iface;
     return ok;
+}
+
+/// Whether two attribute values are equal; not-supported never is.
+fn sameValue(a: core.Variant, b: core.Variant) bool {
+    if (a.kind != b.kind) return false;
+    return switch (a.kind) {
+        3 => a.value.integer == b.value.integer,
+        5 => a.value.real == b.value.real,
+        11 => (a.value.boolean != 0) == (b.value.boolean != 0),
+        8 => std.mem.eql(u16, bstrSlice(a.value.string), bstrSlice(b.value.string)),
+        else => false,
+    };
+}
+
+fn bstrSlice(p: ?*anyopaque) []const u16 {
+    const wide: [*:0]const u16 = @ptrCast(@alignCast(p orelse return &.{}));
+    return std.mem.span(wide);
 }
 
 fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
@@ -253,9 +286,50 @@ fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, 
     return ok;
 }
 
-fn trGetAttributeValue(iface: *TextRangeInterface, _: i32, out: *core.Variant) callconv(.winapi) HR {
+/// Attribute `id` of the range's text (`access_range.attributes`), the
+/// same over all of it; UIA's not-supported object for an attribute not
+/// kept, or for text that is not focused (only its read-only state is
+/// known then).
+fn trGetAttributeValue(iface: *TextRangeInterface, id: i32, out: *core.Variant) callconv(.winapi) HR {
     out.* = .{};
-    _ = iface.range.state.live() orelse return unavailable;
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
+    return attributeValue(surf.?, item, id, items.arena.allocator(), out);
+}
+
+fn attributeValue(s: *core.Surface, item: access.Element, id: i32, arena: std.mem.Allocator, out: *core.Variant) HR {
+    const A = model.TextAttributeId;
+    var name: [128]u8 = undefined;
+    const found = access_range.attributes(&s.ctx, item.id, &name);
+    if (id == A.is_read_only) {
+        out.* = .boolean(model.isValueReadOnly(item) or (found != null and found.?.read_only));
+        return ok;
+    }
+    const a = found orelse return notSupported(out);
+    switch (id) {
+        A.font_name => {
+            if (a.font_name.len == 0) return notSupported(out);
+            var ptr: ?*anyopaque = null;
+            const hr = core.allocBstr(arena, a.font_name, &ptr);
+            if (hr != ok) return hr;
+            out.* = .bstr(ptr);
+        },
+        A.font_size => out.* = .real(model.fontPoints(a.size)),
+        A.font_weight => out.* = .integer(a.weight),
+        A.is_italic => out.* = .boolean(a.italic),
+        A.foreground_color => out.* = .integer(model.colorRef(a.color)),
+        else => return notSupported(out),
+    }
+    return ok;
+}
+
+fn notSupported(out: *core.Variant) HR {
+    var unk: ?*anyopaque = null;
+    const hr = w.UiaGetReservedNotSupportedValue(&unk);
+    if (hr < 0) return hr;
+    out.* = .unknown(unk);
     return ok;
 }
 
