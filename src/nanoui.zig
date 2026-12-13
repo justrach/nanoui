@@ -134,7 +134,7 @@ pub const PageDownload = @import("window_types.zig").PageDownload;
 pub const PageNavigationDecision = @import("window_types.zig").PageNavigationDecision;
 pub const PageNavigationRequest = @import("window_types.zig").PageNavigationRequest;
 pub const PageNavigationPolicy = @import("window_types.zig").PageNavigationPolicy;
-pub const PageIpc = @import("window_types.zig").PageIpc;
+pub const PageIpcPolicy = @import("window_types.zig").PageIpcPolicy;
 /// How high a window stacks (`WindowOptions.level`, `Window.setLevel`).
 pub const WindowLevel = @import("window_types.zig").Level;
 /// A connected screen (`App.screens`), the About panel's options

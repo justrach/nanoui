@@ -42,23 +42,24 @@ const AuthService = struct {
 ```
 
 A page that loads remote or mixed content can refuse callers before any
-service sees them, instead of checking in every method, with `PageOptions.ipc`:
+service sees them, instead of checking in every method, with
+`PageOptions.ipc_policy`:
 
 ```zig
 .content = .{ .page = .{
     .url = "/",
     .assets = &assets,
-    .ipc = .{ .origins = &.{ "nanoui://localhost", "https://app.example.com" }, .main_frame_only = true },
+    .ipc_policy = .{ .origins = &.{ "nanoui://localhost", "https://app.example.com" }, .main_frame_only = true },
 } },
 ```
 
 A refused call gets the usual error reply (`"Auth.getToken: CallerNotAllowed"`)
-and never reaches the service. `origins` are matched whole against
-`call.origin()`: scheme, host and port, without regard to case, a trailing `/`
-ignored, no prefixes and no implied default port. An unknown origin matches
-none. Empty `origins` allows any origin, and the default policy allows every
-call, as before. The policy covers calls to bound services, not the bridge's
-window messages (drag, close, title).
+and never reaches the service. `origins` are compared with `call.origin()` as
+scoped headers compare origins (`page_request.sameOrigin`): scheme, host
+without regard to case, and port, `https://a.com` being `https://a.com:443`.
+An unknown origin matches none. Empty `origins` allows any origin, and without
+a policy every call is served, as before. The policy covers calls to bound
+services, not the bridge's window messages (drag, close, title).
 
 | Backend | Origin | Frame |
 | --- | --- | --- |

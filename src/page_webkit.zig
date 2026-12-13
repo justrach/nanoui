@@ -367,7 +367,7 @@ fn didReceiveScriptMessage(self_obj: objc.Object, _: objc.SEL, _: objc.Object, m
     // A frame WebKit doesn't name is the main frame, as navigations take it.
     const frame = objc.msg(?objc.Object, message, "frameInfo", .{});
     const is_main = if (frame) |f| objc.msg(objc.BOOL, f, "isMainFrame", .{}) != objc.NO else true;
-    ipc.handleFrameMessage(self.queue.window, self, objc.fromNSString(body), messageSource(message), is_main);
+    ipc.handlePageMessage(self.queue.window, self, objc.fromNSString(body), messageSource(message), is_main);
 }
 
 /// The absolute URL of the frame a script message came from

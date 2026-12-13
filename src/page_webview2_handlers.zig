@@ -308,7 +308,7 @@ pub const MessageReceived = struct {
         if (p.queue.window.app.debug)
             std.debug.print("nanoui: page said: {s}\n", .{buf.allocatedSlice()[0..n]});
         // The page that sent it, which need not be the window's `page`.
-        ipc.handlePageMessage(p.queue.window, p, buf.allocatedSlice()[0..n], source);
+        ipc.handlePageMessage(p.queue.window, p, buf.allocatedSlice()[0..n], source, true);
         return wv.S_OK;
     }
 };
