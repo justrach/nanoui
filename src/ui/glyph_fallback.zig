@@ -19,10 +19,25 @@ pub const Hooks = struct {
     /// The box `text` takes at `px` pixels, null when it can't be drawn.
     box: *const fn (ctx: ?*anyopaque, text: []const u8, px: f32) ?Raster,
     /// Draws `text` at `px` pixels into `rgba`, `box`'s width × height, its
-    /// baseline `box.ascent` from the top: unpremultiplied RGBA. False when
-    /// it could not.
+    /// baseline `box.ascent` from the top: RGBA, unpremultiplied unless
+    /// `premultiplied`. False when it could not.
     draw: *const fn (ctx: ?*anyopaque, text: []const u8, px: f32, box: Raster, rgba: []u8) bool,
+    /// `draw` gives premultiplied RGBA, as Android's bitmaps hold it.
+    premultiplied: bool = false,
 };
+
+/// The box around ink from `left` to `right` and `top` to `bottom`, in
+/// pixels from the pen and the baseline (y down), with a pixel of room on
+/// each side, as the web host measures it; null when there is no ink.
+pub fn around(left: i32, top: i32, right: i32, bottom: i32) ?Raster {
+    if (right <= left or bottom <= top) return null;
+    return .{
+        .width = std.math.cast(u32, @as(i64, right) - left + 2) orelse return null,
+        .height = std.math.cast(u32, @as(i64, bottom) - top + 2) orelse return null,
+        .ascent = @floatFromInt(1 - @as(i64, top)),
+        .left = @floatFromInt(1 - @as(i64, left)),
+    };
+}
 
 /// Where a fallback cluster lands, in points from the pen and the baseline.
 /// `color`: drawn as is (emoji); otherwise tinted with the text colour.
@@ -102,6 +117,7 @@ pub fn colored(text: []const u8) bool {
 }
 
 /// Premultiplied BGRA: emoji as drawn, other text white so a tint colours it.
+/// Pixels the host premultiplied already are only reordered.
 fn rasterize(gpa: std.mem.Allocator, hooks: Hooks, text: []const u8, px: f32) ?Pixels {
     const r = hooks.box(hooks.ctx, text, px) orelse return null;
     if (r.width == 0 or r.height == 0 or r.width > 512 or r.height > 512) return null;
@@ -119,10 +135,11 @@ fn rasterize(gpa: std.mem.Allocator, hooks: Hooks, text: []const u8, px: f32) ?P
             @memset(bytes[i..][0..4], a);
             continue;
         }
-        const red = bytes[i];
-        bytes[i] = premultiply(bytes[i + 2], a);
+        std.mem.swap(u8, &bytes[i], &bytes[i + 2]);
+        if (hooks.premultiplied) continue;
+        bytes[i] = premultiply(bytes[i], a);
         bytes[i + 1] = premultiply(bytes[i + 1], a);
-        bytes[i + 2] = premultiply(red, a);
+        bytes[i + 2] = premultiply(bytes[i + 2], a);
     }
     return .{ .bgra = bytes, .r = r, .color = color };
 }

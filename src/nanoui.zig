@@ -254,7 +254,6 @@ test {
     _ = @import("android/share_text_model.zig");
     _ = @import("android/ime_sync_model.zig");
     _ = @import("android/ime_mode.zig");
-    _ = @import("android/glyphs_model.zig");
     _ = @import("android/access_text.zig");
     _ = @import("ui/access_selection.zig");
     _ = @import("ui/text_services.zig");
