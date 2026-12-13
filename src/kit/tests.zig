@@ -344,3 +344,28 @@ test "named kit progress exposes its real value and respects Reduce Motion" {
     try testing.expect(busy_hash.final() != initial_hash.final());
     try testing.expectEqual(@as(usize, 0), t.ctx.access.announcement_len);
 }
+
+test "kit spinner stands still under Reduce Motion" {
+    const Busy = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            kit.spinner(c, .{});
+        }
+    };
+    var busy: Busy = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&busy, Busy.view), .{});
+    defer t.deinit();
+    try testing.expect(t.ctx.animating);
+
+    for ([_]bool{ false, true }) |legacy| {
+        t.ctx.reduced_motion = !legacy;
+        t.ctx.reduce_motion = legacy;
+        t.frame();
+        try testing.expect(!t.ctx.animating);
+        var still: [16]?ui.Color = @splat(null);
+        for (t.ctx.nodes.items, 0..) |n, i| still[i] = n.style.background;
+        t.advance(0.3);
+        try testing.expect(!t.ctx.animating);
+        for (t.ctx.nodes.items, 0..) |n, i| try testing.expectEqual(still[i], n.style.background);
+    }
+}

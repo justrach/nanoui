@@ -378,7 +378,9 @@ pub fn animateImpl(c: *Context, id: u64, salt: u32, target: f32, speed: f32) f32
     h.update(std.mem.asBytes(&salt));
     const key = h.final();
     const gop = c.anims.getOrPut(c.gpa, key) catch return target;
-    if (!gop.found_existing) {
+    // Under Reduce Motion the value is its target at once, kept so a
+    // later frame starts there.
+    if (!gop.found_existing or c.reduced_motion or c.reduce_motion) {
         gop.value_ptr.* = .{ .value = target, .frame = c.frame };
         return target;
     }

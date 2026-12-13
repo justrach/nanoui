@@ -160,7 +160,7 @@ pub const Context = struct {
     memory: std.AutoHashMapUnmanaged(u64, Memory) = .empty,
     /// What `ui.motion` remembers of each animated box.
     motion_store: @import("motion/store.zig").Store = .{},
-    /// The system asks for reduced motion: `ui.motion` moves at once.
+    /// The system asks for reduced motion: `ui.motion` and `animate` move at once.
     reduced_motion: bool = false,
     /// Dynamic Type, contrast, announcements (`access.zig`).
     access: @import("access.zig").Access = .{},
@@ -299,7 +299,7 @@ pub const Context = struct {
     custom_cursor: ?*anyopaque = null,
     /// Springs and tweens (`motion.zig`), kept across frames.
     motion: @import("motion.zig").State = .{},
-    /// The system's Reduce Motion: springs and tweens are their target.
+    /// The system's Reduce Motion: springs, tweens and `animate` are their target.
     reduce_motion: bool = false,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
