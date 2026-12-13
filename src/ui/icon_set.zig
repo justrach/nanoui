@@ -6,7 +6,6 @@ const icons = @import("icons.zig");
 const text = @import("text.zig");
 const svg = @import("svg.zig");
 const Raster = @import("tt/raster.zig").Raster;
-const Context = @import("context.zig").Context;
 
 /// An icon `ui.icon` draws by `name`.
 pub const IconSource = struct {
@@ -32,64 +31,74 @@ pub const Options = struct {
 /// Unknown names logged, at most; later ones are not.
 const max_logged = 16;
 
-/// A context's app icons and the unknown names it has logged.
-pub const Registry = struct {
-    icons: []const IconSource = &.{},
-    override_symbols: bool = false,
+/// Names already logged as unknown, by hash.
+pub const Misses = struct {
     logged: [max_logged]u64 = undefined,
-    logged_len: u8 = 0,
-
-    pub fn find(r: *const Registry, name: []const u8) ?*const IconSource {
-        for (r.icons) |*i| if (std.mem.eql(u8, i.name, name)) return i;
-        return null;
-    }
+    len: u8 = 0,
 
     /// True the first time `name` is missed, for the first `max_logged` names.
-    pub fn firstMiss(r: *Registry, name: []const u8) bool {
+    pub fn first(m: *Misses, name: []const u8) bool {
         const h = std.hash.Wyhash.hash(0, name);
-        if (std.mem.findScalar(u64, r.logged[0..r.logged_len], h) != null) return false;
-        if (r.logged_len == max_logged) return false;
-        r.logged[r.logged_len] = h;
-        r.logged_len += 1;
+        if (std.mem.findScalar(u64, m.logged[0..m.len], h) != null) return false;
+        if (m.len == max_logged) return false;
+        m.logged[m.len] = h;
+        m.len += 1;
         return true;
     }
 };
 
-/// Adds icons `ui.icon` draws by name in this context's window on every
-/// platform, ahead of the built-in set, which names not here fall back to
-/// (found by a linear search). The context borrows `set`, unchanged, until
-/// the next call replaces it: a constant array, given each frame or once.
-pub fn register(c: *Context, set: []const IconSource, opts: Options) void {
-    c.icon_set.icons = set;
-    c.icon_set.override_symbols = opts.override_symbols;
+/// The app's icons (`register`) and the unknown names logged. Like the
+/// fonts an app registers, they serve every window.
+var registered: []const IconSource = &.{};
+var override_symbols = false;
+var misses: Misses = .{};
+
+/// Adds icons `ui.icon` draws by name on every platform, ahead of the
+/// built-in set, which names not here fall back to (found by a linear
+/// search). `set` is borrowed until the next call replaces it: register a
+/// constant array before the windows that use it, or give one each frame.
+pub fn register(set: []const IconSource, opts: Options) void {
+    registered = set;
+    override_symbols = opts.override_symbols;
+}
+
+fn find(name: []const u8) ?*const IconSource {
+    for (registered) |*i| if (std.mem.eql(u8, i.name, name)) return i;
+    return null;
 }
 
 /// The sprite `ui.icon` draws for `name`, or null for none (named once in
 /// a debug log).
-pub fn sprite(c: *Context, name: []const u8, size: f32, weight: u8) ?text.Sprite {
-    const atlas = &c.text.atlas;
-    if (c.icon_set.find(name)) |src| {
+pub fn sprite(atlas: *text.Atlas, name: []const u8, size: f32, weight: u8) ?text.Sprite {
+    if (find(name)) |src| {
         // Where there are no SF Symbols, `symbol` is nanoui's line icon.
-        if (!text.portable and !c.icon_set.override_symbols)
+        if (!text.portable and !override_symbols)
             if (atlas.symbol(name, size, weight)) |sp| return sp;
         return atlas.appIcon(key(src), src.art, size, weight);
     }
     if (atlas.symbol(name, size, weight)) |sp| return sp;
-    if (c.icon_set.firstMiss(name)) std.log.debug("nanoui: no icon named \"{s}\"", .{name});
+    if (misses.first(name)) std.log.debug("nanoui: no icon named \"{s}\"", .{name});
     return null;
 }
 
-/// What an app icon is cached by in the atlas, which windows share: its
-/// name and where its art is, so another set's icon of that name is drawn
-/// for itself.
+/// What an app icon is cached by in the atlas: its name and art, so a set
+/// rebuilt in new memory finds what it drew, and art changed under a name
+/// is drawn again. Seeded apart from `symbol`'s keys, which hash the name.
 fn key(src: *const IconSource) u64 {
     var h = std.hash.Wyhash.init(0x1c0);
     h.update(src.name);
-    const bytes: []const u8 = switch (src.art) {
-        .ops => |ops| std.mem.sliceAsBytes(ops),
-        .svg => |doc| doc,
-    };
-    h.update(std.mem.asBytes(&[2]usize{ @intFromPtr(bytes.ptr), bytes.len }));
+    switch (src.art) {
+        // Each op's kind and numbers: not the op's bytes, which hold
+        // where its points are and padding.
+        .ops => |ops| for (ops) |op| {
+            h.update(&[_]u8{@backingInt(op)});
+            switch (op) {
+                .line, .loop, .fill, .cut => |pts| h.update(std.mem.sliceAsBytes(pts)),
+                inline else => |v| h.update(std.mem.asBytes(&v)),
+            }
+        },
+        .svg => |doc| h.update(doc),
+    }
     return h.final();
 }
 

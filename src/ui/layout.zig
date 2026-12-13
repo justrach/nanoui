@@ -125,7 +125,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
             }
         },
         .icon => |ic| {
-            if (icon_set.sprite(c, ic.name, ic.size, @backingInt(ic.weight))) |sp| {
+            if (icon_set.sprite(&c.text.atlas, ic.name, ic.size, @backingInt(ic.weight))) |sp| {
                 content = .{ .w = sp.w + 2 * sp.x, .h = sp.h + 2 * sp.y };
             } else content = .{ .w = ic.size, .h = ic.size };
         },

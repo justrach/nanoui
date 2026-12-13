@@ -116,8 +116,6 @@ pub const Context = struct {
     pixel_snap_text: bool = true,
     /// What draws the frames: Metal, OpenGL, or nanoui's own CPU renderer.
     renderer: []const u8 = if (@import("text.zig").portable) "CPU" else "Metal",
-    /// The app's icons (`ui.registerIcons`).
-    icon_set: @import("icon_set.zig").Registry = .{},
     /// Wait for the display's refresh when presenting (Windows' Direct3D 11).
     vsync: bool = true,
     /// What the display under the surface can show, as of this frame

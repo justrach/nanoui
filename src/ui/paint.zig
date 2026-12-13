@@ -179,7 +179,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         });
         switch (n.content) {
             .text => |*t| paintText(c, out, index, n, t, clip4, opacity, selectable, moving),
-            .icon => |ic| if (icon_set.sprite(c, ic.name, ic.size, @backingInt(ic.weight))) |sp| {
+            .icon => |ic| if (icon_set.sprite(&c.text.atlas, ic.name, ic.size, @backingInt(ic.weight))) |sp| {
                 // Centered in its box, which may be larger (a fixed frame).
                 const inner = r.inset(st.padding);
                 const cx = inner.x + (inner.w - (sp.w + 2 * sp.x)) / 2;

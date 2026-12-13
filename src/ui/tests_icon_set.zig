@@ -4,7 +4,7 @@
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");
-const Registry = @import("icon_set.zig").Registry;
+const Misses = @import("icon_set.zig").Misses;
 
 /// Ink over the whole grid: any pixel of the icon's box shows its color.
 const solid = [_]ui.icons.Op{.{ .solid = .{ 0, 0, 24, 24, 0 } }};
@@ -26,7 +26,7 @@ const Icons = struct {
     override: bool = false,
     text: ui.Color = .hex(0),
     fn view(s: *Icons, c: *ui.Context) void {
-        ui.registerIcons(c, s.set, .{ .override_symbols = s.override });
+        ui.registerIcons(s.set, .{ .override_symbols = s.override });
         s.text = c.theme.text;
         ui.row(c, .{ .padding = .all(10), .gap = 10 });
         defer ui.end(c);
@@ -76,6 +76,7 @@ test "a registered line icon and SVG icon draw at the icon's size in its color" 
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, Icons.view), .{ .width = 200, .height = 60 });
     defer t.deinit();
+    defer ui.registerIcons(&.{}, .{});
     t.settle(1);
     const rects = iconRects(&t);
     // The 24-unit grid at 20 points, as nanoui's line icons are drawn.
@@ -95,6 +96,7 @@ test "names not registered fall back to the built-in icons, unknown ones to noth
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, Icons.view), .{ .width = 200, .height = 60 });
     defer t.deinit();
+    defer ui.registerIcons(&.{}, .{});
     t.settle(1);
     const rects = iconRects(&t);
     const px = try t.render(testing.allocator);
@@ -112,6 +114,7 @@ test "an app icon replaces an SF Symbol only when asked, nanoui's line icon alwa
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, Icons.view), .{ .width = 200, .height = 60 });
     defer t.deinit();
+    defer ui.registerIcons(&.{}, .{});
     t.settle(1);
     {
         const px = try t.render(testing.allocator);
@@ -138,12 +141,46 @@ test "an app icon replaces an SF Symbol only when asked, nanoui's line icon alwa
 }
 
 test "an unknown icon is named once, and only so many names are kept" {
-    var r: Registry = .{};
-    try testing.expect(r.firstMiss("nope"));
-    try testing.expect(!r.firstMiss("nope"));
-    try testing.expect(r.firstMiss("other"));
+    var m: Misses = .{};
+    try testing.expect(m.first("nope"));
+    try testing.expect(!m.first("nope"));
+    try testing.expect(m.first("other"));
     var buf: [8]u8 = undefined;
-    for (0..64) |i| _ = r.firstMiss(std.fmt.bufPrint(&buf, "n{d}", .{i}) catch unreachable);
-    try testing.expect(!r.firstMiss("n63"));
-    try testing.expect(!r.firstMiss("nope"));
+    for (0..64) |i| _ = m.first(std.fmt.bufPrint(&buf, "n{d}", .{i}) catch unreachable);
+    try testing.expect(!m.first("n63"));
+    try testing.expect(!m.first("nope"));
+}
+
+/// The app's icons copied each frame into new memory, as from a frame arena.
+const Rebuilt = struct {
+    arena: std.heap.ArenaAllocator,
+    fn view(s: *Rebuilt, c: *ui.Context) void {
+        _ = s.arena.reset(.free_all);
+        const a = s.arena.allocator();
+        const pts = a.dupe([2]f32, &.{ .{ 4, 4 }, .{ 20, 20 } }) catch unreachable;
+        const ops = a.dupe(ui.icons.Op, &.{.{ .line = pts }}) catch unreachable;
+        const doc = a.dupe(u8, square_svg) catch unreachable;
+        const set = a.dupe(ui.IconSource, &.{
+            .{ .name = "app.line", .art = .{ .ops = ops } },
+            .{ .name = "app.mark", .art = .{ .svg = doc } },
+        }) catch unreachable;
+        ui.registerIcons(set, .{});
+        ui.row(c, .{});
+        defer ui.end(c);
+        ui.icon(c, "app.line", .{ .size = 20 });
+        ui.icon(c, "app.mark", .{ .size = 20 });
+    }
+};
+
+test "a set rebuilt in new memory each frame reuses the icons it drew" {
+    var s: Rebuilt = .{ .arena = .init(testing.allocator) };
+    defer s.arena.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Rebuilt.view), .{ .width = 100, .height = 40 });
+    defer t.deinit();
+    defer ui.registerIcons(&.{}, .{});
+    t.frame();
+    const kept = t.ctx.text.atlas.symbols.count();
+    for (0..5) |_| t.frame();
+    try testing.expectEqual(kept, t.ctx.text.atlas.symbols.count());
 }
