@@ -229,6 +229,10 @@ pub const Span = types.Span;
 pub const heading = widgets.heading;
 pub const icon = widgets.icon;
 pub const IconOptions = widgets.IconOptions;
+/// Icons the app brings, drawn by `icon` by name on every platform.
+pub const registerIcons = @import("icon_set.zig").register;
+pub const IconSource = @import("icon_set.zig").IconSource;
+pub const IconSetOptions = @import("icon_set.zig").Options;
 pub const label = widgets.label;
 pub const button = widgets.button;
 pub const ButtonOptions = widgets.ButtonOptions;
@@ -475,6 +479,8 @@ test {
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_hdr.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("d3d11_hdr.zig");
     _ = @import("icons.zig");
+    _ = @import("icon_set.zig");
+    _ = @import("tests_icon_set.zig");
     _ = @import("frame_pace.zig");
     _ = keys;
     _ = @import("tests_textedit.zig");

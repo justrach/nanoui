@@ -117,7 +117,9 @@ pub const IconOptions = struct {
     rotation: f32 = 0,
 };
 
-/// An SF Symbol: `ui.icon(c, "star.fill", .{ .color = c.theme.accent })`.
+/// An SF Symbol: `ui.icon(c, "star.fill", .{ .color = c.theme.accent })`;
+/// where there are none, nanoui's line icon of that name (`icons.zig`). An
+/// app's own icons (`ui.registerIcons`) are drawn by name everywhere.
 pub fn icon(c: *Context, name: []const u8, opts: IconOptions) void {
     const style: Style = if (opts.frame) |f| .{ .width = .{ .px = f }, .height = .{ .px = f }, .rotation = opts.rotation } else .{ .rotation = opts.rotation };
     _ = c.leaf(style, .{ .icon = .{ .name = name, .size = opts.size, .weight = opts.weight, .color = opts.color orelse c.theme.text } }, null);

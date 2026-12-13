@@ -8,6 +8,7 @@ const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 const text = @import("text.zig");
 const wrap = @import("layout_wrap.zig");
+const icon_set = @import("icon_set.zig");
 const rich = text.rich;
 
 fn main(d: types.Direction, s: types.Size) f32 {
@@ -124,7 +125,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
             }
         },
         .icon => |ic| {
-            if (c.text.atlas.symbol(ic.name, ic.size, @backingInt(ic.weight))) |sp| {
+            if (icon_set.sprite(c, ic.name, ic.size, @backingInt(ic.weight))) |sp| {
                 content = .{ .w = sp.w + 2 * sp.x, .h = sp.h + 2 * sp.y };
             } else content = .{ .w = ic.size, .h = ic.size };
         },

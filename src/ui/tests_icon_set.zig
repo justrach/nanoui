@@ -1,0 +1,149 @@
+//! `ui.registerIcons`: an app's line and SVG icons drawn by `ui.icon` at
+//! its size and color, other names falling back to the built-in set, and
+//! SF Symbols replaced only when asked.
+const std = @import("std");
+const testing = std.testing;
+const ui = @import("ui.zig");
+const Registry = @import("icon_set.zig").Registry;
+
+/// Ink over the whole grid: any pixel of the icon's box shows its color.
+const solid = [_]ui.icons.Op{.{ .solid = .{ 0, 0, 24, 24, 0 } }};
+const square_svg =
+    \\<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="currentColor"/></svg>
+;
+const app_icons = [_]ui.IconSource{
+    .{ .name = "app.box", .art = .{ .ops = &solid } },
+    .{ .name = "app.mark", .art = .{ .svg = square_svg } },
+    // An SF Symbol's name, and one of nanoui's line icons.
+    .{ .name = "star.fill", .art = .{ .ops = &solid } },
+};
+
+const red: ui.Color = .hex(0xff0000);
+const green: ui.Color = .hex(0x00ff00);
+
+const Icons = struct {
+    set: []const ui.IconSource = &app_icons,
+    override: bool = false,
+    text: ui.Color = .hex(0),
+    fn view(s: *Icons, c: *ui.Context) void {
+        ui.registerIcons(c, s.set, .{ .override_symbols = s.override });
+        s.text = c.theme.text;
+        ui.row(c, .{ .padding = .all(10), .gap = 10 });
+        defer ui.end(c);
+        ui.icon(c, "app.box", .{ .size = 20 });
+        ui.icon(c, "app.mark", .{ .size = 20, .color = red });
+        ui.icon(c, "plus", .{ .size = 20 });
+        ui.icon(c, "star.fill", .{ .size = 20, .color = green });
+        ui.icon(c, "app.unknown", .{ .size = 20 });
+    }
+};
+
+fn iconRects(t: *ui.Tester) [5]ui.Rect {
+    var rects: [5]ui.Rect = undefined;
+    var k: usize = 0;
+    for (t.ctx.nodes.items) |n| if (n.content == .icon) {
+        rects[k] = n.rect;
+        k += 1;
+    };
+    std.debug.assert(k == 5);
+    return rects;
+}
+
+/// The pixel (BGRA) at a point, at the Tester's 2x.
+fn at(px: @import("gpu.zig").Pixels, x: f32, y: f32) [4]u8 {
+    const i: usize = @intFromFloat(@floor(y * 2));
+    const j: usize = @intFromFloat(@floor(x * 2));
+    return px.bytes[(i * px.width + j) * 4 ..][0..4].*;
+}
+
+fn near(p: [4]u8, c: ui.Color) bool {
+    const want = [3]f32{ c.b, c.g, c.r };
+    for (want, 0..) |w, i| if (@abs(@as(f32, @floatFromInt(p[i])) - w * 255) > 6) return false;
+    return true;
+}
+
+fn middle(px: @import("gpu.zig").Pixels, r: ui.Rect) [4]u8 {
+    return at(px, r.x + r.w / 2, r.y + r.h / 2);
+}
+
+/// Just inside the box's top left corner: the solid square's, not a star's.
+fn corner(px: @import("gpu.zig").Pixels, r: ui.Rect) [4]u8 {
+    return at(px, r.x + 1.5, r.y + 1.5);
+}
+
+test "a registered line icon and SVG icon draw at the icon's size in its color" {
+    var s: Icons = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Icons.view), .{ .width = 200, .height = 60 });
+    defer t.deinit();
+    t.settle(1);
+    const rects = iconRects(&t);
+    // The 24-unit grid at 20 points, as nanoui's line icons are drawn.
+    try testing.expectEqual(@as(f32, 24), rects[0].w);
+    try testing.expectEqual(@as(f32, 24), rects[0].h);
+    try testing.expectEqual(@as(f32, 24), rects[1].w);
+    const px = try t.render(testing.allocator);
+    defer px.deinit(testing.allocator);
+    try testing.expect(near(middle(px, rects[0]), s.text));
+    try testing.expect(near(corner(px, rects[0]), s.text));
+    try testing.expect(near(middle(px, rects[1]), red));
+    try testing.expect(near(corner(px, rects[1]), red));
+}
+
+test "names not registered fall back to the built-in icons, unknown ones to nothing" {
+    var s: Icons = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Icons.view), .{ .width = 200, .height = 60 });
+    defer t.deinit();
+    t.settle(1);
+    const rects = iconRects(&t);
+    const px = try t.render(testing.allocator);
+    defer px.deinit(testing.allocator);
+    const ground = at(px, 1, 1);
+    // "plus" crosses its middle.
+    try testing.expect(!std.mem.eql(u8, &ground, &middle(px, rects[2])));
+    // Nothing drawn for an unknown name, in a box of its size.
+    try testing.expectEqual(@as(f32, 20), rects[4].w);
+    try testing.expectEqualSlices(u8, &ground, &middle(px, rects[4]));
+}
+
+test "an app icon replaces an SF Symbol only when asked, nanoui's line icon always" {
+    var s: Icons = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Icons.view), .{ .width = 200, .height = 60 });
+    defer t.deinit();
+    t.settle(1);
+    {
+        const px = try t.render(testing.allocator);
+        defer px.deinit(testing.allocator);
+        const star = corner(px, iconRects(&t)[3]);
+        // Apple keeps its symbol, a star with no ink in the corner.
+        try testing.expectEqual(ui.portable, near(star, green));
+    }
+    s.override = true;
+    t.frame();
+    {
+        const px = try t.render(testing.allocator);
+        defer px.deinit(testing.allocator);
+        try testing.expect(near(corner(px, iconRects(&t)[3]), green));
+    }
+    // Registered no more: the built-in star again, not the square drawn before.
+    s.set = &.{};
+    t.frame();
+    {
+        const px = try t.render(testing.allocator);
+        defer px.deinit(testing.allocator);
+        try testing.expect(!near(corner(px, iconRects(&t)[3]), green));
+    }
+}
+
+test "an unknown icon is named once, and only so many names are kept" {
+    var r: Registry = .{};
+    try testing.expect(r.firstMiss("nope"));
+    try testing.expect(!r.firstMiss("nope"));
+    try testing.expect(r.firstMiss("other"));
+    var buf: [8]u8 = undefined;
+    for (0..64) |i| _ = r.firstMiss(std.fmt.bufPrint(&buf, "n{d}", .{i}) catch unreachable);
+    try testing.expect(!r.firstMiss("n63"));
+    try testing.expect(!r.firstMiss("nope"));
+}
