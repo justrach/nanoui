@@ -485,6 +485,7 @@ test {
     _ = @import("tests_input.zig");
     _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
+    _ = @import("tests_toggle_focus.zig");
     _ = @import("retain.zig");
     _ = @import("layout_wrap.zig");
     _ = @import("tests_layout.zig");
