@@ -1,6 +1,6 @@
 //! Linux global shortcuts' platform-free half, tested on every host: which
-//! path a session takes, a `ui.Shortcut` as an X11 keysym and modifier mask,
-//! and as the XDG desktop portal's trigger and shortcut id.
+//! path a session takes, and a `ui.Shortcut` as an X11 keysym and modifier
+//! mask.
 const std = @import("std");
 const Shortcut = @import("../ui/input.zig").Shortcut;
 
@@ -83,56 +83,6 @@ fn keysym(key: u21) ?u32 {
     };
 }
 
-/// The keysym's name, as the shortcuts spec writes the key.
-fn keysymName(buf: []u8, sym: u32) ?[]const u8 {
-    const named = [_]struct { u32, []const u8 }{
-        .{ ' ', "space" },      .{ '!', "exclam" },       .{ '"', "quotedbl" },    .{ '#', "numbersign" },
-        .{ '$', "dollar" },     .{ '%', "percent" },      .{ '&', "ampersand" },   .{ '\'', "apostrophe" },
-        .{ '(', "parenleft" },  .{ ')', "parenright" },   .{ '*', "asterisk" },    .{ '+', "plus" },
-        .{ ',', "comma" },      .{ '-', "minus" },        .{ '.', "period" },      .{ '/', "slash" },
-        .{ ':', "colon" },      .{ ';', "semicolon" },    .{ '<', "less" },        .{ '=', "equal" },
-        .{ '>', "greater" },    .{ '?', "question" },     .{ '@', "at" },          .{ '[', "bracketleft" },
-        .{ '\\', "backslash" }, .{ ']', "bracketright" }, .{ '^', "asciicircum" }, .{ '_', "underscore" },
-        .{ '`', "grave" },      .{ '{', "braceleft" },    .{ '|', "bar" },         .{ '}', "braceright" },
-        .{ '~', "asciitilde" }, .{ 0xff08, "BackSpace" }, .{ 0xff09, "Tab" },      .{ 0xff0d, "Return" },
-        .{ 0xff1b, "Escape" },  .{ 0xff50, "Home" },      .{ 0xff51, "Left" },     .{ 0xff52, "Up" },
-        .{ 0xff53, "Right" },   .{ 0xff54, "Down" },      .{ 0xff55, "Page_Up" },  .{ 0xff56, "Page_Down" },
-        .{ 0xff57, "End" },     .{ 0xff63, "Insert" },    .{ 0xffff, "Delete" },
-    };
-    for (named) |n| if (n[0] == sym) return n[1];
-    return switch (sym) {
-        '0'...'9', 'a'...'z' => std.fmt.bufPrint(buf, "{c}", .{@as(u8, @intCast(sym))}) catch null,
-        0xffbe...0xffd1 => std.fmt.bufPrint(buf, "F{d}", .{sym - 0xffbe + 1}) catch null,
-        // Latin-1's other names are long; its keysyms read as `0x..` too.
-        else => std.fmt.bufPrint(buf, "0x{x}", .{sym}) catch null,
-    };
-}
-
-/// `s` as the portal's `preferred_trigger` (the XDG shortcuts spec's
-/// `CTRL+SHIFT+a`), written into `buf`; null when it has no trigger.
-pub fn portalTrigger(buf: []u8, s: Shortcut) ?[]const u8 {
-    const chord = x11Chord(s) orelse return null;
-    var name_buf: [8]u8 = undefined;
-    const name = keysymName(&name_buf, chord.keysym) orelse return null;
-    return std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{
-        if (s.ctrl) "CTRL+" else "",
-        if (s.alt) "ALT+" else "",
-        if (s.shift) "SHIFT+" else "",
-        name,
-    }) catch null;
-}
-
-/// The portal shortcut id of registration `id`.
-pub fn portalId(buf: []u8, id: u32) []const u8 {
-    return std.fmt.bufPrint(buf, "nanoui-{d}", .{id}) catch unreachable;
-}
-
-/// The registration a portal shortcut id names, or null when it isn't ours.
-pub fn parsePortalId(text: []const u8) ?u32 {
-    if (!std.mem.startsWith(u8, text, "nanoui-")) return null;
-    return std.fmt.parseInt(u32, text["nanoui-".len..], 10) catch null;
-}
-
 const testing = std.testing;
 
 test "Linux global shortcuts take the portal on Wayland, X11 on X, else nothing" {
@@ -179,22 +129,4 @@ test "Linux global shortcuts grab past CapsLock and NumLock and match without th
     // NumLock on another modifier is ignored there, and Mod2 then counts.
     try testing.expect(stateMatches(m, m | (1 << 7), 1 << 7));
     try testing.expect(!stateMatches(m, m | mod2_mask, 1 << 7));
-}
-
-test "Linux global shortcuts write portal triggers and ids" {
-    var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("CTRL+SHIFT+a", portalTrigger(&buf, .{ .key = 'A', .ctrl = true, .shift = true }).?);
-    try testing.expectEqualStrings("CTRL+ALT+space", portalTrigger(&buf, .{ .key = ' ', .ctrl = true, .alt = true }).?);
-    try testing.expectEqualStrings("ALT+F10", portalTrigger(&buf, .{ .key = Shortcut.f(10), .alt = true }).?);
-    try testing.expectEqualStrings("SHIFT+Return", portalTrigger(&buf, .{ .key = Shortcut.enter, .shift = true }).?);
-    try testing.expectEqualStrings("CTRL+slash", portalTrigger(&buf, .{ .key = '/', .ctrl = true }).?);
-    try testing.expectEqualStrings("CTRL+7", portalTrigger(&buf, .{ .key = '7', .ctrl = true }).?);
-    try testing.expectEqual(@as(?[]const u8, null), portalTrigger(&buf, .{ .key = 'k' }));
-    try testing.expectEqual(@as(?[]const u8, null), portalTrigger(buf[0..4], .{ .key = 'k', .ctrl = true, .alt = true }));
-
-    try testing.expectEqualStrings("nanoui-42", portalId(&buf, 42));
-    try testing.expectEqual(@as(?u32, 42), parsePortalId("nanoui-42"));
-    try testing.expectEqual(@as(?u32, null), parsePortalId("other-42"));
-    try testing.expectEqual(@as(?u32, null), parsePortalId("nanoui-"));
-    try testing.expectEqual(@as(?u32, null), parsePortalId("nanoui-4x"));
 }

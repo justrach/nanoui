@@ -241,7 +241,7 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
-    // Linux global shortcuts: the session's path, X11 grabs, portal triggers.
+    // Linux global shortcuts: the session's path, X11 keysyms and lock masks.
     _ = @import("linux/global_shortcuts_model.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
