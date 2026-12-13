@@ -267,6 +267,8 @@ fn patternInterface(n: *Node, iid: w.Guid) ?*Interface {
         model.PatternId.range_value
     else if (std.meta.eql(iid, text_pat.text_iid))
         model.PatternId.text
+    else if (std.meta.eql(iid, text_pat.text2_iid))
+        model.PatternId.text2
     else
         return null;
 
@@ -286,7 +288,7 @@ fn patternPtr(n: *Node, pat_id: i32) ?*Interface {
         model.PatternId.selection => &n.selection,
         model.PatternId.selection_item => &n.selection_item,
         model.PatternId.range_value => &n.range_value,
-        model.PatternId.text => &n.text,
+        model.PatternId.text, model.PatternId.text2 => &n.text,
         else => null,
     };
 }
@@ -377,6 +379,7 @@ pub fn property(interface: *Interface, id: i32, out: *Variant) callconv(.winapi)
         P.is_selection_item_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.selection_item)),
         P.is_selection_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.selection)),
         P.is_text_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.text)),
+        P.is_text_pattern2_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.text2)),
         P.is_toggle_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.toggle)),
         P.is_value_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.value)),
         else => {},

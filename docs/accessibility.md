@@ -72,8 +72,8 @@ returns these rectangles in screen pixels, cut to the element's visible box
 (lines scrolled out of view are left out). For an element that is not
 focused it returns the element's bounds. Password fields report the caret
 or the whole selection, not their characters' places. Still to come on
-Windows: the caret range, spelling-error annotations, and per-range text
-attributes (UIA's mixed value) for custom editors.
+Windows: spelling-error annotations, and per-range text attributes (UIA's
+mixed value) for custom editors.
 
 ### Scrolling a range into view
 
@@ -124,3 +124,26 @@ focused, is `UiaGetReservedNotSupportedValue`'s object.
 `FindAttribute` returns the whole range when the attribute has the value
 over it, and no range otherwise (nor for an empty range).
 
+### The caret
+
+`access_range.caret(c, element_id)` gives where an element's caret is, a
+byte of its text: the focused text's, or the one a field keeps
+(`Context.edits`) while another has the focus; null when it has none.
+`access_range.caretPosition(c, element_id)` gives where the focused text's
+caret is on its visual line: `beginning_of_line`, `end_of_line`, or
+`unknown` (neither, or text without lines: a password, a custom editor
+that publishes none). Two visual lines share the byte where a line wraps;
+`TextLines.caret_line` says which one the caret is drawn on (a text area's
+End leaves it at the first line's end). Before the spaces a wrapped line
+ends with (not drawn) is its end too. An empty line is its beginning.
+
+**Windows (UI Automation):** the text pattern is `ITextProvider2` too
+(`UIA_TextPattern2Id`, `IsTextPattern2Available`). `GetCaretRange` returns
+an empty range at the caret, in UTF-16 units, with `isActive` true when
+the field has the keyboard focus (as `HasKeyboardFocus`); a password's is
+at its start. `GetSelection` already returns one empty range at the caret
+when nothing is selected in the focused field; an unfocused field returns
+none. `RangeFromAnnotation` fails with `E_INVALIDARG`: nothing is
+annotated. `UIA_CaretPositionAttributeId` is `caretPosition`'s and
+`UIA_CaretBidiModeAttributeId` is `CaretBidiMode_LTR`, as nanoui's own text
+lays every line out left to right; both only for the focused text.

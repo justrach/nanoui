@@ -222,6 +222,9 @@ pub const TextLines = struct {
     lines: []const @import("textfield_lines.zig").Line,
     origin: types.Point,
     line_height: f32,
+    /// The line the caret is drawn on: where two lines share its byte, the
+    /// first after End (a text area's `wrap_end`), else the second.
+    caret_line: usize = 0,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.

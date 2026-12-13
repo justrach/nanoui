@@ -525,7 +525,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
                 .caret_rect = .{ .x = r.x + pad_x + d.caret.x, .y = r.y + pad_y + d.caret.y, .w = opts.caret.width, .h = lh_ },
                 .ends = if (e.caret != e.anchor) lines_mod.ends(c, s, style, lines, @min(e.caret, e.anchor), @max(e.caret, e.anchor), r.x + pad_x, r.y + pad_y - e.scroll_y, lh_) else null,
                 .style = lines_mod.drawn(style, opts.color orelse th.text),
-                .lines = .{ .lines = lines, .origin = .{ .x = r.x + pad_x, .y = r.y + pad_y - e.scroll_y }, .line_height = lh_ },
+                .lines = .{ .lines = lines, .origin = .{ .x = r.x + pad_x, .y = r.y + pad_y - e.scroll_y }, .line_height = lh_, .caret_line = d.line },
             };
         }
         return result;

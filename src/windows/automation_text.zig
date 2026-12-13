@@ -1,5 +1,6 @@
-//! UI Automation `ITextProvider` and `ITextRangeProvider` COM implementations
-//! for Windows native NanoUI text fields.
+//! UI Automation `ITextProvider2` (`ITextProvider` and the caret's range)
+//! and `ITextRangeProvider` COM implementations for Windows native NanoUI
+//! text fields.
 const std = @import("std");
 const access = @import("../ui/access.zig");
 const access_range = @import("../ui/access_range.zig");
@@ -20,6 +21,7 @@ const Interface = core.Interface;
 const Unknown = core.Unknown;
 
 pub const text_iid: w.Guid = .{ .a = 0x3589c92c, .b = 0x63f3, .c = 0x4367, .d = .{ 0x99, 0xbb, 0xad, 0xa6, 0x53, 0xb7, 0x7c, 0xf2 } };
+pub const text2_iid: w.Guid = .{ .a = 0x0dc5e6ed, .b = 0x3e16, .c = 0x4bf1, .d = .{ 0x8f, 0x9a, 0xa9, 0x79, 0x87, 0x8b, 0xc1, 0x95 } };
 pub const text_range_iid: w.Guid = .{ .a = 0x5347ad7b, .b = 0xc355, .c = 0x46f8, .d = .{ 0xaf, 0xf5, 0x90, 0x90, 0x33, 0x58, 0x2f, 0x63 } };
 
 pub const UiaPoint = extern struct { x: f64 = 0, y: f64 = 0 };
@@ -32,6 +34,9 @@ pub const text_vtable = (extern struct {
     range_from_point: *const fn (*Interface, UiaPoint, *?*TextRangeInterface) callconv(.winapi) HR = textRangeFromPoint,
     get_document_range: *const fn (*Interface, *?*TextRangeInterface) callconv(.winapi) HR = textGetDocumentRange,
     get_supported_selection: *const fn (*Interface, *i32) callconv(.winapi) HR = textSupportedSelection,
+    // ITextProvider2's, after ITextProvider's: one table serves both.
+    range_from_annotation: *const fn (*Interface, ?*Interface, *?*TextRangeInterface) callconv(.winapi) HR = textRangeFromAnnotation,
+    get_caret_range: *const fn (*Interface, *w.BOOL, *?*TextRangeInterface) callconv(.winapi) HR = textGetCaretRange,
 }){};
 
 pub const TextRangeInterface = extern struct {
@@ -171,6 +176,33 @@ fn textGetDocumentRange(interface: *Interface, out: *?*TextRangeInterface) callc
 fn textSupportedSelection(interface: *Interface, out: *i32) callconv(.winapi) HR {
     _ = interface.node.state.live() orelse return unavailable;
     out.* = 1; // SupportedTextSelection_Single
+    return ok;
+}
+
+/// No text is annotated: no element is an annotation of it.
+fn textRangeFromAnnotation(interface: *Interface, _: ?*Interface, out: *?*TextRangeInterface) callconv(.winapi) HR {
+    out.* = null;
+    _ = interface.node.state.live() orelse return unavailable;
+    return invalid_arg;
+}
+
+/// An empty range at the caret (`access_range.caret`): the focused text's,
+/// or where another field's was left. A password's is at its start, as
+/// `GetSelection` gives it: where its characters are is not told. Active
+/// when the text has the keyboard focus (as `HasKeyboardFocus`).
+fn textGetCaretRange(interface: *Interface, active: *w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
+    out.* = null;
+    active.* = 0;
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    const item = readItem(interface, &surf, &items) orelse return unavailable;
+    const s = surf.?;
+    const text = model.valueText(item);
+    const at = if (item.password) 0 else model.utf8ToUtf16(text, access_range.caret(&s.ctx, item.id) orelse 0);
+    const range = TextRangeNode.create(interface.node.state, item.id, at, at) orelse return out_of_memory;
+    active.* = @intFromBool(s.window.isFocused() and s.ctx.focus == item.id);
+    out.* = &range.iface;
     return ok;
 }
 
@@ -320,6 +352,9 @@ fn attributeValue(s: *core.Surface, item: access.Element, id: i32, arena: std.me
         A.font_weight => out.* = .integer(a.weight),
         A.is_italic => out.* = .boolean(a.italic),
         A.foreground_color => out.* = .integer(model.colorRef(a.color)),
+        A.caret_position => out.* = .integer(model.caretPosition(access_range.caretPosition(&s.ctx, item.id) orelse .unknown)),
+        // nanoui's own text lays every line out left to right.
+        A.caret_bidi_mode => out.* = .integer(0), // CaretBidiMode_LTR
         else => return notSupported(out),
     }
     return ok;

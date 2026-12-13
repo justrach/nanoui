@@ -442,7 +442,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             .ends = if (hi > lo and it.rect != null) selectionEnds(c, s, style, lines, lo, hi, origin, lh) else null,
             .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
             .style = @import("textfield_lines.zig").drawn(style, opts.color orelse th.text),
-            .lines = .{ .lines = lines, .origin = origin, .line_height = lh },
+            .lines = .{ .lines = lines, .origin = origin, .line_height = lh, .caret_line = cl },
         };
     }
     return result;

@@ -11,6 +11,8 @@ pub const PatternId = struct {
     pub const selection_item: i32 = 10010;
     pub const text: i32 = 10014;
     pub const toggle: i32 = 10015;
+    /// ITextProvider2: the text pattern with the caret's range.
+    pub const text2: i32 = 10024;
 };
 
 pub const ControlType = struct {
@@ -49,6 +51,7 @@ pub const PropertyId = struct {
     pub const is_value_available: i32 = 30043;
     pub const value_value: i32 = 30045;
     pub const value_is_read_only: i32 = 30046;
+    pub const is_text_pattern2_available: i32 = 30119;
     pub const position_in_set: i32 = 30152;
     pub const size_of_set: i32 = 30153;
 };
@@ -61,7 +64,18 @@ pub const TextAttributeId = struct {
     pub const foreground_color: i32 = 40008;
     pub const is_italic: i32 = 40014;
     pub const is_read_only: i32 = 40015;
+    pub const caret_position: i32 = 40038;
+    pub const caret_bidi_mode: i32 = 40039;
 };
+
+/// A caret's place on its line as UIA's CaretPosition attribute takes it.
+pub fn caretPosition(p: @import("../ui/access_range.zig").CaretPosition) i32 {
+    return switch (p) {
+        .unknown => 0,
+        .end_of_line => 1,
+        .beginning_of_line => 2,
+    };
+}
 
 /// A color as UIA's ForegroundColor takes it: a COLORREF, 0x00BBGGRR.
 pub fn colorRef(c: @import("../ui/types.zig").Color) i32 {
@@ -228,7 +242,7 @@ pub fn supportsPattern(e: access.Element, pattern_id: i32) bool {
         PatternId.range_value => supportsRangeValue(e),
         PatternId.selection => supportsSelection(e.role),
         PatternId.selection_item => supportsSelectionItem(e.role),
-        PatternId.text => supportsText(e.role),
+        PatternId.text, PatternId.text2 => supportsText(e.role),
         else => false,
     };
 }
@@ -438,4 +452,15 @@ test "UIA text attributes give a color as a COLORREF and a size in typographic p
     // nanoui's default 14 points are Windows' 10.5 (Segoe UI's 9 are 12).
     try testing.expectEqual(@as(f64, 10.5), fontPoints(14));
     try testing.expectEqual(@as(f64, 9), fontPoints(12));
+}
+
+test "UIA text pattern 2 goes with the text pattern and caret positions take UIA's values" {
+    const field: access.Element = .{ .id = 1, .role = .text_field, .label = "Query", .rect = .{} };
+    const button: access.Element = .{ .id = 2, .role = .button, .label = "Go", .rect = .{} };
+    try testing.expect(supportsPattern(field, PatternId.text2));
+    try testing.expect(!supportsPattern(button, PatternId.text2));
+    // CaretPosition_Unknown, _EndOfLine, _BeginningOfLine.
+    try testing.expectEqual(@as(i32, 0), caretPosition(.unknown));
+    try testing.expectEqual(@as(i32, 1), caretPosition(.end_of_line));
+    try testing.expectEqual(@as(i32, 2), caretPosition(.beginning_of_line));
 }

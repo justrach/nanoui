@@ -168,3 +168,42 @@ pub fn attributes(c: *Context, element_id: u64, name_buf: []u8) ?TextAttributes 
         .read_only = !f.services.capabilities.editable,
     };
 }
+
+/// Where the caret is on its visual line, for UI Automation's caret
+/// position attribute; `unknown` is neither end (UIA's name for it).
+pub const CaretPosition = enum { unknown, end_of_line, beginning_of_line };
+
+/// Where on its line element `element_id`'s caret is: from the lines the
+/// focused text publishes and the one its caret is drawn on. An empty line
+/// is its beginning. `unknown` for text without lines (a password, a custom
+/// editor); null when the element is not the focused text.
+pub fn caretPosition(c: *Context, element_id: u64) ?CaretPosition {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    const l = f.lines orelse return .unknown;
+    // A custom editor may publish no lines.
+    if (l.lines.len == 0) return .unknown;
+    return placeOnLine(f.text, l.lines, @min(l.caret_line, l.lines.len - 1), f.caret);
+}
+
+/// Where byte `at` of `text` is on line `k` of `lines`: its start, its end
+/// (`stop`), or neither. Where a line wraps, the spaces it ends with are
+/// not drawn: before them is its end too, where End puts the caret.
+fn placeOnLine(text: []const u8, lines: []const lines_mod.Line, k: usize, at: usize) CaretPosition {
+    const line = lines[k];
+    if (at == line.start) return .beginning_of_line;
+    if (at == line.stop) return .end_of_line;
+    const wraps = k + 1 < lines.len and lines[k + 1].start == line.stop;
+    if (!wraps or at < line.start or at > line.stop or line.stop > text.len) return .unknown;
+    for (text[at..line.stop]) |b| if (b != ' ' and b != '\t') return .unknown;
+    return .end_of_line;
+}
+
+/// Where element `element_id`'s caret is, a byte of its text: the focused
+/// text's, or the one a field keeps while another has the focus (it may be
+/// past the text's end if the app changed it). Null when it has none.
+pub fn caret(c: *const Context, element_id: u64) ?usize {
+    if (c.focused_text) |f| if (f.id == element_id) return f.caret;
+    const e = c.edits.get(element_id) orelse return null;
+    return e.caret;
+}
