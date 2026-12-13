@@ -205,8 +205,8 @@ pub const ImageOptions = widgets.ImageOptions;
 pub const ImageSource = @import("images.zig").Source;
 /// Decodes a picture as `ui.image` does, on any thread: an app decodes on its
 /// worker and draws the result through `.pixels`.
-pub const decodeImage = @import("images_decode.zig").decodeImage;
-pub const DecodedImage = @import("images_decode.zig").Image;
+pub const decodeImage = @import("images_decode.zig").load;
+pub const DecodedImage = @import("images.zig").Decoded;
 pub const svg = widgets.svg;
 /// A font the app brings, found by family name (`Theme.font`, …).
 pub const registerFont = @import("font_registry.zig").register;

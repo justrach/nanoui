@@ -45,12 +45,12 @@ fn expectSameOffThread(bytes: []const u8, max_side: u32) !ui.DecodedImage {
     defer off.deinit(testing.allocator);
     const here = try ui.decodeImage(testing.allocator, bytes, max_side);
     errdefer here.deinit(testing.allocator);
+    try testing.expectEqual(here.w, off.w);
+    try testing.expectEqual(here.h, off.h);
     try testing.expectEqual(here.width, off.width);
     try testing.expectEqual(here.height, off.height);
-    try testing.expectEqual(here.full_width, off.full_width);
-    try testing.expectEqual(here.full_height, off.full_height);
     try testing.expectEqualSlices(u8, here.bgra, off.bgra);
-    try testing.expectEqual(@as(usize, here.width) * here.height * 4, here.bgra.len);
+    try testing.expectEqual(@as(usize, here.w) * here.h * 4, here.bgra.len);
     return here;
 }
 
@@ -62,16 +62,16 @@ test "ui.decodeImage on a worker thread decodes PNG and JPEG as the UI thread do
         // Scaled down to the side asked, keeping its own size.
         const d = try expectSameOffThread(png, 16);
         defer d.deinit(gpa);
-        try testing.expectEqual(@as(u32, 16), d.width);
-        try testing.expectEqual(@as(u32, 8), d.height);
-        try testing.expectEqual(@as(u32, 64), d.full_width);
-        try testing.expectEqual(@as(u32, 32), d.full_height);
+        try testing.expectEqual(@as(u32, 16), d.w);
+        try testing.expectEqual(@as(u32, 8), d.h);
+        try testing.expectEqual(@as(u32, 64), d.width);
+        try testing.expectEqual(@as(u32, 32), d.height);
     }
     {
         // Premultiplied: no channel exceeds its alpha.
         const d = try expectSameOffThread(png, 64);
         defer d.deinit(gpa);
-        try testing.expectEqual(@as(u32, 64), d.width);
+        try testing.expectEqual(@as(u32, 64), d.w);
         const right = d.bgra[(10 * 64 + 63) * 4 ..][0..4];
         try testing.expect(right[3] < 200);
         for (0..3) |k| try testing.expect(right[k] <= right[3]);
@@ -79,7 +79,7 @@ test "ui.decodeImage on a worker thread decodes PNG and JPEG as the UI thread do
     {
         const d = try expectSameOffThread(real_jpeg, 1024);
         defer d.deinit(gpa);
-        try testing.expectEqual(@as(u32, 16), d.width);
+        try testing.expectEqual(@as(u32, 16), d.w);
         try testing.expectEqual(@as(u8, 255), d.bgra[3]);
     }
 }
@@ -94,7 +94,7 @@ test "ui.decodeImage turns an EXIF-oriented JPEG upright on a worker thread" {
     // comes to the top-left, and the stored top-left to the top-right.
     const top_left = d.bgra[0..4];
     try testing.expect(top_left[1] > 200 and top_left[2] < 40);
-    const top_right = d.bgra[(d.width - 1) * 4 ..][0..4];
+    const top_right = d.bgra[(d.w - 1) * 4 ..][0..4];
     try testing.expect(top_right[1] < 40 and top_right[2] < 40);
 }
 
@@ -102,10 +102,10 @@ test "ui.decodeImage turns EXIF-oriented PNGs upright on a worker thread (ImageI
     if (ui.portable or @import("builtin").os.tag != .macos) return error.SkipZigTest;
     const d = try expectSameOffThread(@embedFile("fixtures/image_orientation/large-rotate-270.png"), 128);
     defer d.deinit(testing.allocator);
-    try testing.expectEqual(@as(u32, 600), d.full_width);
-    try testing.expectEqual(@as(u32, 300), d.full_height);
-    try testing.expectEqual(@as(u32, 128), d.width);
-    try testing.expectEqual(@as(u32, 64), d.height);
+    try testing.expectEqual(@as(u32, 600), d.width);
+    try testing.expectEqual(@as(u32, 300), d.height);
+    try testing.expectEqual(@as(u32, 128), d.w);
+    try testing.expectEqual(@as(u32, 64), d.h);
 }
 
 const Draw = struct {
