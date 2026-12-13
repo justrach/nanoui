@@ -162,8 +162,7 @@ pub fn build(b: *std.Build) void {
     if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
     for (examples ++ .{"presentation-probe"}) |name| {
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
-        if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
-        if (os != .ios and std.mem.eql(u8, name, "ios-open-urls")) continue;
+        if (os != .ios and std.mem.startsWith(u8, name, "ios-")) continue;
         if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
         // macOS and iOS, WebView2 on Windows, WebKitGTK on Linux.

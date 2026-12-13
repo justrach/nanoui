@@ -9,7 +9,6 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const App = @import("app.zig").App;
 const Window = @import("window.zig").Window;
-const open_urls = @import("open_urls.zig");
 
 fn sharedApplication() objc.Object {
     return objc.msg(objc.Object, objc.class("UIApplication"), "sharedApplication", .{});
@@ -202,7 +201,7 @@ fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object,
     const app = App.shared() orelse return;
     // A link that launched the app comes with its scene: handed over once
     // the scene shows its window.
-    defer open_urls.fromContexts(app, objc.msg(?objc.Object, options, "URLContexts", .{}));
+    defer if (objc.msg(?objc.Object, options, "URLContexts", .{})) |contexts| openContexts(app, contexts);
     // One scene shows the app's stack of windows; others have one window each.
     if (app.uiwindow != null) return connectOwn(app, scene);
     // Connected in the background (a launch for a background task): no
@@ -216,13 +215,32 @@ fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object,
 
 fn sceneOpenURLs(_: objc.Object, _: objc.SEL, _: objc.Object, contexts: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
-    open_urls.fromContexts(app, contexts);
+    openContexts(app, contexts);
+}
+
+/// A scene's `UIOpenURLContext`s (an NSSet), in one call.
+fn openContexts(app: *App, contexts: objc.Object) void {
+    const all = objc.msg(objc.Object, contexts, "allObjects", .{});
+    _ = openUrls(app, objc.msg(objc.Object, all, "valueForKey:", .{objc.nsString("URL")}));
 }
 
 /// Without scenes, links come to the app's delegate.
 fn openURL(_: objc.Object, _: objc.SEL, _: objc.Object, url: objc.Object, _: ?objc.Object) callconv(.c) objc.BOOL {
     const app = App.shared() orelse return objc.NO;
-    return if (open_urls.fromUrl(app, url)) objc.YES else objc.NO;
+    const one = objc.msg(objc.Object, objc.class("NSArray"), "arrayWithObject:", .{url});
+    return if (openUrls(app, one)) objc.YES else objc.NO;
+}
+
+/// Links that open the app (`Options.on_open_urls`), an NSArray of NSURLs:
+/// on the main thread, after the window is attached, borrowed for the call.
+/// False when none were handed over, so UIKit is told they were not opened.
+fn openUrls(app: *App, urls: objc.Object) bool {
+    const f = app.options.on_open_urls orelse return false;
+    if (objc.msg(objc.NSUInteger, urls, "count", .{}) == 0) return false;
+    var arena: std.heap.ArenaAllocator = .init(app.gpa);
+    defer arena.deinit();
+    f(app.options.ctx, objc.urlStrings(arena.allocator(), urls) catch return false);
+    return true;
 }
 
 fn sceneDisconnect(_: objc.Object, _: objc.SEL, scene: objc.Object) callconv(.c) void {
