@@ -19,6 +19,7 @@ const launch = @import("launch.zig");
 const Config = @import("config.zig").Config;
 const Event = @import("event.zig").Event;
 const ui_jobs = @import("ui_jobs.zig");
+const lifecycle_model = @import("lifecycle_model.zig");
 
 /// What the activity tells the app's thread.
 pub const Command = union(enum) {
@@ -75,6 +76,9 @@ pub var external_dir: [512:0]u8 = @splat(0);
 pub var started: bool = false;
 pub var resumed: bool = false;
 pub var focused: bool = false;
+/// The keyboard a field asked for, held until the activity is resumed
+/// and its window focused (app's thread).
+pub var keyboard: lifecycle_model.KeyboardGate = .{};
 pub var destroying: bool = false;
 pub var listener: ?Listener = null;
 var app_thread: ?std.Thread.Id = null;
@@ -198,9 +202,18 @@ fn apply(cmd: Command) void {
         .config => |c| config = c,
         .start => started = true,
         .stop => started = false,
-        .resume_ => resumed = true,
-        .pause => resumed = false,
-        .focus => |f| focused = f,
+        .resume_ => {
+            resumed = true;
+            keyboard.handle(.resume_);
+        },
+        .pause => {
+            resumed = false;
+            keyboard.handle(.pause);
+        },
+        .focus => |f| {
+            focused = f;
+            keyboard.focus(f);
+        },
         .destroy => {
             started = false;
             lock();
@@ -503,6 +516,7 @@ pub fn create(a: *ndk.ANativeActivity) void {
     started = false;
     resumed = false;
     focused = false;
+    keyboard = .{};
     destroying = false;
     listener = null;
     queued = 0;

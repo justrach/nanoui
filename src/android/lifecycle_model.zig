@@ -49,6 +49,53 @@ pub const Model = struct {
     }
 };
 
+/// A keyboard asked for before the activity is resumed and its window
+/// focused does not come up (`showSoftInput` does nothing then), so the
+/// request waits until both are true and then runs once. A request for
+/// another field replaces it; `drop` forgets it.
+pub const KeyboardGate = struct {
+    resumed: bool = false,
+    focused: bool = false,
+    /// The field whose request waits (0: none).
+    held: u64 = 0,
+
+    pub fn handle(self: *KeyboardGate, event: Event) void {
+        switch (event) {
+            .resume_ => self.resumed = true,
+            .pause => self.resumed = false,
+            .start, .stop, .destroy => {},
+        }
+    }
+
+    pub fn focus(self: *KeyboardGate, has: bool) void {
+        self.focused = has;
+    }
+
+    /// Whether `field`'s keyboard may come up now; if not, it waits.
+    pub fn request(self: *KeyboardGate, field: u64) bool {
+        if (self.ready()) {
+            self.held = 0;
+            return true;
+        }
+        self.held = field;
+        return false;
+    }
+
+    /// A request waits and may run now: the field syncs again.
+    pub fn due(self: *const KeyboardGate) bool {
+        return self.held != 0 and self.ready();
+    }
+
+    fn ready(self: *const KeyboardGate) bool {
+        return self.resumed and self.focused;
+    }
+
+    /// The field changed or went: its waiting request goes too.
+    pub fn drop(self: *KeyboardGate) void {
+        self.held = 0;
+    }
+};
+
 const TestProbe = struct {
     events: [8]mobile_activity.State = undefined,
     count: usize = 0,
@@ -116,4 +163,60 @@ test "android lifecycle model handles pre-started run, abrupt replacement, and p
         &.{ .foreground, .background },
         replacement_probe.events[0..replacement_probe.count],
     );
+}
+
+test "android keyboard gate holds a request until resumed and focused, then runs it once" {
+    var gate: KeyboardGate = .{};
+    try std.testing.expect(!gate.request(7));
+    gate.handle(.start);
+    gate.handle(.resume_);
+    try std.testing.expect(!gate.due());
+    gate.focus(true);
+    try std.testing.expect(gate.due());
+    try std.testing.expect(gate.request(7));
+    try std.testing.expect(!gate.due());
+}
+
+test "android keyboard gate runs a request at once when resumed and focused" {
+    var gate: KeyboardGate = .{};
+    gate.focus(true);
+    gate.handle(.resume_);
+    try std.testing.expect(!gate.due());
+    try std.testing.expect(gate.request(7));
+    try std.testing.expect(!gate.due());
+}
+
+test "android keyboard gate drops a held request when the field changes" {
+    var gate: KeyboardGate = .{};
+    try std.testing.expect(!gate.request(7));
+    gate.drop();
+    gate.handle(.resume_);
+    gate.focus(true);
+    try std.testing.expect(!gate.due());
+
+    // Another field's request replaces the first one's.
+    var other: KeyboardGate = .{};
+    try std.testing.expect(!other.request(7));
+    try std.testing.expect(!other.request(8));
+    other.handle(.resume_);
+    other.focus(true);
+    try std.testing.expect(other.due());
+    try std.testing.expectEqual(@as(u64, 8), other.held);
+}
+
+test "android keyboard gate does not run a released request again after pause or blur" {
+    var gate: KeyboardGate = .{};
+    try std.testing.expect(!gate.request(7));
+    gate.handle(.resume_);
+    gate.focus(true);
+    try std.testing.expect(gate.request(7));
+    gate.focus(false);
+    gate.handle(.pause);
+    try std.testing.expect(!gate.due());
+    gate.handle(.resume_);
+    gate.focus(true);
+    try std.testing.expect(!gate.due());
+    // A request while paused or blurred waits again.
+    gate.handle(.pause);
+    try std.testing.expect(!gate.request(7));
 }

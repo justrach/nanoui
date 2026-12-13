@@ -441,6 +441,8 @@ pub const App = struct {
             },
             .input_created, .input_destroyed => {},
         }
+        // A keyboard held for the window may come up now.
+        if (activity.keyboard.due()) self.wantFrame();
     }
 
     fn takes(ctx: *anyopaque, e: *const Event) bool {

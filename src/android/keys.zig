@@ -288,6 +288,7 @@ pub fn syncFocus(s: *Surface) void {
     s.keys.keyboard_multiline = multiline;
     s.keys.show_on_sync = want != 0 and (!had or s.keys.show_on_sync);
     discardFieldSync(&s.keys);
+    activity.keyboard.drop();
     if (want == 0) {
         _ = activity.onUiThread(null, ime.hide);
     }
@@ -339,6 +340,10 @@ pub fn syncText(s: *Surface) void {
         st.have_mirror = applied;
         if (applied) st.show_on_sync = false;
     }
+
+    // On a cold launch this can run before the window has focus, when the
+    // keyboard would not come up: its request waits for it.
+    if (st.show_on_sync and !st.have_mirror and !activity.keyboard.request(f.id)) return;
 
     // A field edit or composition cancel takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
