@@ -34,7 +34,7 @@ pub const Options = struct {
     on_activity: ?activity_events.Callback = null,
     /// Kept for the desktop's sake: iOS apps never quit themselves.
     quit_on_last_window_closed: bool = true,
-    /// Given to `on_open_urls`: links that open the app, as on the desktop.
+    /// Links that open the app, and their context, as on the desktop (`scenes.zig`).
     ctx: ?*anyopaque = null,
     on_open_urls: ?*const fn (ctx: ?*anyopaque, urls: []const []const u8) void = null,
 };
