@@ -34,6 +34,9 @@ pub const Options = struct {
     on_activity: ?activity_events.Callback = null,
     /// Kept for the desktop's sake: iOS apps never quit themselves.
     quit_on_last_window_closed: bool = true,
+    /// Links that open the app, and their context, as on the desktop (`open_urls.zig`).
+    ctx: ?*anyopaque = null,
+    on_open_urls: ?*const fn (ctx: ?*anyopaque, urls: []const []const u8) void = null,
 };
 
 /// The one app: UIKit makes its delegates itself, by class name.

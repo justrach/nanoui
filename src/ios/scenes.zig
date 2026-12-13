@@ -9,6 +9,7 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const App = @import("app.zig").App;
 const Window = @import("window.zig").Window;
+const open_urls = @import("open_urls.zig");
 
 fn sharedApplication() objc.Object {
     return objc.msg(objc.Object, objc.class("UIApplication"), "sharedApplication", .{});
@@ -147,6 +148,7 @@ pub fn defineClasses() objc.Class {
         .protocols = &.{"UIWindowSceneDelegate"},
         .methods = &.{
             .{ .name = "scene:willConnectToSession:options:", .imp = &sceneConnect, .types = "v@:@@@" },
+            .{ .name = "scene:openURLContexts:", .imp = &sceneOpenURLs, .types = "v@:@@" },
             .{ .name = "sceneDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "sceneWillEnterForeground:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "sceneDidEnterBackground:", .imp = &enteredBackground, .types = "v@:@" },
@@ -162,6 +164,7 @@ pub fn defineClasses() objc.Class {
         .methods = &.{
             .{ .name = "application:didFinishLaunchingWithOptions:", .imp = &didFinishLaunching, .types = "B@:@@" },
             .{ .name = "application:configurationForConnectingSceneSession:options:", .imp = &sceneConfiguration, .types = "@@:@@@" },
+            .{ .name = "application:openURL:options:", .imp = &openURL, .types = "B@:@@@" },
             .{ .name = "applicationDidBecomeActive:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "applicationWillEnterForeground:", .imp = &becameActive, .types = "v@:@" },
             .{ .name = "applicationDidEnterBackground:", .imp = &enteredBackground, .types = "v@:@" },
@@ -195,8 +198,11 @@ fn sceneConfiguration(_: objc.Object, _: objc.SEL, _: objc.Object, session: objc
     return config;
 }
 
-fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object, _: objc.Object) callconv(.c) void {
+fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object, options: objc.Object) callconv(.c) void {
     const app = App.shared() orelse return;
+    // A link that launched the app comes with its scene: handed over once
+    // the scene shows its window.
+    defer open_urls.fromContexts(app, objc.msg(?objc.Object, options, "URLContexts", .{}));
     // One scene shows the app's stack of windows; others have one window each.
     if (app.uiwindow != null) return connectOwn(app, scene);
     // Connected in the background (a launch for a background task): no
@@ -206,6 +212,17 @@ fn sceneConnect(_: objc.Object, _: objc.SEL, scene: objc.Object, _: objc.Object,
     defer objc.release(win);
     app.attach(win);
     if (!app.active) app.setActive(false);
+}
+
+fn sceneOpenURLs(_: objc.Object, _: objc.SEL, _: objc.Object, contexts: objc.Object) callconv(.c) void {
+    const app = App.shared() orelse return;
+    open_urls.fromContexts(app, contexts);
+}
+
+/// Without scenes, links come to the app's delegate.
+fn openURL(_: objc.Object, _: objc.SEL, _: objc.Object, url: objc.Object, _: ?objc.Object) callconv(.c) objc.BOOL {
+    const app = App.shared() orelse return objc.NO;
+    return if (open_urls.fromUrl(app, url)) objc.YES else objc.NO;
 }
 
 fn sceneDisconnect(_: objc.Object, _: objc.SEL, scene: objc.Object) callconv(.c) void {
