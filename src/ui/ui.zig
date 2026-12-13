@@ -39,6 +39,7 @@ pub const Keymap = @import("keymap.zig").Keymap;
 pub const Command = @import("input.zig").Command;
 pub const TextOp = @import("input.zig").TextOp;
 pub const FocusedText = ctx_mod.FocusedText;
+pub const TextReveal = @import("input.zig").TextReveal;
 pub const text_services = @import("text_services.zig");
 pub const Cursor = ctx_mod.Cursor;
 pub const Theme = @import("theme.zig").Theme;

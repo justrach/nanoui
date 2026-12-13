@@ -57,6 +57,15 @@ pub fn postStep(state: *core.State, surface: *core.Surface, id: u64, dir: i8) HR
     return hr;
 }
 
+/// ScrollIntoView: the next frame scrolls the text's view to the range,
+/// at its top (`top`) or bottom (`Context.a11yRevealText`).
+pub fn postRevealText(state: *core.State, surface: *core.Surface, id: u64, start_u16: usize, end_u16: usize, top: bool) HR {
+    state.pending_reveal = .{ .id = id, .start_u16 = start_u16, .end_u16 = end_u16, .top = top };
+    const hr = postId(surface, id, core.reveal_text_message);
+    if (hr != ok) state.pending_reveal = null;
+    return hr;
+}
+
 fn postId(surface: *core.Surface, id: u64, action: u32) HR {
     const hi: i32 = @bitCast(@as(u32, @truncate(id >> 32)));
     const lo: u32 = @truncate(id);
@@ -94,7 +103,8 @@ fn raiseChecked(state: *core.State, id: u64, event: i32) void {
 
 pub fn message(window: *core.Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
     const is_action = msg == core.invoke_message or msg == core.focus_message or
-        msg == core.set_value_message or msg == core.select_text_message or msg == core.step_message;
+        msg == core.set_value_message or msg == core.select_text_message or msg == core.step_message or
+        msg == core.reveal_text_message;
     if (msg != w.WM_GETOBJECT and !is_action) return null;
     const surface = window.surface orelse return null;
     const hwnd = window.hwnd orelse return null;
@@ -165,6 +175,16 @@ pub fn message(window: *core.Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LR
             var ops: [1]input.TextOp = .{.{ .select = .{ .anchor = b0, .caret = b1 } }};
             applyTextOps(surface, item.id, &ops);
             raiseChecked(state, item.id, model.EventId.text_selection_changed);
+        },
+        core.reveal_text_message => {
+            const rv = state.pending_reveal orelse return 0;
+            state.pending_reveal = null;
+            if (rv.id != item.id) return 0;
+            const b0 = model.utf16ToUtf8(item.value, rv.start_u16);
+            const b1 = model.utf16ToUtf8(item.value, rv.end_u16);
+            surface.ctx.a11yRevealText(item.id, .{ .start = b0, .end = b1 }, if (rv.top) .top else .bottom);
+            surface.frame();
+            surface.ctx.input.a11y_reveal = null;
         },
         else => {},
     }

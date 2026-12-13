@@ -104,3 +104,32 @@ fn frameRect(f: input.FocusedText, r: ByteRange) types.Rect {
     const y1 = @max(e[0].y + e[0].h, e[1].y + e[1].h);
     return .{ .x = x0, .y = y0, .w = x1 - x0, .h = y1 - y0 };
 }
+
+pub const Edge = @FieldType(input.TextReveal, "edge");
+
+/// The scroll offset that shows content [top, bottom) in a view `view_h`
+/// tall now scrolled to `scroll`: `scroll` when it is all in view; else
+/// `top` at the view's top, or `bottom` at its bottom (`edge`), keeping
+/// `top` in view when the range is taller than the view.
+pub fn revealOffset(scroll: f32, view_h: f32, top: f32, bottom: f32, edge: Edge) f32 {
+    if (top >= scroll and bottom <= scroll + view_h) return scroll;
+    return switch (edge) {
+        .top => top,
+        .bottom => @min(top, bottom - view_h),
+    };
+}
+
+/// A text view's scroll after this frame's reveal request (`Input.a11y_reveal`)
+/// for box `id`, whose `lines` are `lh` apart in a view `view_h` tall:
+/// `scroll` when there is none for it. Unclamped: the view clamps it.
+pub fn revealScroll(c: *const Context, id: u64, text: []const u8, lines: []const lines_mod.Line, lh: f32, scroll: f32, view_h: f32) f32 {
+    const rv = c.input.a11y_reveal orelse return scroll;
+    if (rv.id != id or lines.len == 0) return scroll;
+    const r = rv.range.clampIn(text);
+    const first = lines_mod.lineOf(lines, r.start);
+    // A non-empty range ends on the line of its last byte.
+    const last = if (r.end > r.start) @max(first, lines_mod.lineOf(lines, r.end - 1)) else first;
+    const top = @as(f32, @floatFromInt(first)) * lh;
+    const bottom = @as(f32, @floatFromInt(last + 1)) * lh;
+    return revealOffset(scroll, view_h, top, bottom, rv.edge);
+}

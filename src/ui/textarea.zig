@@ -8,6 +8,7 @@ const types = @import("types.zig");
 const tf = @import("textfield.zig");
 const textedit = @import("textedit.zig");
 const drag = @import("textarea_drag.zig");
+const access_range = @import("access_range.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const EditState = ctx_mod.EditState;
@@ -397,6 +398,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         if (caret_y < e.scroll_y) e.scroll_y = caret_y;
         if (caret_y + lh > e.scroll_y + view_h) e.scroll_y = caret_y + lh - view_h;
     }
+    e.scroll_y = access_range.revealScroll(c, it.id, s, lines, lh, e.scroll_y, view_h);
     e.scroll_y = std.math.clamp(e.scroll_y, 0, @max(0, total - view_h));
     if (scrollable) c.scroll.put(c.gpa, it.id, e.scroll_y) catch {} else _ = c.scroll.remove(it.id);
 

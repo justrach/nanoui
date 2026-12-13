@@ -383,9 +383,15 @@ fn trNoop(iface: *TextRangeInterface) callconv(.winapi) HR {
     return ok;
 }
 
-fn trScrollIntoView(iface: *TextRangeInterface, _: w.BOOL) callconv(.winapi) HR {
-    _ = iface.range.state.live() orelse return unavailable;
-    return ok;
+/// Scrolls the text's own view on the next frame so the range is at its
+/// top (`align_top`) or bottom; a range already in view stays.
+fn trScrollIntoView(iface: *TextRangeInterface, align_top: w.BOOL) callconv(.winapi) HR {
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    _ = readRangeItem(iface, &surf, &items) orelse return unavailable;
+    const r = iface.range;
+    return core.postRevealText(r.state, surf.?, r.id, r.start_u16, r.end_u16, align_top != 0);
 }
 
 fn trGetChildren(iface: *TextRangeInterface, out: *?*anyopaque) callconv(.winapi) HR {

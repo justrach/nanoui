@@ -197,3 +197,135 @@ test "clip keeps the parts of rects inside the element and drops lines scrolled 
     try testing.expectEqual(types.Rect{ .x = 10, .y = 0, .w = 100, .h = 20 }, rects[0]);
     try testing.expectEqual(types.Rect{ .x = 30, .y = 20, .w = 0, .h = 20 }, rects[1]);
 }
+
+// Twenty short lines, one per row: "l00\nl01\n…".
+const twenty = blk: {
+    var s: [20 * 4 - 1]u8 = undefined;
+    for (0..20) |k| {
+        s[k * 4] = 'l';
+        s[k * 4 + 1] = '0' + k / 10;
+        s[k * 4 + 2] = '0' + k % 10;
+        if (k < 19) s[k * 4 + 3] = '\n';
+    }
+    const out = s;
+    break :blk &out;
+};
+
+/// Line `k` of `twenty`, without its newline.
+fn lineRange(k: usize) ar.ByteRange {
+    return .{ .start = k * 4, .end = k * 4 + 3 };
+}
+
+/// A long text area (or multiline field) four lines tall, scrolled to its top.
+const Long = struct {
+    buf: ui.TextBuffer = .{},
+    id: u64 = 0,
+    multiline: bool = false,
+    fn view(s: *@This(), c: *ui.Context) void {
+        const d = ui.div(c).column().sizeFull().p(10);
+        defer d.end();
+        if (s.multiline) {
+            _ = ui.textField(c, &s.buf, .{ .width = .{ .px = 120 }, .multiline = true, .max_lines = 4 });
+        } else _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 120 }, .max_lines = 4 });
+        s.id = s.buf.last_id;
+    }
+};
+
+/// The first rect of `range` in the focused field.
+fn firstRect(t: *ui.Tester, range: ar.ByteRange) types.Rect {
+    var out: [4]types.Rect = undefined;
+    std.debug.assert(ar.rangeRects(&t.ctx, t.ctx.focused_text.?.id, range, &out) >= 1);
+    return out[0];
+}
+
+test "a reveal request scrolls a long text area so the range is at its top or bottom" {
+    for ([_]bool{ false, true }) |multiline| {
+        var s: Long = .{ .multiline = multiline };
+        defer s.buf.deinit();
+        s.buf.set(twenty);
+        s.buf.focus();
+        s.buf.want_caret = 0;
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Long.view), .{ .width = 240, .height = 300 });
+        defer t.deinit();
+        t.settle(0.1);
+        // Scrolled to the top: line 0 on the first row, line 15 far below.
+        const top = firstRect(&t, lineRange(0));
+        const lh = top.h;
+        try testing.expect(firstRect(&t, lineRange(15)).y >= top.y + 4 * lh);
+
+        // As UI Automation's ScrollIntoView(TRUE): line 15 on the first row.
+        t.ctx.a11yRevealText(s.id, lineRange(15), .top);
+        t.frame();
+        try near(top.y, firstRect(&t, lineRange(15)).y);
+        // Its scroll stays when nothing asks again.
+        t.frame();
+        try near(top.y, firstRect(&t, lineRange(15)).y);
+
+        // ScrollIntoView(FALSE): line 8 on the last row.
+        t.ctx.a11yRevealText(s.id, lineRange(8), .bottom);
+        t.frame();
+        try near(top.y + 3 * lh, firstRect(&t, lineRange(8)).y);
+        // A range more lines than the view keeps its first line in view.
+        t.ctx.a11yRevealText(s.id, .{ .start = lineRange(10).start, .end = lineRange(17).end }, .bottom);
+        t.frame();
+        try near(top.y, firstRect(&t, lineRange(10)).y);
+    }
+}
+
+test "a reveal request for a range already in view does not scroll" {
+    var s: Long = .{};
+    defer s.buf.deinit();
+    s.buf.set(twenty);
+    s.buf.focus();
+    s.buf.want_caret = 0;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Long.view), .{ .width = 240, .height = 300 });
+    defer t.deinit();
+    t.settle(0.1);
+    const before = firstRect(&t, lineRange(2));
+    for ([_]@TypeOf(@as(ui.TextReveal, undefined).edge){ .top, .bottom }) |edge| {
+        t.ctx.a11yRevealText(s.id, lineRange(2), edge);
+        t.frame();
+        try testing.expectEqual(before, firstRect(&t, lineRange(2)));
+    }
+    // Another element's request is not this one's.
+    t.ctx.a11yRevealText(s.id +% 1, lineRange(15), .top);
+    t.frame();
+    try testing.expectEqual(before, firstRect(&t, lineRange(2)));
+}
+
+test "a reveal request scrolls a text area that is not focused" {
+    var s: Long = .{};
+    defer s.buf.deinit();
+    s.buf.set(twenty);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Long.view), .{ .width = 240, .height = 300 });
+    defer t.deinit();
+    t.settle(0.1);
+    try testing.expect(t.ctx.focused_text == null);
+    try testing.expectEqual(@as(f32, 0), t.ctx.scroll.get(s.id) orelse 0);
+    t.ctx.a11yRevealText(s.id, lineRange(15), .top);
+    t.frame();
+    const at15 = t.ctx.scroll.get(s.id) orelse 0;
+    try testing.expect(at15 > 0);
+    // The last line can only come to the fourth row: sixteen lines past.
+    t.ctx.a11yRevealText(s.id, lineRange(19), .top);
+    t.frame();
+    const at19 = t.ctx.scroll.get(s.id) orelse 0;
+    try near(at15 / 15, at19 / 16);
+    try testing.expect(t.ctx.focused_text == null);
+}
+
+test "revealOffset leaves a shown range and puts a hidden one at the asked edge" {
+    // A view 40 tall at 100: [100, 140) shown.
+    try testing.expectEqual(@as(f32, 100), ar.revealOffset(100, 40, 110, 130, .top));
+    try testing.expectEqual(@as(f32, 100), ar.revealOffset(100, 40, 100, 140, .bottom));
+    try testing.expectEqual(@as(f32, 200), ar.revealOffset(100, 40, 200, 210, .top));
+    try testing.expectEqual(@as(f32, 170), ar.revealOffset(100, 40, 200, 210, .bottom));
+    try testing.expectEqual(@as(f32, 30), ar.revealOffset(100, 40, 60, 70, .bottom));
+    // Taller than the view: its start stays in view.
+    try testing.expectEqual(@as(f32, 200), ar.revealOffset(100, 40, 200, 300, .bottom));
+    // Partly shown: as hidden.
+    try testing.expectEqual(@as(f32, 130), ar.revealOffset(100, 40, 130, 150, .top));
+}

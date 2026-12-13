@@ -155,6 +155,13 @@ pub fn a11yPress(c: *Context, id: u64) void {
     c.input.a11y_press = id;
 }
 
+/// An assistive client asked to scroll bytes `range` of box `id`'s text
+/// into view at `edge`: the next frame's text area or multiline field with
+/// that id scrolls its lines so.
+pub fn a11yRevealText(c: *Context, id: u64, range: @import("text_services.zig").ByteRange, edge: @FieldType(input.TextReveal, "edge")) void {
+    c.input.a11y_reveal = .{ .id = id, .range = range, .edge = edge };
+}
+
 pub fn addStageHole(c: *Context, r: types.Rect) void {
     if (c.stage_count < c.stage_rects.len) {
         c.stage_rects[c.stage_count] = r;

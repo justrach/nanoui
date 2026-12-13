@@ -72,5 +72,20 @@ returns these rectangles in screen pixels, cut to the element's visible box
 (lines scrolled out of view are left out). For an element that is not
 focused it returns the element's bounds. Password fields report the caret
 or the whole selection, not their characters' places. Still to come on
-Windows: `ScrollIntoView`, text attributes (`GetAttributeValue`,
-`FindAttribute`), the caret range and spelling-error annotations.
+Windows: text attributes (`GetAttributeValue`, `FindAttribute`), the caret
+range and spelling-error annotations.
+
+### Scrolling a range into view
+
+`Context.a11yRevealText(id, range, edge)` asks the text area or multiline
+text field with box id `id` to scroll its own lines on the next frame so
+the byte range shows: its first line at the view's top (`.top`), or its
+last line at the bottom (`.bottom`), keeping the first line in view when
+the range is taller than the view. A range already wholly in view does not
+scroll, and the request is spent with the frame (`Input.a11y_reveal`, an
+edge like `a11y_step`). It works whether or not the text is focused. It
+does not scroll the boxes around the text, nor a one-line field sideways.
+
+**Windows (UI Automation):** `ITextRangeProvider::ScrollIntoView(alignToTop)`
+posts the request to the window's thread, as `Select` does, with
+`alignToTop` as `.top` and `FALSE` as `.bottom`.

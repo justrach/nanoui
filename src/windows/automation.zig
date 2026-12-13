@@ -17,6 +17,7 @@ pub const post = dispatch.post;
 pub const postSetValue = dispatch.postSetValue;
 pub const postSelectText = dispatch.postSelectText;
 pub const postStep = dispatch.postStep;
+pub const postRevealText = dispatch.postRevealText;
 pub const canFocus = dispatch.canFocus;
 
 pub const allocator = std.heap.smp_allocator;
@@ -34,6 +35,7 @@ pub const focus_message: u32 = invoke_message + 1;
 pub const set_value_message: u32 = invoke_message + 2;
 pub const select_text_message: u32 = invoke_message + 3;
 pub const step_message: u32 = invoke_message + 4;
+pub const reveal_text_message: u32 = invoke_message + 5;
 
 pub const unknown_iid: w.Guid = .{ .a = 0, .b = 0, .c = 0, .d = .{ 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
 pub const simple_iid: w.Guid = .{ .a = 0xd6dd68d1, .b = 0x86fd, .c = 0x4332, .d = .{ 0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c } };
@@ -111,6 +113,7 @@ pub const State = struct {
     pending_value: ?[]u8 = null,
     pending_select: ?struct { id: u64, start_u16: usize, end_u16: usize } = null,
     pending_step: ?struct { id: u64, dir: i8 } = null,
+    pending_reveal: ?struct { id: u64, start_u16: usize, end_u16: usize, top: bool } = null,
 
     pub fn close(s: *State) void {
         const surface = s.surface;
@@ -118,6 +121,7 @@ pub const State = struct {
         s.freePendingValue();
         s.pending_select = null;
         s.pending_step = null;
+        s.pending_reveal = null;
         s.selection.reset();
         if (surface) |owner| if (owner.window.hwnd) |window| {
             _ = w.UiaReturnRawElementProvider(window, 0, 0, null);

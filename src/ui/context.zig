@@ -562,6 +562,7 @@ pub const Context = struct {
     pub const adjustable = hooks.adjustable;
     pub const a11yStep = hooks.a11yStep;
     pub const a11yPress = hooks.a11yPress;
+    pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
     pub const state = hooks.state;
     pub const animate = hooks.animate;

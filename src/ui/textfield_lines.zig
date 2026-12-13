@@ -120,8 +120,9 @@ pub const Drawn = struct {
 /// boxes from its content's corner, which layout moves by `e.scroll_y`,
 /// over a spacer as tall as the lines): selection, text, composition and
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
-/// keep the caret in view within `view_h`; else where the wheel left it.
-pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color) Drawn {
+/// keep the caret in view within `view_h`; else where the wheel left it,
+/// or where a reveal request for box `id` asks (`Input.a11y_reveal`).
+pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
@@ -131,6 +132,7 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
         if (cy - e.scroll_y < 0) e.scroll_y = cy;
         if (cy + lh - e.scroll_y > view_h) e.scroll_y = cy + lh - view_h;
     }
+    e.scroll_y = @import("access_range.zig").revealScroll(c, id, s, lines, lh, e.scroll_y, view_h);
     const total = @as(f32, @floatFromInt(lines.len)) * lh;
     e.scroll_y = @max(0, @min(e.scroll_y, total - view_h));
     _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = total } }, .none, null);

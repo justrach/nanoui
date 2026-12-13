@@ -203,6 +203,15 @@ pub const FocusedText = struct {
     }
 };
 
+/// Bytes `range` of box `id`'s text, to scroll into its text view at the
+/// view's `edge` (UI Automation's ScrollIntoView). A range already in view
+/// stays where it is; one taller than the view keeps its start in view.
+pub const TextReveal = struct {
+    id: u64,
+    range: @import("text_services.zig").ByteRange,
+    edge: enum { top, bottom } = .top,
+};
+
 /// A field's visual lines as the frame laid them out: each line's bytes,
 /// drawn `line_height` below the one before, from `origin` (in view points,
 /// the field's scroll taken off). `lines` is the frame's memory: it lasts
@@ -338,6 +347,8 @@ pub const Input = struct {
     /// VoiceOver activated box `id` (a double tap): its `interact` reports
     /// a click wherever the pointer is.
     a11y_press: u64 = 0,
+    /// An assistive client asked to show a range of a text (`TextReveal`).
+    a11y_reveal: ?TextReveal = null,
     /// A pinch in this event (two fingers on a touch screen, a trackpad's
     /// magnify): how much it scaled by (1: none), about `mouse`.
     zoom: f32 = 1,
@@ -433,6 +444,7 @@ pub const Input = struct {
         i.drop = null;
         i.a11y_step = null;
         i.a11y_press = 0;
+        i.a11y_reveal = null;
         i.zoom = 1;
         i.pan = .{};
         i.swipe = null;

@@ -388,3 +388,56 @@ test "UI Automation gives a wrapped text area's range one bounding rectangle per
     }
     window.destroyNow();
 }
+
+test "UI Automation ScrollIntoView scrolls a long text area to the range" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12);
+            defer root.end();
+            _ = ui.textArea(c, &self.buf, .{ .width = .{ .px = 160 }, .max_lines = 4 });
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .flags = .{ .hidden = true }, .gui = true };
+    defer app.destroy();
+    var area: Area = .{};
+    defer area.buf.deinit();
+    // Twenty lines of four bytes ("l00\n"), four of them in view.
+    var text: [80]u8 = undefined;
+    for (0..20) |k| _ = std.fmt.bufPrint(text[k * 4 ..][0..4], "l{d:0>2}\n", .{k}) catch unreachable;
+    area.buf.set(text[0..79]);
+    area.buf.focus();
+    area.buf.want_caret = 0;
+    const window = try app.newWindow(.{ .title = "UIA scroll", .width = 240, .height = 300, .visible = false, .content = .{ .view = .init(&area, Area.view) } });
+    window.surface.?.frame();
+    window.surface.?.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = window.surface.?.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    // Line 15, below the view: no rectangle is in view.
+    const node = text_pat.TextRangeNode.create(state, edit.node.id, 60, 63) orelse return error.OutOfMemory;
+    const range = &node.iface;
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(range.table));
+    defer _ = tr_vt.release(range);
+    const Rects = struct {
+        fn count(vt: *const text_pat.TextRangeVTable, r: *text_pat.TextRangeInterface) !i32 {
+            var arr: ?*anyopaque = null;
+            try testing.expectEqual(uia.ok, vt.get_bounding_rectangles(r, &arr));
+            defer _ = w.SafeArrayDestroy(arr);
+            var ubound: i32 = -1;
+            try testing.expectEqual(@as(i32, 0), w.SafeArrayGetUBound(arr.?, 1, &ubound));
+            return @divExact(ubound + 1, 4);
+        }
+    };
+    try testing.expectEqual(@as(i32, 0), try Rects.count(tr_vt, range));
+    try testing.expectEqual(uia.ok, tr_vt.scroll_into_view(range, 1));
+    loop.runFor(0.1);
+    try testing.expectEqual(@as(i32, 1), try Rects.count(tr_vt, range));
+    window.destroyNow();
+}
