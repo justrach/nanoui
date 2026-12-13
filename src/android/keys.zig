@@ -32,7 +32,7 @@ pub const State = struct {
     /// field, or read back from it): the base the IME composed on. C heap,
     /// as the field's text may be long. Its selection likewise.
     mirror: std.ArrayList(u8) = .empty,
-    mirror_selection: ime.Selection = .at(0),
+    mirror_selection: ime.Selection = ime_sync_model.caretAt(0),
     have_mirror: bool = false,
     /// A tap while the first write is still waiting: treat the window as
     /// focused so `nextWriteKind` can open the keyboard.
@@ -51,7 +51,7 @@ pub const State = struct {
     sync_ops: [3]ctx_mod.TextOp = undefined,
     sync_op_count: usize = 0,
     sync_text: std.ArrayList(u8) = .empty,
-    sync_selection: ime.Selection = .at(0),
+    sync_selection: ime.Selection = ime_sync_model.caretAt(0),
 
     /// Editing keys from a visible IME wait for a read requested after the key.
     deferred_keys: std.ArrayList(DeferredKey) = .empty,
@@ -426,10 +426,10 @@ fn stageRead(st: *State, field: u64, text: []const u8, selection: ?ime.Selection
         st.sync_ops[0] = .{ .command = .select_all };
         st.sync_ops[1] = .{ .insert = st.sync_text.items };
         st.sync_op_count = 2;
-        st.sync_selection = .at(text.len);
+        st.sync_selection = ime_sync_model.caretAt(text.len);
     }
     if (change.select) |sel| {
-        st.sync_ops[st.sync_op_count] = .{ .select = .{ .anchor = sel.anchor, .caret = sel.caret } };
+        st.sync_ops[st.sync_op_count] = .{ .select = sel };
         st.sync_op_count += 1;
         st.sync_selection = sel;
     }
@@ -523,7 +523,7 @@ test "Android IME stages committed text before a deferred key can replay" {
     state.sync.epoch = 1;
     try testing.expect(!stageRead(&state, 7, "stale", null));
     state.read_epoch = state.sync.epoch;
-    try testing.expect(stageRead(&state, 7, "cat", .at(3)));
+    try testing.expect(stageRead(&state, 7, "cat", ime_sync_model.caretAt(3)));
     try testing.expectEqual(@as(u64, 7), state.sync_field);
     var in: input.Input = .{};
     deliverPending(&state, &in);
@@ -539,23 +539,23 @@ test "Android IME gives the field the IME's caret after its text" {
     var state: State = .{};
     defer state.deinit(std.heap.c_allocator);
     try state.mirror.appendSlice(std.heap.c_allocator, "red ferry");
-    state.mirror_selection = .at(3);
-    try testing.expect(stageRead(&state, 7, "red\n ferry", .at(4)));
+    state.mirror_selection = ime_sync_model.caretAt(3);
+    try testing.expect(stageRead(&state, 7, "red\n ferry", ime_sync_model.caretAt(4)));
     var in: input.Input = .{};
     deliverPending(&state, &in);
     const ops = in.opsFor(7);
     try testing.expectEqual(@as(usize, 3), ops.len);
     try testing.expectEqualStrings("red\n ferry", ops[1].insert);
     try testing.expectEqual(@as(usize, 4), ops[2].select.caret);
-    try testing.expect(state.mirror_selection.eql(.at(4)));
+    try testing.expect(std.meta.eql(state.mirror_selection, ime_sync_model.caretAt(4)));
 
     // The keyboard's cursor control moves only the caret.
     in.clearEdges();
-    try testing.expect(stageRead(&state, 7, "red\n ferry", .at(1)));
+    try testing.expect(stageRead(&state, 7, "red\n ferry", ime_sync_model.caretAt(1)));
     deliverPending(&state, &in);
     try testing.expectEqual(@as(usize, 1), in.opsFor(7).len);
     try testing.expectEqual(@as(usize, 1), in.opsFor(7)[0].select.anchor);
-    try testing.expect(state.mirror_selection.eql(.at(1)));
+    try testing.expect(std.meta.eql(state.mirror_selection, ime_sync_model.caretAt(1)));
 }
 
 test "Android IME discards that editor's queued Backspace when Return moves focus" {

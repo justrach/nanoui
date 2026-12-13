@@ -206,6 +206,8 @@ fn onAction(ctx: ?*anyopaque) callconv(.c) void {
         .cut => run(s, .{ .command = .cut }),
         .copy => run(s, .{ .command = .copy }),
         .select_all => {
+            // The keyboard takes the selection in place of what it composes.
+            @import("keys.zig").cancelComposition(s);
             run(s, .{ .command = .select_all });
             // As Android's own fields do: the menu comes back over it all.
             if (!s.dead) show(s);
