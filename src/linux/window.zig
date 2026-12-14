@@ -4,6 +4,7 @@
 //! are GTK 3's.
 const std = @import("std");
 const gtk = @import("gtk.zig");
+const titlebar = @import("titlebar.zig");
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
 const Page = @import("../page_webkitgtk.zig").Page;
@@ -57,6 +58,9 @@ pub const Window = struct {
     height: f64 = 0,
     theme: ?ui.Theme = null,
     title_bar: TitleBar = .default,
+    /// Empty space in the app's title bar also moves the decorated window.
+    title_band: bool = false,
+    controls: ?titlebar.Controls = null,
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     closed: bool = false,
@@ -120,7 +124,6 @@ pub const Window = struct {
         if (page_options) |p| {
             if (Page.create(self, p)) |made| {
                 self.page = made;
-                if (gtk.v4) gtk.v4api.gtk_window_set_child(win, made.view) else gtk.v3.gtk_container_add(win, made.view);
             } else |err| switch (err) {
                 error.WebKitMissing => {
                     std.log.warn("nanoui: no WebKitGTK for this window: showing a notice instead", .{});
@@ -130,6 +133,15 @@ pub const Window = struct {
             }
         }
         if (self.view) |v| self.surface = try Surface.create(self, v, options.theme);
+        const child = if (self.page) |p| p.view else self.surface.?.area;
+        self.title_band = options.decorations and options.title_bar == .hidden and options.layer_shell == null;
+        if (self.title_band) titlebar.hide(win);
+        if (self.title_band and !options.hide_caption_buttons) {
+            self.controls = .{};
+            self.controls.?.attach(self, child);
+        } else if (gtk.v4) {
+            gtk.v4api.gtk_window_set_child(win, child);
+        } else gtk.v3.gtk_container_add(win, child);
         if (options.x != null and options.y != null) self.setPosition(options.x.?, options.y.?) else self.center();
         if (options.always_on_top) self.setAlwaysOnTop(true);
         if (options.opacity < 1) self.setOpacity(options.opacity);
@@ -207,6 +219,7 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        if (self.controls) |*controls| controls.stop();
         @import("window_timer.zig").close(self);
         self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
@@ -307,6 +320,7 @@ pub const Window = struct {
     pub fn setResizable(self: *Window, on: bool) void {
         const win = self.gtkwindow orelse return;
         gtk.api.gtk_window_set_resizable(win, @intFromBool(on));
+        if (self.controls) |*controls| controls.update(self);
     }
 
     pub fn setAlwaysOnTop(self: *Window, on: bool) void {
@@ -341,12 +355,13 @@ pub const Window = struct {
     pub fn setFullScreen(self: *Window, on: bool) void {
         self.full_screen = on;
         const win = self.gtkwindow orelse return;
+        if (self.controls) |*controls| controls.update(self);
         if (on) gtk.api.gtk_window_fullscreen(win) else gtk.api.gtk_window_unfullscreen(win);
     }
 
     pub fn show(self: *Window) void {
         const win = self.gtkwindow orelse return;
-        if (gtk.v4) gtk.v4api.gtk_widget_set_visible(win, 1) else gtk.v3.gtk_widget_show_all(win);
+        if (gtk.v4) gtk.api.gtk_widget_set_visible(win, 1) else gtk.v3.gtk_widget_show_all(win);
         gtk.api.gtk_window_present(win);
         if (self.surface) |s| gtk.api.gtk_widget_grab_focus(s.area);
         if (self.page) |p| gtk.api.gtk_widget_grab_focus(p.view);
@@ -354,7 +369,7 @@ pub const Window = struct {
 
     pub fn hide(self: *Window) void {
         const win = self.gtkwindow orelse return;
-        if (gtk.v4) gtk.v4api.gtk_widget_set_visible(win, 0) else gtk.v3.gtk_widget_hide(win);
+        gtk.api.gtk_widget_set_visible(win, 0);
     }
 
     /// Popovers are macOS's: none hides itself here.

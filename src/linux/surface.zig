@@ -99,7 +99,6 @@ pub const Surface = struct {
             return self;
         }
         self.attach(area);
-        gtk.v3.gtk_container_add(window.gtkwindow.?, area);
         return self;
     }
 
@@ -161,6 +160,7 @@ pub const Surface = struct {
         self.in_frame = true;
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
+        if (self.window.controls) |*controls| controls.center(c.title_bar_height);
         ime.afterBuild(self);
         self.in_frame = false;
         if (self.gl) {

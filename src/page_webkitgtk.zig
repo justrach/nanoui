@@ -152,6 +152,7 @@ pub const Page = struct {
 
     pub fn domReady(self: *Page) void {
         self.queue.domReady();
+        if (self.queue.window.controls) |*controls| controls.sendInsets(self);
         self.queue.sendPageBar();
         if (self.queue.outbox.items.len > 0 and self.queue.schedule())
             self.flush_source = gtk.api.g_timeout_add(0, onFlush, self);

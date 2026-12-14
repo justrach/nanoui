@@ -9,8 +9,7 @@ const ime = @import("ime.zig");
 const surface = @import("surface.zig");
 const Surface = surface.Surface;
 
-/// Puts `s.area` in the window (replacing what was there), drawn and fed
-/// input: a GL area draws in "render" and starts OpenGL when realized; a
+/// Sets up drawing and input: a GL area draws in "render" and starts OpenGL when realized; a
 /// drawing area through its draw function.
 pub fn attachArea(s: *Surface) void {
     const g4 = &gtk.v4api;
@@ -43,7 +42,6 @@ pub fn attachArea(s: *Surface) void {
     gtk.connect(focus, "leave", @ptrCast(&onFocusOut), s);
     g4.gtk_widget_add_controller(area, focus);
     g4.gtk_im_context_set_client_widget(s.im, area);
-    g4.gtk_window_set_child(s.window.gtkwindow.?, area);
 }
 
 fn onRealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {

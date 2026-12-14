@@ -54,6 +54,7 @@ const main_js =
     \\await Report.say("bar " + !!document.getElementById("__nanoui_bar"));
     \\try { await nanoui.call("Report.nope"); } catch (e) { await Report.say("error " + e.message); }
     \\onPing(async ({ n }) => {
+    \\  await Report.say("controls " + document.documentElement.style.getPropertyValue("--nanoui-titlebar-height"));
     \\  await Report.say("ping " + n);
     \\  nanoui.window.close();
     \\});
@@ -130,7 +131,7 @@ test "a page is served, calls Zig, hears an event, and closes its window" {
     defer report.deinit();
     try app.bind(&report);
     try app.registerEvent(Ping);
-    const window = try app.newWindow(.{ .title = "page", .content = .{ .page = .{
+    const window = try app.newWindow(.{ .title = "page", .title_bar = .hidden, .content = .{ .page = .{
         .url = "/",
         .assets = &assets,
         .pages = &.{ .{ .title = "One", .url = "/" }, .{ .title = "Two", .url = "/two" } },
@@ -153,6 +154,8 @@ test "a page is served, calls Zig, hears an event, and closes its window" {
 
     // An event from another thread's path, then the page closes its window:
     // the view goes from under its own message without anything crashing.
+    var buf: [48]u8 = undefined;
+    const controls = try std.fmt.bufPrint(&buf, "controls {d}px", .{window.controls.?.room.top});
     Ping.emit(window, .{ .n = 7 });
     try until(app, struct {
         fn done(a: *App) bool {
@@ -160,6 +163,7 @@ test "a page is served, calls Zig, hears an event, and closes its window" {
         }
     }.done);
     try testing.expect(report.saw("ping 7"));
+    try testing.expect(report.saw(controls));
 }
 
 test "the generated client lists what is bound" {
