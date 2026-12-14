@@ -217,16 +217,32 @@ test "IME read selection leaves out the composing run" {
     try testing.expectEqual(@as(?Selection, .{ .anchor = 0, .caret = 3 }), readSelection("abcd", 0, 5, run));
 }
 
-test "IME read keeps the IME's caret in the middle of the text" {
+test "IME read: mid-paragraph edit keeps the caret after the inserted text" {
     const testing = std.testing;
-    // A suggestion committed mid-paragraph: the caret stays after the word.
-    const after_word: Selection = caretAt(12);
-    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = after_word }), syncRead("harbor fery dock", caretAt(11), "harbor ferry dock", after_word));
-    // Return splits a paragraph: the caret starts the new one.
-    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = caretAt(4) }), syncRead("red ferry", caretAt(3), "red\n ferry", caretAt(4)));
-    // A backwards selection keeps its direction.
+    // Typing "x" in "ab|cd" → "abx|cd".
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = caretAt(3) }), syncRead("abcd", caretAt(2), "abxcd", caretAt(3)));
+    // A backwards selection in the new text keeps its direction.
     const back: Selection = .{ .anchor = 5, .caret = 1 };
     try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = back }), syncRead("abc", caretAt(3), "abcdef", back));
+}
+
+test "IME read: Gboard suggestion in the middle of a paragraph" {
+    const testing = std.testing;
+    const after_word: Selection = caretAt(12);
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = after_word }), syncRead("harbor fery dock", caretAt(11), "harbor ferry dock", after_word));
+}
+
+test "IME read: Return splits a paragraph" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(?ReadSync, .{ .text = true, .select = caretAt(4) }), syncRead("red ferry", caretAt(3), "red\n ferry", caretAt(4)));
+}
+
+test "IME read: select-word is a selection-only change" {
+    const testing = std.testing;
+    const word: Selection = .{ .anchor = 4, .caret = 9 };
+    try testing.expectEqual(@as(?ReadSync, .{ .text = false, .select = word }), syncRead("red ferry dock", caretAt(4), "red ferry dock", word));
+    const back: Selection = .{ .anchor = 9, .caret = 4 };
+    try testing.expectEqual(@as(?ReadSync, .{ .text = false, .select = back }), syncRead("red ferry dock", caretAt(9), "red ferry dock", back));
 }
 
 test "IME read leaves the caret at the end where the insert puts it" {

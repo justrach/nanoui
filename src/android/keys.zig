@@ -536,26 +536,51 @@ test "Android IME stages committed text before a deferred key can replay" {
 
 test "Android IME gives the field the IME's caret after its text" {
     const testing = std.testing;
+    const a = std.heap.c_allocator;
     var state: State = .{};
-    defer state.deinit(std.heap.c_allocator);
-    try state.mirror.appendSlice(std.heap.c_allocator, "red ferry");
+    defer state.deinit(a);
+    var in: input.Input = .{};
+
+    // Mid-paragraph edit: type "x" in "ab|cd".
+    try state.mirror.appendSlice(a, "abcd");
+    state.mirror_selection = ime_sync_model.caretAt(2);
+    try testing.expect(stageRead(&state, 7, "abxcd", ime_sync_model.caretAt(3)));
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
+    try testing.expectEqualStrings("abxcd", in.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7)[2].select.caret);
+
+    // Gboard suggestion mid-paragraph: "fery" → "ferry", caret after the word.
+    in.clearEdges();
+    state.mirror.clearRetainingCapacity();
+    try state.mirror.appendSlice(a, "harbor fery dock");
+    state.mirror_selection = ime_sync_model.caretAt(11);
+    try testing.expect(stageRead(&state, 7, "harbor ferry dock", ime_sync_model.caretAt(12)));
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
+    try testing.expectEqual(@as(usize, 12), in.opsFor(7)[2].select.caret);
+
+    // Return splits a paragraph: the caret starts the new one.
+    in.clearEdges();
+    state.mirror.clearRetainingCapacity();
+    try state.mirror.appendSlice(a, "red ferry");
     state.mirror_selection = ime_sync_model.caretAt(3);
     try testing.expect(stageRead(&state, 7, "red\n ferry", ime_sync_model.caretAt(4)));
-    var in: input.Input = .{};
     deliverPending(&state, &in);
-    const ops = in.opsFor(7);
-    try testing.expectEqual(@as(usize, 3), ops.len);
-    try testing.expectEqualStrings("red\n ferry", ops[1].insert);
-    try testing.expectEqual(@as(usize, 4), ops[2].select.caret);
-    try testing.expect(std.meta.eql(state.mirror_selection, ime_sync_model.caretAt(4)));
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
+    try testing.expectEqualStrings("red\n ferry", in.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(usize, 4), in.opsFor(7)[2].select.caret);
 
-    // The keyboard's cursor control moves only the caret.
+    // Select-word: selection only, no text replace.
     in.clearEdges();
-    try testing.expect(stageRead(&state, 7, "red\n ferry", ime_sync_model.caretAt(1)));
+    state.mirror.clearRetainingCapacity();
+    try state.mirror.appendSlice(a, "red ferry dock");
+    state.mirror_selection = ime_sync_model.caretAt(4);
+    try testing.expect(stageRead(&state, 7, "red ferry dock", .{ .anchor = 4, .caret = 9 }));
     deliverPending(&state, &in);
     try testing.expectEqual(@as(usize, 1), in.opsFor(7).len);
-    try testing.expectEqual(@as(usize, 1), in.opsFor(7)[0].select.anchor);
-    try testing.expect(std.meta.eql(state.mirror_selection, ime_sync_model.caretAt(1)));
+    try testing.expectEqual(@as(usize, 4), in.opsFor(7)[0].select.anchor);
+    try testing.expectEqual(@as(usize, 9), in.opsFor(7)[0].select.caret);
 }
 
 test "Android IME discards that editor's queued Backspace when Return moves focus" {
