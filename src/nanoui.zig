@@ -10,6 +10,7 @@
 //!     }
 const std = @import("std");
 const builtin = @import("builtin");
+pub const host_contract = @import("host_contract.zig");
 
 // Zig 0.17.0 and 0.17.1's std can't build for iOS as they ship (`tools/ios/zig-lib.sh`).
 comptime {
@@ -103,6 +104,18 @@ pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
+comptime {
+    if (builtin.os.tag != .wasi) {
+        const host: host_contract.Host = switch (builtin.os.tag) {
+            .macos => .macos,
+            .ios => .ios,
+            .windows => .windows,
+            .linux => if (is_android) .android else .linux,
+            else => unreachable,
+        };
+        host_contract.checkHost(plat.app.App, plat.app.Options, host);
+    }
+}
 /// Foreground state reported by the iOS and Android App options.
 pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;

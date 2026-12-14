@@ -2,6 +2,12 @@
 
 - What changed and why?
 
+## Platform parity
+
+- [ ] Public App/Options API: `zig build new-feature` (or a `src/host_contract.zig` row) so every host implements the ident or marks it `.unsupported` with an issue / `.na` with a why
+- [ ] Headless test for a new widget or public API (name, role, focus where it has UI)
+- [ ] `zig build platform` and `zig build lines` pass
+
 ## Security & Constraints Checklist
 
 - [ ] No C/Objective-C/Java shims or `@cImport(` calls (`sh tools/check-security.sh` passes)

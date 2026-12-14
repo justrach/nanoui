@@ -116,6 +116,21 @@ fails until the wrapper is removed. `zig build platform` also lints
 - Running the Linux container more often. The Linux tests never read
   `time_driven` either.
 
+## 5. Prevention, not only detection
+
+Catching a gap in CI is too late if the default is still “implement
+macOS, ship.” `src/host_contract.zig` is imported by every build: it
+`@embedFile`s every `**/app.zig`, so a public method that exists on one
+host and is not listed as `.unsupported` / `.na` / `private_fns` fails
+*this* compile, not only the other OS’s. `zig build new-feature` writes
+the row, the stubs, and a headless test together. CONTRIBUTING.md is
+the human path; the contract is the one that cannot be skipped.
+
+Awkwardness from a throwaway `parityProbe` dry-run (now removed):
+iOS `app.zig` is 597 lines, so `--write` skipped it and the contract
+failed the next compile (`ios App is missing parityProbe`). Stubs are
+`fn (self: *App) void` and sit at the top of `App`. See CONTRIBUTING.md.
+
 ## What to do when you close one of these
 
 1. Implement the behavior (that work is other PRs).

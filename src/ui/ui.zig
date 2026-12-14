@@ -501,4 +501,5 @@ test {
     _ = @import("tests_widget_a11y.zig");
     _ = @import("tests_public_api.zig");
     _ = @import("tests_caret_affinity.zig");
+    _ = @import("../host_contract.zig");
 }

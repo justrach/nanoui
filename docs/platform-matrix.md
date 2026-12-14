@@ -17,6 +17,9 @@ means flipping the cell in the same PR: if the evidence starts matching
 `yes` while the cell still says `no`, CI fails.
 
 See [ROOT_CAUSES.md](ROOT_CAUSES.md) for why this batch of issues clustered.
+New App/Options idents go through `zig build new-feature` and
+`src/host_contract.zig` (compile-time, every host) before this matrix
+records whether the behavior actually works.
 
 | Feature | macOS | iOS | Linux | Windows | Android | Web | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- |
