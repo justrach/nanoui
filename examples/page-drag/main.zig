@@ -1,4 +1,5 @@
-//! A manual Finder acceptance fixture for the prepared-file page drag API.
+//! A manual acceptance fixture for the prepared-file page drag API
+//! (Finder, Explorer, or a GTK file manager).
 const std = @import("std");
 const nanoui = @import("nanoui");
 
@@ -21,7 +22,7 @@ const DragFixture = struct {
         if (wait_for_release) {
             nanoui.App.after(1500, self, start);
         } else {
-            nanoui.App.soon(self, start);
+            nanoui.App.after(0, self, start);
         }
         return .scheduled;
     }
@@ -62,7 +63,7 @@ const DragFixture = struct {
 const html =
     \\<!doctype html><meta charset="utf-8"><title>Prepared file drag</title>
     \\<style>body{font:16px system-ui;margin:28px} button{padding:16px;cursor:grab}</style>
-    \\<button draggable="true" data-close="false">Drag both files to Finder</button>
+    \\<button draggable="true" data-close="false">Drag both files to the desktop</button>
     \\<button draggable="true" data-close="true">Drag and close source</button>
     \\<button draggable="true" data-close="false" data-stale>Test released gesture</button>
     \\<p id="status" role="status"></p>

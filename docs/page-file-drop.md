@@ -37,13 +37,13 @@ For other ways to select, read, and export files, see the
 | **iOS** (`WKWebView` / UIKit) | Follow-up | Follow-up | UIKit uses asynchronous `UIDropInteraction` / `NSItemProvider` file promises & access scopes. |
 | **Android** | Unsupported (`.PagesUnsupported`) | Unsupported | Android has no webview page backend yet. |
 
-## Outbound prepared files on macOS
+## Outbound prepared files on desktop
 
 Set `PageOptions.file_drag = true`. In the trusted app handler for a press,
 capture `Window.pageFileDragGesture()` before deferring any work. Pass that
-gesture to `Window.startPageFileDrag(offer)` on the main thread while the
-press is live. Capture the gesture on the main thread as well.
-Docked pages use `Page.fileDragGesture` and `Page.startFileDrag`.
+gesture to `Window.startPageFileDrag(offer)` on the UI thread while the
+press is live. Capture the gesture on the UI thread as well.
+Docked pages (macOS, Windows) use `Page.fileDragGesture` and `Page.startFileDrag`.
 The offer includes a caller token, 1 to 64 absolute paths to prepared
 regular files, and a terminal callback. The array may be released when the call
 returns. Hold the file contents in application storage so a receiver can
@@ -51,9 +51,29 @@ read them after accepting, after the callback, or after the app exits.
 
 The call returns an error if the gesture has ended or changed, the offer is invalid,
 or a session cannot start. A live page receives one terminal result for a
-started drag. Closing the page detaches the callback while AppKit may
-continue its native session. A copy result means the receiver accepted the
-offer. Keep a keyboard-accessible Save action for the same prepared files.
+started drag. Closing the page detaches the callback while the host may
+continue its native session (AppKit items, a `DoDragDrop` data object, or a
+GTK `text/uri-list` source owned by the session). A copy result means the
+receiver accepted the offer. Keep a keyboard-accessible Save action for the
+same prepared files.
+
+| Host | Session | Notes |
+| --- | --- | --- |
+| macOS WKWebView | AppKit `beginDraggingSessionWithItems` | Copy only. |
+| Windows WebView2 | OLE `DoDragDrop` + `CF_HDROP` | Copy only. `startPageFileDrag` returns after the session is posted; `DoDragDrop` runs on the UI thread from a message-only window. |
+| Linux WebKitGTK | GTK 3 `gtk_drag_begin_with_coordinates` / GTK 4 `gdk_drag_begin` | Copy only, `text/uri-list`. |
+| iOS | — | `FileDragUnsupported`. `UIDragInteraction` file promises are a follow-up, as inbound drops are. |
+| Android | — | No embedded page backend (`PagesUnsupported`). |
+
+Promised files (written after the drop) are not part of this API. They need a
+writer lifetime separate from the prepared paths (`NSFilePromiseProvider`,
+`IDataObjectAsyncCapability`, async `GdkContentProvider`).
+
+### Desktop acceptance (Finder, Explorer, Files)
+
+The same `page-drag` fixture works on macOS, Windows, and Linux. On Windows
+drag onto Explorer; on Linux, onto Files/Nautilus or another `text/uri-list`
+receiver.
 
 ### Finder acceptance on macOS
 
@@ -70,7 +90,7 @@ open "$fixture/received"
 zig-out/bin/page-drag "$fixture/first export.txt" "$fixture/第二 export.txt" 2>&1 | tee "$fixture/session.log"
 ```
 
-1. Drag **Drag both files to Finder** onto the receiving folder. Expect one
+1. Drag **Drag both files to the desktop** onto the receiving folder. Expect one
    `copied` result. Compare both received files with the originals using
    `cmp`. Confirm the originals remain readable after the source exits in
    step 4. To prove a receiver defers its first read until source exit, use

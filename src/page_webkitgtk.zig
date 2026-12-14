@@ -9,6 +9,7 @@ const page = @import("page.zig");
 const page_drop = @import("page_drop.zig");
 const page_request = @import("page_request.zig");
 const linux_drop = @import("linux/page_drop.zig");
+const file_drag = @import("page_webkitgtk_file_drag.zig");
 const page_download = @import("linux/page_download.zig");
 const window_mod = @import("linux/window.zig");
 const app_mod = @import("linux/app.zig");
@@ -31,6 +32,7 @@ pub const Page = struct {
     scope_started: bool = false,
     drop_session: page_drop.Session = .{},
     drop_gtk: linux_drop.State(Page) = .{},
+    file_drag: file_drag.Host = .{},
     drop_busy: usize = 0,
     downloads: page_download.Tracker = .{},
     download_busy: usize = 0,
@@ -108,6 +110,7 @@ pub const Page = struct {
         self.load_changed_signal = gtk.api.g_signal_connect_data(view, "load-changed", @ptrCast(&onLoadChanged), self, null, 0);
         self.load_failed_signal = gtk.api.g_signal_connect_data(view, "load-failed", @ptrCast(&onLoadFailed), self, null, 0);
         self.drop_gtk.attach(self, view);
+        file_drag.attach(self);
         page_download.connect(self);
 
         if (!options.defer_initial_load) self.load(options.url);
@@ -117,6 +120,7 @@ pub const Page = struct {
     pub fn destroy(self: *Page) void {
         self.drop_session.onClose();
         self.drop_gtk.detach();
+        file_drag.detach(self);
         page_download.close(self);
         if (self.flush_source != 0) _ = gtk.api.g_source_remove(self.flush_source);
         // The manager can outlive the view for a moment: it must not call
@@ -177,9 +181,14 @@ pub const Page = struct {
         }
     }
 
+    pub const fileDragGesture = file_drag.gesture;
+    pub const startFileDrag = file_drag.start;
+    pub const invalidateFileDragGesture = file_drag.invalidate;
+
     /// Points the view at `url`: a path from the assets, or an absolute one.
     pub fn load(self: *Page, url: []const u8) void {
         self.drop_session.onNavigate();
+        file_drag.invalidate(self);
         self.scope.clear(self.queue.gpa);
         self.scope_started = false;
         var buf: [2048]u8 = undefined;
@@ -216,6 +225,7 @@ pub const Page = struct {
             wk.req_api.soup_message_headers_replace(hdrs, z_name, z_val);
         }
         self.drop_session.onNavigate();
+        file_drag.invalidate(self);
         self.scope.set(gpa, full, req.headers);
         self.scope_started = false;
         self.queue.setCurrent(req.url);
@@ -403,6 +413,7 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
 fn onLoadChanged(_: *anyopaque, load_event: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Page = @ptrCast(@alignCast(data));
     if (load_event == 0) {
+        file_drag.invalidate(self);
         if (self.scope.origin_url != null) self.scope_started = true;
         return;
     }

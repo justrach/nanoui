@@ -20,6 +20,7 @@ pub const PageDropPhase = window_types.PageDropPhase;
 pub const PageDropOffer = window_types.PageDropOffer;
 pub const PageDropEvent = window_types.PageDropEvent;
 pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageFileDrag = window_types.PageFileDrag;
 pub const PageDownloadRequest = window_types.PageDownloadRequest;
 pub const PageDownloadStatus = window_types.PageDownloadStatus;
 pub const PageDownloadResult = window_types.PageDownloadResult;
@@ -191,6 +192,14 @@ pub const Window = struct {
 
     /// Points a page's window at `url`. Pages are not supported on Android yet.
     pub fn loadPageRequest(_: *Window, _: PageRequest) page_request.Error!void {
+        return error.PagesUnsupported;
+    }
+
+    pub fn pageFileDragGesture(_: *const Window) ?window_types.PageFileDrag.Gesture {
+        return null;
+    }
+
+    pub fn startPageFileDrag(_: *Window, _: window_types.PageFileDrag) !void {
         return error.PagesUnsupported;
     }
 

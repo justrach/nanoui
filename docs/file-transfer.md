@@ -11,7 +11,7 @@ access to the system picker, filesystem and drag session.
 | `file_picker` bounded single-file read | `open` | `open` | `open` | Follow-up | Follow-up | `bind` on a semantic button |
 | Inbound file drop on a native view | `Context.acceptDrop` / `dropAt` | `Context.acceptDrop` / `dropAt` | Follow-up | Follow-up | Follow-up | DOM events in the embedding page |
 | Host interception over an embedded page | WKWebView | WebView2 | WebKitGTK | UIKit provider support needed | No embedded page backend | See DOM events above |
-| Prepared-file drag from an embedded page | WKWebView, copy only | Follow-up | Follow-up | Follow-up | No embedded page backend | Browser-managed download |
+| Prepared-file drag from an embedded page | WKWebView, copy only | WebView2 `CF_HDROP`, copy only | WebKitGTK `text/uri-list`, copy only | Follow-up (`UIDragInteraction`) | No embedded page backend | Browser-managed download |
 | `PageOptions.download` | WKWebView | WebView2 | WebKitGTK | WKWebView | No embedded page backend | Browser-managed download |
 
 The table describes NanoUI entry points. File input and download behavior
@@ -62,9 +62,10 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
   forwarded to the engine, or rejected. WebView2 host interception, navigation,
   and owner-close cancellation are qualified under `NANOUI_TEST_WEBVIEW2_DROP=1`.
   Test asynchronous mobile provider handoff against the same ownership contract.
-- **Outbound drags.** Finish the Finder fixture in [#304][finder] before
-  extending the prepared-file contract beyond AppKit. Verify the receiving
+- **Outbound drags.** Prepared-file copy drags use the same public API on
+  macOS, Windows, and Linux ([#501][outbound-drag]). Verify the receiving
   application can open files after acceptance, and test Escape and close.
+  Promised files (written after the drop) remain a follow-up.
 - **Downloads and export.** Qualify replacement on WKWebView with
   [#303][download-fix]. WebKitGTK and WebView2 have separate adapters that
   share the same staging contract. Mobile provider export and browser-managed
@@ -74,6 +75,7 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
 [prepared-drag]: https://github.com/justrach/nanoui/issues/275
 [replacement]: https://github.com/justrach/nanoui/issues/293
 [finder]: https://github.com/justrach/nanoui/pull/304
+[outbound-drag]: https://github.com/justrach/nanoui/issues/501
 [download-fix]: https://github.com/justrach/nanoui/pull/303
 
 [browser-stream]: https://github.com/justrach/nanoui/pull/307

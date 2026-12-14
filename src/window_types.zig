@@ -86,7 +86,8 @@ pub const PageOptions = struct {
     /// Opt-in host file-drop callbacks over webview content (`null` preserves
     /// default browser drag/drop behavior).
     file_drop: ?PageFileDrop = null,
-    /// Track native gestures for app-initiated outbound file drags (macOS).
+    /// Track native gestures for app-initiated outbound file drags (macOS,
+    /// Windows, Linux). iOS and Android have no prepared-file drag session.
     file_drag: bool = false,
     /// Opt-in download policy and destination callbacks for eligible page
     /// downloads on WKWebView, WebKitGTK, and WebView2 (`null` preserves the engine's

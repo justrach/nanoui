@@ -309,6 +309,9 @@ test {
             _ = @import("windows/tests_webview2_download_unit.zig");
             _ = @import("windows/tests_webview2_drop.zig");
             _ = @import("windows/tests_webview2_drop_unit.zig");
+            _ = @import("page_file_drag.zig");
+            _ = @import("page_webview2_file_drag.zig");
+            _ = @import("page_webview2_file_drag_ole.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);
@@ -336,6 +339,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
+        if (builtin.os.tag == .linux) _ = @import("page_file_drag.zig");
+        if (builtin.os.tag == .linux) _ = @import("page_webkitgtk_file_drag.zig");
         // `PageOptions.download` in WebKitGTK, end to end.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
@@ -383,4 +388,5 @@ test {
 
 test {
     if (builtin.os.tag == .macos) _ = @import("page_webkit_file_drag.zig");
+    if (builtin.os.tag == .macos) _ = @import("page_file_drag.zig");
 }

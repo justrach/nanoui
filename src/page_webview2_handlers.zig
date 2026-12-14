@@ -181,6 +181,7 @@ pub const NavigationStarting = struct {
             if (has_redir and redirect == 0) {
                 if (p.downloads.items.items.len != 0) p.downloads.cancelAll();
                 if (p.drop_host) |d| d.onNavigate();
+                p.invalidateFileDragGesture();
             }
             if (p.queue.dead) {
                 _ = wv.NavigationStartingArgs.setCancel(a, 1);
