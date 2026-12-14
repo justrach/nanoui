@@ -54,7 +54,7 @@ fn press(self: *Surface, h: w.HWND, button: input.Button, double: bool, wp: w.WP
     // A borderless window's drag handle (`window_drag`): the press
     // belongs to the system's move loop, the way macOS hands the
     // event to `performWindowDragWithEvent`. A double click zooms.
-    if (button == .left and self.ctx.startsWindowDrag()) {
+    if (button == .left and self.ctx.framePartAt(self.ctx.input.mouse, false) == .caption) {
         if (double) {
             self.window.zoom();
         } else {
