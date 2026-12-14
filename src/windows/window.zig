@@ -10,6 +10,7 @@ const Page = @import("../page_webview2.zig").Page;
 const drop_files = @import("drop_files.zig");
 const iconFrame = @import("icon.zig").iconFrame;
 const chrome = @import("chrome.zig");
+const buttons = @import("caption.zig");
 const place = @import("window_place.zig");
 
 /// The window message a page's queued messages go out on (`Page.flush`):
@@ -75,6 +76,8 @@ pub const Window = struct {
     icon_small: ?w.HICON = null,
     surface: ?*Surface = null,
     title_bar: TitleBar = .default,
+    auto_caption: bool = false,
+    resizable: bool = true,
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     on_resize: ?Callback = null,
@@ -143,6 +146,8 @@ pub const Window = struct {
             .page => |p| page_options = p,
             .view => |v| self.view = v,
         }
+        self.auto_caption = chrome.chromeless(self) and !options.hide_caption_buttons;
+        self.resizable = options.resizable;
         if (!app.gui) return self;
         if (options.frame_autosave) |n| self.autosave = try app.gpa.dupe(u8, n);
         errdefer if (self.autosave) |n| app.gpa.free(n);
@@ -152,8 +157,8 @@ pub const Window = struct {
             if (w.RegisterClassExW(&wc) == 0) return error.RegisterClass;
             registered = true;
         }
-        if (self.view) |view| {
-            self.surface = try Surface.create(self, view, options.theme);
+        if (self.view != null) {
+            self.surface = try Surface.create(self, buttons.nativeView(self), options.theme);
             errdefer if (self.surface) |s| s.destroy();
             // The system caption's height, until the view sets its own band.
             if (chrome.chromeless(self)) self.surface.?.ctx.title_bar_height = chrome.title_bar_height;
@@ -207,7 +212,7 @@ pub const Window = struct {
                 error.WebView2Missing => {
                     std.log.warn("nanoui: no WebView2 for this window: showing a notice instead", .{});
                     self.view = @import("window_notice.zig").fallbackView(p.url);
-                    self.surface = Surface.create(self, self.view.?, options.theme) catch null;
+                    self.surface = Surface.create(self, buttons.nativeView(self), options.theme) catch null;
                 },
                 else => return err,
             }
@@ -487,6 +492,7 @@ pub const Window = struct {
 
     pub fn setFullScreen(self: *Window, on: bool) void {
         self.full_screen = on;
+        if (self.auto_caption) self.redraw();
         if (self.hwnd) |h| _ = w.ShowWindow(h, if (on) 3 else 9);
         self.onFullscreen();
     }
@@ -570,7 +576,8 @@ pub const Window = struct {
     }
 
     pub fn nativeView(self: *Window) ?NativeView {
-        const v = self.view orelse return null;
+        if (self.view == null) return null;
+        const v = buttons.nativeView(self);
         if (self.surface) |s| if (s.size.w > 0) return .{ .view = v, .width = s.size.w, .height = s.size.h, .scale = s.scale, .theme = self.theme };
         return .{ .view = v, .width = @floatCast(self.width), .height = @floatCast(self.height), .scale = @floatCast(self.dpiScale()), .theme = self.theme };
     }

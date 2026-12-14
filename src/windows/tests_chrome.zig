@@ -88,6 +88,7 @@ fn chromeless(app: *App, bar: *Bar, title_bar: TitleBar) !*Window {
         .height = 260,
         .visible = false,
         .title_bar = title_bar,
+        .hide_caption_buttons = true, // Bar draws its own maximize button.
         .content = .{ .view = .init(bar, Bar.view) },
     });
 }
@@ -440,4 +441,76 @@ test "a material and layered presentation are exclusive, at creation and after" 
     try std.testing.expect(from_material & w.WS_EX_NOREDIRECTIONBITMAP == 0);
     try std.testing.expect(from_material & w.WS_EX_LAYERED != 0);
     try std.testing.expect(from_material & tool != 0);
+}
+
+test "native caption buttons share the view's frame" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const opts = @import("window.zig").Options{
+        .visible = false,
+        .width = 600,
+        .title_bar = .hidden,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    };
+    const win = try app.newWindow(opts);
+    const s = win.surface.?;
+    s.buildFrame();
+    try testing.expectEqual(ui.Edges{ .right = 138, .top = 32 }, s.ctx.title_bar_insets);
+    const names = [_][]const u8{ "minus", "square", "xmark" };
+    var seen: usize = 0;
+    for (s.ctx.nodes.items) |n| if (n.content == .icon) {
+        try testing.expect(seen < names.len);
+        try testing.expectEqualStrings(names[seen], n.content.icon.name);
+        seen += 1;
+    };
+    try testing.expectEqual(3, seen);
+    const h = win.hwnd.?;
+    try testing.expectEqual(chrome.HTMAXBUTTON, hit(h, screenAt(h, 531, 20)));
+    win.setResizable(false);
+    s.buildFrame();
+    try testing.expectEqual(92, s.ctx.title_bar_insets.right);
+    try testing.expectEqual(chrome.HTCLIENT, hit(h, screenAt(h, 531, 20)));
+    win.setResizable(true);
+    win.full_screen = true;
+    s.buildFrame();
+    try testing.expectEqual(ui.Edges{}, s.ctx.title_bar_insets);
+    win.full_screen = false;
+    s.buildFrame();
+    try testing.expectEqual(138, s.ctx.title_bar_insets.right);
+
+    var custom = opts;
+    custom.hide_caption_buttons = true;
+    const own = try app.newWindow(custom);
+    try testing.expect(!own.auto_caption);
+    try testing.expectEqual(ui.Edges{}, own.surface.?.ctx.title_bar_insets);
+    try testing.expectEqual(w.GetWindowLongPtrW(win.hwnd.?, w.GWL_STYLE), w.GetWindowLongPtrW(own.hwnd.?, w.GWL_STYLE));
+    var bare = opts;
+    bare.decorations = false;
+    try testing.expect(!(try app.newWindow(bare)).auto_caption);
+    var plain = opts;
+    plain.title_bar = .default;
+    try testing.expect(!(try app.newWindow(plain)).auto_caption);
+}
+
+test "a snapshot's caption requests close and leaves the view alive for the next frame" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    app.gui = false;
+    var bar: Bar = .{};
+    const win = try app.newWindow(.{
+        .width = 560,
+        .height = 410,
+        .title_bar = .hidden,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    });
+    const native = win.nativeView().?;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, native.view, .{ .width = native.width, .height = native.height });
+    defer t.deinit();
+    t.click(537, 16);
+    try testing.expect(t.ctx.close_request);
+    try testing.expectEqual(1, app.windows.items.len);
+    t.frame();
+    try testing.expectEqual(138, t.ctx.title_bar_insets.right);
 }
