@@ -139,7 +139,8 @@ src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg
 src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
-                      global shortcuts (X11 grabs; global_shortcuts_model: tested everywhere);
+                      global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
+                      global_shortcuts_model: tested everywhere);
                       webkit: WebKitGTK, loaded with dlopen
 src/windows/          Win32 backend: app, window, surface (events, frames) +
                       surface_gpu (paint, D3D11 present), d3d (swap chain),

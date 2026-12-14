@@ -96,16 +96,18 @@ Keep the callback context alive until `app.unregisterGlobalShortcut` or
 until the app is destroyed (which automatically unregisters remaining chords),
 and retain an in-window route to the same action.
 
-On Linux the session decides: with `WAYLAND_DISPLAY` set, keys can only be
-bound through the XDG GlobalShortcuts portal, which nanoui does not use yet,
-so Wayland sessions return `error.GlobalShortcutsUnsupported` (an Xwayland
-grab would see keys only while an Xwayland window has focus). Otherwise
-`DISPLAY` names the X server: nanoui opens a connection of its own with
-libX11 (loaded at run time, as GTK is), grabs the chord with and without
-CapsLock and NumLock, and reads its events on GLib's main loop, before any
-window. Without libX11 or a display, registration returns
-`error.GlobalShortcutsUnsupported`. iOS and Android have no system-wide
-hotkeys and return `error.GlobalShortcutsUnsupported`.
+On Linux the session decides. With `WAYLAND_DISPLAY` set, keys are bound
+through the XDG GlobalShortcuts portal (`CreateSession`, `BindShortcuts`,
+`Activated`): the compositor asks the person to confirm the chord, then
+calls the callback once per press. An Xwayland grab would see keys only
+while an Xwayland window has focus, so it is never used. Otherwise `DISPLAY`
+names the X server: nanoui opens a connection of its own with libX11
+(loaded at run time, as GTK is), grabs the chord with and without CapsLock
+and NumLock, and reads its events on GLib's main loop, before any window.
+Xlib errors from that connection are handled on that `Display*` only, so
+GDK's handler still sees its own. Without the portal, libX11, or a display,
+registration returns `error.GlobalShortcutsUnsupported`. iOS and Android
+have no system-wide hotkeys and return `error.GlobalShortcutsUnsupported`.
 
 ## Windows UI Automation
 

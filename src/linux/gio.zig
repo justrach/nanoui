@@ -31,6 +31,7 @@ pub const Api = struct {
     g_dbus_connection_emit_signal: *const fn (conn: ?*anyopaque, destination: ?[*:0]const u8, path: [*:0]const u8, iface: [*:0]const u8, member: [*:0]const u8, params: ?*anyopaque, err: *?*anyopaque) callconv(.c) c_int,
     g_dbus_connection_register_object: *const fn (conn: ?*anyopaque, path: [*:0]const u8, iface: ?*anyopaque, vtable: *const VTable, user_data: ?*anyopaque, destroy: ?*const anyopaque, err: *?*anyopaque) callconv(.c) c_uint,
     g_dbus_connection_signal_subscribe: *const fn (conn: ?*anyopaque, sender: ?[*:0]const u8, iface: ?[*:0]const u8, member: ?[*:0]const u8, path: ?[*:0]const u8, arg0: ?[*:0]const u8, flags: c_int, callback: SignalCallback, user_data: ?*anyopaque, destroy: ?*const anyopaque) callconv(.c) c_uint,
+    g_dbus_connection_get_unique_name: *const fn (conn: ?*anyopaque) callconv(.c) ?[*:0]const u8,
     g_dbus_connection_signal_unsubscribe: *const fn (conn: ?*anyopaque, id: c_uint) callconv(.c) void,
     g_dbus_connection_unregister_object: *const fn (conn: ?*anyopaque, id: c_uint) callconv(.c) c_int,
     g_dbus_method_invocation_return_dbus_error: *const fn (invocation: ?*anyopaque, name: [*:0]const u8, message: [*:0]const u8) callconv(.c) void,

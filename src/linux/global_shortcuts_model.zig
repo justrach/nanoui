@@ -1,8 +1,14 @@
 //! Linux global shortcuts' platform-free half, tested on every host: which
-//! path a session takes, and a `ui.Shortcut` as an X11 keysym and modifier
-//! mask.
+//! path a session takes, a `ui.Shortcut` as an X11 keysym and modifier mask,
+//! and the same chord as an XDG GlobalShortcuts `preferred_trigger`.
 const std = @import("std");
 const Shortcut = @import("../ui/input.zig").Shortcut;
+
+/// The function a registration calls, once per press, on the app thread.
+pub const Callback = struct {
+    ctx: ?*anyopaque = null,
+    func: *const fn (?*anyopaque) void,
+};
 
 /// How a session offers system-wide shortcuts.
 pub const Session = enum {
@@ -56,6 +62,82 @@ pub fn lockVariants(modifiers: u32, num_lock: u32) [4]u32 {
 pub fn stateMatches(modifiers: u32, state: u32, num_lock: u32) bool {
     // The low byte holds the modifiers; buttons and the XKB group sit above.
     return state & 0xff & ~(lock_mask | num_lock) == modifiers;
+}
+
+/// The chord as the GlobalShortcuts portal's `preferred_trigger` (XDG
+/// shortcuts spec / GNOME: `CTRL+SHIFT+a`, `ALT+F10`). Written into `buf`;
+/// null when the chord is unqualified, uses Command, or has no keysym name.
+pub fn portalTrigger(s: Shortcut, buf: []u8) ?[]const u8 {
+    if (s.cmd or !(s.ctrl or s.alt or s.shift)) return null;
+    var n: usize = 0;
+    const parts = [_]struct { on: bool, name: []const u8 }{
+        .{ .on = s.ctrl, .name = "CTRL" },
+        .{ .on = s.alt, .name = "ALT" },
+        .{ .on = s.shift, .name = "SHIFT" },
+    };
+    for (parts) |p| {
+        if (!p.on) continue;
+        if (n != 0) {
+            if (n >= buf.len) return null;
+            buf[n] = '+';
+            n += 1;
+        }
+        if (n + p.name.len > buf.len) return null;
+        @memcpy(buf[n..][0..p.name.len], p.name);
+        n += p.name.len;
+    }
+    if (n >= buf.len) return null;
+    buf[n] = '+';
+    n += 1;
+    const rest = buf[n..];
+    const key = writePortalKey(s.key, rest) orelse return null;
+    return buf[0 .. n + key.len];
+}
+
+fn writePortalKey(key: u21, buf: []u8) ?[]const u8 {
+    const k: u21 = if (key >= 'A' and key <= 'Z') key + ('a' - 'A') else key;
+    if ((k >= 'a' and k <= 'z') or (k >= '0' and k <= '9')) {
+        if (buf.len == 0) return null;
+        buf[0] = @intCast(k);
+        return buf[0..1];
+    }
+    if (k >= 0xF704 and k <= 0xF717) {
+        const n: u8 = @intCast(k - 0xF704 + 1);
+        const written = std.fmt.bufPrint(buf, "F{d}", .{n}) catch return null;
+        return written;
+    }
+    const name: []const u8 = switch (k) {
+        ' ' => "space",
+        '.' => "period",
+        ',' => "comma",
+        ';' => "semicolon",
+        '\'' => "apostrophe",
+        '/' => "slash",
+        '\\' => "backslash",
+        '[' => "bracketleft",
+        ']' => "bracketright",
+        '-' => "minus",
+        '=' => "equal",
+        '`' => "grave",
+        Shortcut.backspace => "BackSpace",
+        Shortcut.tab => "Tab",
+        Shortcut.enter => "Return",
+        Shortcut.escape => "Escape",
+        Shortcut.home => "Home",
+        Shortcut.left => "Left",
+        Shortcut.up => "Up",
+        Shortcut.right => "Right",
+        Shortcut.down => "Down",
+        Shortcut.page_up => "Page_Up",
+        Shortcut.page_down => "Page_Down",
+        Shortcut.end => "End",
+        Shortcut.insert => "Insert",
+        Shortcut.forward_delete => "Delete",
+        else => return null,
+    };
+    if (name.len > buf.len) return null;
+    @memcpy(buf[0..name.len], name);
+    return buf[0..name.len];
 }
 
 fn keysym(key: u21) ?u32 {
@@ -129,4 +211,18 @@ test "Linux global shortcuts grab past CapsLock and NumLock and match without th
     // NumLock on another modifier is ignored there, and Mod2 then counts.
     try testing.expect(stateMatches(m, m | (1 << 7), 1 << 7));
     try testing.expect(!stateMatches(m, m | mod2_mask, 1 << 7));
+}
+
+test "Linux global shortcuts name GNOME portal triggers" {
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("CTRL+SHIFT+a", portalTrigger(.{ .key = 'A', .ctrl = true, .shift = true }, &buf).?);
+    try testing.expectEqualStrings("ALT+F10", portalTrigger(.{ .key = Shortcut.f(10), .alt = true }, &buf).?);
+    try testing.expectEqualStrings("CTRL+ALT+SHIFT+F1", portalTrigger(.{ .key = Shortcut.f(1), .ctrl = true, .alt = true, .shift = true }, &buf).?);
+    try testing.expectEqualStrings("CTRL+Return", portalTrigger(.{ .key = Shortcut.enter, .ctrl = true }, &buf).?);
+    try testing.expectEqualStrings("CTRL+space", portalTrigger(.{ .key = ' ', .ctrl = true }, &buf).?);
+    try testing.expectEqualStrings("CTRL+period", portalTrigger(.{ .key = '.', .ctrl = true }, &buf).?);
+    try testing.expectEqualStrings("SHIFT+Page_Down", portalTrigger(.{ .key = Shortcut.page_down, .shift = true }, &buf).?);
+    try testing.expectEqual(@as(?[]const u8, null), portalTrigger(.{ .key = 'k' }, &buf));
+    try testing.expectEqual(@as(?[]const u8, null), portalTrigger(.{ .key = 'k', .cmd = true, .ctrl = true }, &buf));
+    try testing.expectEqual(@as(?[]const u8, null), portalTrigger(.{ .key = 0x4e2d, .ctrl = true }, &buf));
 }

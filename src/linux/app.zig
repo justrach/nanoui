@@ -447,10 +447,10 @@ pub const App = struct {
     pub const GlobalShortcut = global_shortcuts.Registration;
     pub const GlobalShortcutCallback = global_shortcuts.Callback;
 
-    /// Registers a system shortcut, on the main thread: an X11 grab; Wayland
-    /// sessions return error.GlobalShortcutsUnsupported. The callback context
-    /// remains owned by the caller through cancellation or app destruction.
-    /// A collision returns error.ShortcutUnavailable.
+    /// Registers a system shortcut, on the main thread: an X11 grab, or the
+    /// GlobalShortcuts portal on Wayland (the person confirms the binding).
+    /// The callback context remains owned by the caller through cancellation
+    /// or app destruction. A collision returns error.ShortcutUnavailable.
     pub fn registerGlobalShortcut(self: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
         if (self.main_thread != std.Thread.getCurrentId()) return error.WrongThread;
         if (self.headless or self.flags.hidden or self.stopping) return error.GlobalShortcutsUnavailable;

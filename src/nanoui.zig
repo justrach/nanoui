@@ -255,7 +255,7 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
-    // Linux global shortcuts: the session's path, X11 keysyms and lock masks.
+    // Linux global shortcuts: the session's path, X11 keysyms, portal triggers.
     _ = @import("linux/global_shortcuts_model.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
@@ -359,6 +359,9 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // X11 grabs: collisions, once per press, release on teardown (Xvfb in CI).
         if (builtin.os.tag == .linux) _ = @import("linux/global_shortcuts.zig");
+        // Wayland GlobalShortcuts portal: a D-Bus fixture answers CreateSession
+        // and BindShortcuts and emits Activated; GNOME's portal is introspected.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_global_shortcuts_portal.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
         if (builtin.os.tag == .linux) _ = @import("page_file_drag.zig");

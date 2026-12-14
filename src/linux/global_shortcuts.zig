@@ -2,20 +2,17 @@
 //! grab on the root window, on a connection of nanoui's own (libX11, loaded
 //! with dlopen as GTK is), whose events GLib's loop reads from its socket on
 //! the main thread: GTK 3 and 4 alike, before any window. Wayland sessions
-//! need the GlobalShortcuts portal, not yet here: unsupported, as without a
-//! display. The platform-free half is `global_shortcuts_model.zig`.
+//! bind through the XDG GlobalShortcuts portal (`global_shortcuts_portal.zig`).
+//! The platform-free half is `global_shortcuts_model.zig`.
 const std = @import("std");
 const fdwatch = @import("fdwatch.zig");
 const gtk = @import("gtk.zig");
 const model = @import("global_shortcuts_model.zig");
+const portal_mod = @import("global_shortcuts_portal.zig");
 const Shortcut = @import("../ui/input.zig").Shortcut;
 
 pub const Session = model.Session;
-
-pub const Callback = struct {
-    ctx: ?*anyopaque = null,
-    func: *const fn (?*anyopaque) void,
-};
+pub const Callback = model.Callback;
 
 /// An app-owned registration. Use it with the app that returned it.
 pub const Registration = struct {
@@ -102,13 +99,59 @@ const queued_already = 0;
 const bad_access = 10;
 const num_lock_keysym = 0xff7f;
 
-/// The error a grab drew, between setting the handler and the sync that
-/// reports it. Xlib's handler is the process's, so it is only ever swapped
-/// for that span, on the main thread.
+/// The error a grab drew on `grab_display`. The process's Xlib handler is
+/// chained: only this connection's errors are swallowed, so GDK's Display*
+/// still sees its own.
 var grab_error: u8 = 0;
+var grab_display: ?*Display = null;
+var previous_handler: ErrorHandler = null;
+var handler_installed: bool = false;
+var our_displays: [4]?*Display = @splat(null);
 
-fn onError(_: *Display, e: *ErrorEvent) callconv(.c) c_int {
-    grab_error = e.error_code;
+fn ours(d: ?*Display) bool {
+    const disp = d orelse return false;
+    for (our_displays) |slot| if (slot == disp) return true;
+    return false;
+}
+
+fn trackDisplay(d: *Display, add: bool) void {
+    for (&our_displays) |*slot| {
+        if (add) {
+            if (slot.* == null) {
+                slot.* = d;
+                return;
+            }
+        } else if (slot.* == d) {
+            slot.* = null;
+            return;
+        }
+    }
+}
+
+fn anyTracked() bool {
+    for (our_displays) |slot| if (slot != null) return true;
+    return false;
+}
+
+fn installHandler() void {
+    if (handler_installed) return;
+    previous_handler = api.XSetErrorHandler(onError);
+    handler_installed = true;
+}
+
+fn restoreHandler() void {
+    if (!handler_installed or anyTracked()) return;
+    _ = api.XSetErrorHandler(previous_handler);
+    previous_handler = null;
+    handler_installed = false;
+}
+
+fn onError(d: *Display, e: *ErrorEvent) callconv(.c) c_int {
+    if (ours(e.display)) {
+        if (grab_display != null and e.display == grab_display) grab_error = e.error_code;
+        return 0;
+    }
+    if (previous_handler) |h| return h(d, e);
     return 0;
 }
 
@@ -129,9 +172,20 @@ pub const Registry = struct {
     idle: c_uint = 0,
     entries: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
     next_id: u32 = 1,
+    portal: portal_mod.Client = .{},
 
     pub fn register(r: *Registry, gpa: std.mem.Allocator, session: Session, shortcut: Shortcut, callback: Callback) !Registration {
-        if (session != .x11) return error.GlobalShortcutsUnsupported;
+        switch (session) {
+            .none => return error.GlobalShortcutsUnsupported,
+            .portal => {
+                const id = r.next_id;
+                if (id == 0) return error.TooManyShortcutRegistrations;
+                r.next_id +%= 1;
+                try r.portal.bind(gpa, id, shortcut, callback);
+                return .{ .owner = r, .id = id };
+            },
+            .x11 => {},
+        }
         const chord = model.x11Chord(shortcut) orelse return error.UnsupportedShortcut;
         const d = try r.connect();
         const keycode = api.XKeysymToKeycode(d, chord.keysym);
@@ -148,12 +202,17 @@ pub const Registry = struct {
 
     pub fn unregister(r: *Registry, registration: Registration) void {
         if (registration.owner != r) return;
+        if (r.portal.contains(registration.id)) {
+            r.portal.unbind(r.portal.gpa, registration.id);
+            return;
+        }
         const removed = r.entries.fetchRemove(registration.id) orelse return;
         r.ungrab(removed.value.keycode, removed.value.modifiers);
         _ = api.XFlush(r.display.?);
     }
 
     pub fn deinit(r: *Registry, gpa: std.mem.Allocator) void {
+        r.portal.deinit(gpa);
         if (r.idle != 0) _ = gtk.api.g_source_remove(r.idle);
         if (r.watch) |w| w.cancel();
         if (r.display) |d| {
@@ -162,6 +221,8 @@ pub const Registry = struct {
             while (it.next()) |e| r.ungrab(e.keycode, e.modifiers);
             _ = api.XSync(d, 0);
             _ = api.XCloseDisplay(d);
+            trackDisplay(d, false);
+            restoreHandler();
         }
         r.entries.deinit(gpa);
         r.* = .{};
@@ -205,11 +266,14 @@ pub const Registry = struct {
         const d = api.XOpenDisplay(null) orelse return error.GlobalShortcutsUnsupported;
         errdefer _ = api.XCloseDisplay(d);
         r.watch = try fdwatch.readable(api.XConnectionNumber(d), r, onReadable);
+        errdefer r.watch.?.cancel();
         // Repeats arrive as presses alone, so a held chord calls once.
         _ = api.XkbSetDetectableAutoRepeat(d, 1, null);
         r.display = d;
         r.root = api.XDefaultRootWindow(d);
         r.num_lock = numLockMask(d);
+        trackDisplay(d, true);
+        installHandler();
         return d;
     }
 
@@ -218,7 +282,8 @@ pub const Registry = struct {
     fn grab(r: *Registry, keycode: u8, modifiers: u32) bool {
         const d = r.display.?;
         grab_error = 0;
-        const previous = api.XSetErrorHandler(onError);
+        grab_display = d;
+        defer grab_display = null;
         for (model.lockVariants(modifiers, r.num_lock)) |m|
             _ = api.XGrabKey(d, keycode, m, r.root, 0, grab_mode_async, grab_mode_async);
         _ = api.XSync(d, 0);
@@ -227,7 +292,6 @@ pub const Registry = struct {
             r.ungrab(keycode, modifiers);
             _ = api.XSync(d, 0);
         }
-        _ = api.XSetErrorHandler(previous);
         if (failed and grab_error != bad_access) std.log.scoped(.nanoui).warn("global shortcut: X error {d}", .{grab_error});
         // A sync may have queued events the socket won't announce again.
         if (api.XEventsQueued(d, queued_already) > 0 and r.idle == 0)
@@ -297,8 +361,8 @@ test "Linux global shortcuts grab on X11, collide across connections and call on
     var other: Registry = .{};
     defer other.deinit(gpa);
 
-    try testing.expectError(error.GlobalShortcutsUnsupported, owner.register(gpa, .portal, chord, cb));
     try testing.expectError(error.UnsupportedShortcut, owner.register(gpa, .x11, .{ .key = 'k' }, cb));
+    try testing.expectError(error.GlobalShortcutsUnsupported, owner.register(gpa, .none, chord, cb));
     // With a display named and libX11 present, failing to open it is a failure.
     const first = try owner.register(gpa, .x11, chord, cb);
     try testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .x11, chord, cb));
