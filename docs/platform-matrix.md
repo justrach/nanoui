@@ -23,7 +23,7 @@ records whether the behavior actually works.
 
 | Feature | macOS | iOS | Linux | Windows | Android | Web | Issue |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `App.Options.on_open_urls` | yes | no | yes | yes | no | n/a | #490 |
+| `App.Options.on_open_urls` | yes | yes | yes | yes | no | n/a | #490 |
 | `time_driven` pacing | yes | no | no | no | no | yes | #489 |
 | shader applies `spin` from time | yes | yes | yes | no | yes | yes | #489 |
 | `ui.access.announce` reaches the OS | yes | yes | no | no | yes | yes | #491 |
