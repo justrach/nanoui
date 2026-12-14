@@ -208,6 +208,7 @@ test "a page is served, calls Zig, hears an event, and closes its window" {
     // An event from another thread's path, then the page closes its window:
     // the view goes from under its own message without anything crashing.
     var buf: [48]u8 = undefined;
+    try testing.expect(window.controls.?.room.top > 0);
     const controls = try std.fmt.bufPrint(&buf, "controls {d}px", .{window.controls.?.room.top});
     Ping.emit(window, .{ .n = 7 });
     try until(app, struct {

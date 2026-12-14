@@ -536,29 +536,12 @@ pub const Page = struct {
     /// Places a docked page (points, the window's client coordinates). Call
     /// from the surface's `after_frame` with the box's laid-out rect, as on
     /// macOS.
-    pub fn setFrame(self: *Page, x: f64, y: f64, width: f64, height: f64) void {
-        if (!self.enter()) return;
-        defer self.leave();
-        const r = dock.pixelRect(x, y, width, height, dock.scaleOf(self.hwnd));
-        if (self.frame_px) |old| if (std.meta.eql(old, r)) return;
-        self.frame_px = r;
-        if (self.drop_host) |d| d.setBounds(self.controller, r) else if (self.controller) |c| _ = wv.Controller.setBounds(c, r);
-    }
-
+    pub const setFrame = dock.setFrame;
     /// Shows or hides the page (a docked one's view; the window stays).
-    pub fn setHidden(self: *Page, hidden: bool) void {
-        if (!self.enter()) return;
-        defer self.leave();
-        if (self.shown == !hidden) return;
-        self.shown = !hidden;
-        if (self.drop_host) |d| d.setVisible(self.shown);
-        if (self.controller) |c| _ = wv.Controller.setIsVisible(c, if (self.shown) 1 else 0);
-    }
-
+    pub const setHidden = dock.setHidden;
     pub fn show(self: *Page) void {
         self.setHidden(false);
     }
-
     pub fn hide(self: *Page) void {
         self.setHidden(true);
     }

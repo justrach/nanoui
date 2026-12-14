@@ -552,10 +552,17 @@ test "WebView2 caption overlay routes button messages without changing the frame
     win.should_close = .{ .ctx = &count, .func = Close.veto };
     const close = screenAt(child, 115, 20);
     // Only messages to our hidden child. Releasing off the button cancels.
+    // Close is `requestClose`, so the child is still there after UP.
     for ([_]i32{ -1, 115 }, 0..) |x, expected| {
         _ = w.SendMessageW(child, chrome.WM_NCLBUTTONDOWN, 20, lparam(close.x, close.y));
         const at = screenAt(child, @floatFromInt(x), 20);
         _ = w.SendMessageW(child, chrome.WM_NCLBUTTONUP, 20, lparam(at.x, at.y));
+        try testing.expect(w.GetWindowLongPtrW(child, w.GWLP_USERDATA) != 0);
+        if (x == 115) {
+            try testing.expect(win.surface.?.ctx.close_request);
+            win.surface.?.buildFrame();
+            loop.runFor(0.05);
+        }
         try testing.expectEqual(expected, count);
     }
     win.should_close = null;

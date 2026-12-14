@@ -305,13 +305,21 @@ test "the foundations list the theme's colors and filter the icons" {
     try testing.expect(!t.hasText("trash"));
 }
 
+const Captioned = struct {
+    g: *Gallery,
+    fn view(self: *@This(), c: *ui.Context) void {
+        c.title_bar_insets = .{ .right = 3 * kit.caption.width, .top = kit.caption.height };
+        Gallery.view(self.g, c);
+    }
+};
+
 test "Gallery uses the full width below the caption buttons for icon search" {
     var g: Gallery = .{ .page = catalog.icons };
     defer g.deinit();
+    var host: Captioned = .{ .g = &g };
     var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 700 });
+    try t.init(testing.allocator, .init(&host, Captioned.view), .{ .width = 1040, .height = 700 });
     defer t.deinit();
-    t.ctx.title_bar_insets = .{ .right = 3 * kit.caption.width, .top = kit.caption.height };
     for ([_]f32{ 1040, 600 }) |width| {
         g.foundations.icon_search.clear();
         t.resize(width, 700);

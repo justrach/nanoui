@@ -133,7 +133,7 @@ pub const Window = struct {
                 else => return err,
             }
         }
-        if (self.view) |v| self.surface = try Surface.create(self, v, options.theme);
+        if (self.view) |v| self.surface = try Surface.create(self, titlebar.wrap(self, v), options.theme);
         const child = if (self.page) |p| p.view else self.surface.?.area;
         self.drag.attach(self, child);
         self.title_band = options.decorations and options.title_bar == .hidden and options.layer_shell == null;

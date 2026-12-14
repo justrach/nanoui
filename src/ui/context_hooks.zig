@@ -408,6 +408,86 @@ pub fn requestClose(c: *Context) void {
     c.changed = true;
 }
 
+/// Starts building a frame: the root fills the window.
+pub fn begin(c: *Context) void {
+    c.noteModality();
+    c.tooltip = .{};
+    c.input.beginKeys();
+    if (c.frame == 0 and c.nodes.capacity == 0) warmMaps(c);
+    // Tab moves the focus on, unless a text field has it (it takes Tab).
+    if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
+        focusCycle(c, c.input.shift);
+        c.input.key = null;
+    }
+    // Assistive activation targets a control from the previous tree.
+    // Set focus before any control reads it or draws its indicator.
+    if (c.input.a11y_press != 0 and
+        std.mem.indexOfScalar(u64, c.last_focusable_ids.items, c.input.a11y_press) != null)
+        c.focus = c.input.a11y_press;
+    @import("scroll.zig").updateScrollbarDrag(c);
+    _ = c.arena.reset(.retain_capacity);
+    c.textures.clearRetainingCapacity();
+    c.gradients.clearRetainingCapacity();
+    c.nodes.clearRetainingCapacity();
+    c.stack.clearRetainingCapacity();
+    c.next_hits.clearRetainingCapacity();
+    c.a11y_items.clearRetainingCapacity();
+    c.focusable_ids.clearRetainingCapacity();
+    c.stage_count = 0;
+    c.cursor_hand = false;
+    c.cursor_text = false;
+    c.cursor = null;
+    c.traffic_lights = null;
+    c.title_bar_insets = .{};
+    c.focused_text = null;
+    c.focused_multiline = false;
+    c.focused_password = false;
+    c.wants_wheel = false;
+    c.wants_moves = false;
+    c.retain.virtual_list = false;
+    c.scroll_cap.clearRetainingCapacity();
+    c.helps.clearRetainingCapacity();
+    c.drop_targets.clearRetainingCapacity();
+    c.building = true;
+    c.nodes.append(c.gpa, .{
+        .id = 0x9e3779b97f4a7c15,
+        .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h } },
+    }) catch @panic("OOM");
+    c.stack.append(c.gpa, 0) catch @panic("OOM");
+}
+
+/// A frame whose interactions changed state is built again, the input's
+/// edges spent. `close_request` is not an edge: a one-shot ask survives.
+pub fn rebuild(c: *Context) void {
+    c.input.clearEdges();
+    c.undo_op = .none;
+    c.paste_op = false;
+    c.changed = false;
+    begin(c);
+}
+
+pub fn finish(c: *Context) void {
+    c.building = false;
+    if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
+    c.focus_is_text = c.focus != 0 and c.focused_text != null;
+    std.mem.swap(std.ArrayList(u64), &c.last_focusable_ids, &c.focusable_ids);
+    if (c.right_press) {
+        c.input.down = false;
+        c.right_press = false;
+    }
+    c.input.clearEdges();
+    c.undo_op = .none;
+    c.paste_op = false;
+    c.changed = false;
+    if (!c.input.down) c.active = 0;
+    c.focus_select_all = false;
+    c.frame += 1;
+    // Forget animations of widgets gone for a while.
+    if (c.frame % 120 == 0) forgetStale(c);
+    c.motion.prune(c.frame);
+    if (@hasField(@TypeOf(c.text.images), "wants_frame") and c.text.images.wants_frame) animationFrame(c);
+}
+
 /// Asks for another frame as soon as the display can show it: for views that
 /// animate from `time` every frame.
 pub noinline fn animationFrame(c: *Context) void {

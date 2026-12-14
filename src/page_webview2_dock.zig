@@ -75,3 +75,23 @@ test "a frame in points covers its box in pixels" {
 test "COREWEBVIEW2_COLOR is four bytes" {
     try std.testing.expectEqual(@as(usize, 4), @sizeOf(Color));
 }
+
+/// Places a docked page (points, the window's client coordinates).
+pub fn setFrame(self: *Page, x: f64, y: f64, width: f64, height: f64) void {
+    if (!self.enter()) return;
+    defer self.leave();
+    const r = pixelRect(x, y, width, height, scaleOf(self.hwnd));
+    if (self.frame_px) |old| if (std.meta.eql(old, r)) return;
+    self.frame_px = r;
+    if (self.drop_host) |d| d.setBounds(self.controller, r) else if (self.controller) |c| _ = wv.Controller.setBounds(c, r);
+}
+
+/// Shows or hides the page (a docked one's view; the window stays).
+pub fn setHidden(self: *Page, hidden: bool) void {
+    if (!self.enter()) return;
+    defer self.leave();
+    if (self.shown == !hidden) return;
+    self.shown = !hidden;
+    if (self.drop_host) |d| d.setVisible(self.shown);
+    if (self.controller) |c| _ = wv.Controller.setIsVisible(c, if (self.shown) 1 else 0);
+}

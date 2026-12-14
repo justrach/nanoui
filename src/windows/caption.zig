@@ -240,16 +240,14 @@ pub const Bar = struct {
                 bar.state.hot = bar.state.at(p.x, p.y);
                 if (w.GetCapture() == hwnd) _ = w.ReleaseCapture();
                 bar.paint(win);
-                if (bar.state.hot == b) {
-                    const cmd: usize = switch (b) {
-                        .minimize => 0xf020,
-                        .maximize => if (win.isMaximized()) 0xf120 else 0xf030,
-                        .close => 0xf060,
-                    };
-                    // The parent handles WM_CLOSE and should_close. It may
-                    // destroy us before this synchronous call returns.
-                    _ = w.SendMessageW(win.hwnd.?, wm_syscommand, cmd, 0);
-                }
+                if (bar.state.hot == b) switch (b) {
+                    .minimize => _ = w.SendMessageW(win.hwnd.?, wm_syscommand, 0xf020, 0),
+                    .maximize => _ = w.SendMessageW(win.hwnd.?, wm_syscommand, if (win.isMaximized()) 0xf120 else 0xf030, 0),
+                    // Native buttons use `requestClose` so the surface is not
+                    // freed under this WndProc. A page has no surface: `close`
+                    // posts `WM_CLOSE` and returns before the window goes.
+                    .close => if (win.surface) |s| s.ctx.requestClose() else win.close(),
+                };
                 return 0;
             },
             else => {},

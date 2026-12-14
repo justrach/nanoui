@@ -4,7 +4,28 @@ const std = @import("std");
 const gtk = @import("gtk.zig");
 const Window = @import("window.zig").Window;
 const Surface = @import("surface.zig").Surface;
+const ui = @import("../ui/ui.zig");
 const Edges = @import("../ui/types.zig").Edges;
+
+/// Re-applies GTK's button room after `Context.begin` clears it.
+pub fn wrap(win: *Window, view: ui.View) ui.View {
+    var wrapped = ui.View.init(win, applyInsets);
+    wrapped.font_defaults = view.font_defaults;
+    if (view.after_frame != null) wrapped.after_frame = afterFrame;
+    return wrapped;
+}
+
+fn afterFrame(ptr: *anyopaque, c: *ui.Context) void {
+    const win: *Window = @ptrCast(@alignCast(ptr));
+    const view = win.view.?;
+    view.after_frame.?(view.ptr, c);
+}
+
+fn applyInsets(win: *Window, c: *ui.Context) void {
+    if (win.controls) |*controls| c.title_bar_insets = controls.room;
+    const view = win.view.?;
+    view.build(view.ptr, c);
+}
 
 pub fn hide(win: *gtk.Widget) void {
     const g = &gtk.api;
@@ -110,6 +131,7 @@ pub const Controls = struct {
     }
 
     pub fn sendInsets(self: *const Controls, page: *@import("../page_webkitgtk.zig").Page) void {
+        if (self.room.left > 0 or self.room.right > 0) std.debug.assert(self.room.top > 0);
         var buf: [320]u8 = undefined;
         const js = std.fmt.bufPrint(&buf,
             \\(()=>{{const s=document.documentElement.style;
