@@ -118,9 +118,11 @@ pub const Window = struct {
         objc.msg(void, nswindow, "setReleasedWhenClosed:", .{objc.NO});
         objc.msg(void, nswindow, "setTitle:", .{objc.nsString(options.title)});
         objc.msg(void, nswindow, "setContentMinSize:", .{objc.CGSize{ .width = options.min_width, .height = options.min_height }});
-        if (options.title_bar == .hidden and !borderless) {
+        const hidden_title = options.title_bar == .hidden and !borderless;
+        if (hidden_title) {
             objc.msg(void, nswindow, "setTitlebarAppearsTransparent:", .{objc.YES});
             objc.msg(void, nswindow, "setTitleVisibility:", .{@as(objc.NSInteger, 1)});
+            if (options.hide_caption_buttons) Lights.hide(nswindow);
         }
 
         const delegate_class = window_delegate.defineClass(Window);
@@ -133,7 +135,7 @@ pub const Window = struct {
             .nswindow = nswindow,
             .delegate = delegate,
             .title_bar = options.title_bar,
-            .can_place_lights = options.title_bar == .hidden and !borderless,
+            .can_place_lights = hidden_title and !options.hide_caption_buttons,
             .options_lights = options.traffic_lights,
             .on_close = options.on_close,
             .on_resize = options.on_resize,

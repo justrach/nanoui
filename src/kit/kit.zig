@@ -29,7 +29,7 @@ pub const KbdOptions = kbd_mod.Options;
 pub const KbdSize = kbd_mod.Size;
 
 /// The window's caption buttons for a title bar the app draws
-/// (`TitleBar.hidden`): `kit.captionButtons(c, win, .{})`.
+/// (`title_bar = .hidden`, `hide_caption_buttons = true`).
 pub const caption = @import("caption.zig");
 pub const captionButtons = caption.captionButtons;
 pub const CaptionOptions = caption.Options;

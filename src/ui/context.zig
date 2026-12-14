@@ -262,6 +262,9 @@ pub const Context = struct {
     /// a toolbar there makes it the toolbar's height. On macOS, the traffic
     /// lights center vertically in it unless `traffic_lights` says otherwise.
     title_bar_height: f32 = 28,
+    /// Room occupied by the window buttons on GTK and Windows:
+    /// widths at left and right, height at top, in points.
+    title_bar_insets: types.Edges = .{},
     /// Optional explicit macOS traffic-light center `(x, y)` for this frame,
     /// overriding automatic centering in `title_bar_height`. Cleared each frame.
     traffic_lights: ?types.Point = null,

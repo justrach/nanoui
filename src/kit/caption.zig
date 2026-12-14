@@ -1,8 +1,6 @@
 //! The window's caption buttons — minimise, maximise or restore, close —
-//! drawn by the app in its own title bar (`TitleBar.hidden`). On macOS the
-//! traffic lights stay and this is not needed; on Windows `chrome.zig` takes
-//! the system caption away, and the view draws these in its top band, as
-//! Windows 11's own do.
+//! drawn by the app in its own title bar. With `title_bar = .hidden`, set
+//! `hide_caption_buttons = true` to make room for them.
 //!
 //! Windows 11's numbers, which these follow: a button 46 wide and 32 tall,
 //! flush with the window's top edge; a glyph 10 points across, its stroke
