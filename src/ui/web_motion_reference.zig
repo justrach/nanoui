@@ -1,5 +1,6 @@
-//! CPU reference for the web motion scene. The portable rasterizer has no
-//! clock/perspective input; evaluate those transforms before its shared SDF.
+//! CPU reference for the web motion scene. The portable rasterizer now
+//! applies spin and pulse from `raster.time`; this still evaluates
+//! perspective, facing, and motion blur before the shared SDF.
 const std = @import("std");
 const ui = @import("ui.zig");
 const gpu = @import("gpu.zig");
@@ -21,6 +22,9 @@ pub fn render(t: *ui.Tester, gpa: std.mem.Allocator) !gpu.Pixels {
     const w: usize = @intFromFloat(t.size.w * t.scale);
     const h: usize = @intFromFloat(t.size.h * t.scale);
     const out: gpu.Pixels = .{ .bytes = try gpa.alloc(u8, w * h * 4), .width = w, .height = h };
+    const was = raster.time;
+    raster.time = @floatCast(t.ctx.time);
+    defer raster.time = was;
     raster.draw(out, &.{}, t.text.atlas.mask(), t.text.images.pictures(), t.scale, t.theme.background);
     for (t.instances.items) |*i| {
         if (i.kind == gpu.Kind.quad and (i.xf[1] != 0 or i.pulse[0] > 0 or i.turn[0] != 0 or i.vel[0] != 0 or i.vel[1] != 0)) quad(out, i, t.scale, @floatCast(t.ctx.time)) else raster.drawOne(out, i, t.text.atlas.mask(), t.text.images.pictures(), t.scale, .{ 0, 0, w, h });

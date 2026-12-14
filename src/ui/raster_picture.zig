@@ -80,7 +80,7 @@ pub fn picture(out: gpu.Pixels, i: *const gpu.Instance, p: Source, scale: f32, b
                 if (i.border_width > 0) std.math.clamp((i.radius - wx) / i.border_width, 0, 1) else 1
             else
                 1 - raster.smoothstep(-aa, aa, sd[0]);
-            const k = cover * i.color[3] * raster.clipCover(i, wx, wy, inv);
+            const k = cover * i.color[3] * raster.clipAndPulse(i, wx, wy, inv);
             if (k <= 0) continue;
             const t = samplePicture(p, i.uv[0] + (i.uv[2] - i.uv[0]) * tx, v);
             // A picture's tint; a texture's border colour is its map (`gpu.affine`).

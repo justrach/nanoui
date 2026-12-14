@@ -6,7 +6,7 @@ const gpu = @import("gpu.zig");
 const raster = @import("raster.zig");
 const Mask = raster.Mask;
 const blend = raster.blend;
-const clipCover = raster.clipCover;
+const clipCover = raster.clipAndPulse;
 const unit = raster.unit;
 const unrotate = raster.unrotate;
 

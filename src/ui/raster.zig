@@ -389,10 +389,10 @@ pub fn cornerSdf(px: f32, py: f32, hw: f32, hh: f32, r_in: f32) [2]f32 {
 
 /// How much of the pixel at `wx`, `wy` the instance's clip lets through:
 /// all of it, but in the clip's rounded corners (as the shader's
-/// `clip_cover`).
+/// `clip_cover`). Pulse alpha is not this: the shader multiplies
+/// `v_pulse_alpha` separately, as `clipAndPulse` does here.
 pub inline fn clipCover(i: *const gpu.Instance, wx: f32, wy: f32, inv: f32) f32 {
-    const pulse = spin_pulse.pulse(i, time).alpha;
-    if (i.clip_round == 0) return pulse;
+    if (i.clip_round == 0) return 1;
     const round = gpu.clipCorners(i.clip_round);
     const c = i.clip;
     const hw = (c[2] - c[0]) * 0.5;
@@ -407,7 +407,12 @@ pub inline fn clipCover(i: *const gpu.Instance, wx: f32, wy: f32, inv: f32) f32 
     if (round.corners & bit == 0) return 1;
     const sd = cornerSdf(qx, qy, hw, hh, if (round.radius < 0) -r else r);
     const aa = @max(sd[1] * inv, 0.0001) * 0.5;
-    return (1 - smoothstep(-aa, aa, sd[0])) * pulse;
+    return 1 - smoothstep(-aa, aa, sd[0]);
+}
+
+/// Clip coverage times the pulse's alpha, as the shaders' `clip_cover * v_pulse_alpha`.
+pub inline fn clipAndPulse(i: *const gpu.Instance, wx: f32, wy: f32, inv: f32) f32 {
+    return clipCover(i, wx, wy, inv) * spin_pulse.pulse(i, time).alpha;
 }
 fn mixColor(a: [4]f32, b: [4]f32, t_in: f32) [4]f32 {
     const t = std.math.clamp(t_in, 0, 1);
@@ -449,7 +454,7 @@ fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scal
             if (stops and rot) c = gpu.gradientAt(gradients, i.uv, u[1] - i.rect[1]);
             const pxl = u[0] - cx;
             const py = u[1] - cy;
-            const cut = clipCover(i, wx, wy, inv);
+            const cut = clipAndPulse(i, wx, wy, inv);
             if (inner_y and @abs(pxl) < hw - solid) {
                 const a = c[3] * cut;
                 blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
@@ -494,7 +499,7 @@ fn pane(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
             const sd = roundedBox(wx - i.rect[0] - hw, wy - i.rect[1] - hh, hw, hh, r);
             const aa = @max(sd[1] * inv, 0.0001) * 0.5;
-            const k = (1 - smoothstep(-aa, aa, sd[0])) * clipCover(i, wx, wy, inv) * i.uv[2];
+            const k = (1 - smoothstep(-aa, aa, sd[0])) * clipAndPulse(i, wx, wy, inv) * i.uv[2];
             if (k <= 0) continue;
             const c = glass.color(i, im, @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5, scale);
             blend(out.bytes, row + x * 4, c[0] * k, c[1] * k, c[2] * k, k);
@@ -521,7 +526,7 @@ fn shadow(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void
                 const up = unrotate(i, wx, wy);
                 const pxl = up[0] - cx;
                 const py = up[1] - cy;
-                var a = shapes.shadowAlpha(pxl, py, hw, hh, r, sigma) * c[3] * clipCover(i, wx, wy, inv);
+                var a = shapes.shadowAlpha(pxl, py, hw, hh, r, sigma) * c[3] * clipAndPulse(i, wx, wy, inv);
                 // Knocked out: nothing inside the box (`uv` its offset from the shadow's rect).
                 if (knockout) {
                     const s = i.uv[2];
@@ -560,7 +565,7 @@ fn shadow(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void
         while (x < b[2]) : (x += 1) {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
             const pxl = wx - cx;
-            var a = srow.evalScalar(pxl) * c[3] * (if (has_round_clip) clipCover(i, wx, wy, inv) else pulse);
+            var a = srow.evalScalar(pxl) * c[3] * (if (has_round_clip) clipAndPulse(i, wx, wy, inv) else pulse);
             if (knockout) {
                 const s = i.uv[2];
                 const rb: f32 = if (r < 0) -@max(-r - s, 0) else @max(r - s, 0);
