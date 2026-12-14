@@ -63,7 +63,7 @@ pub fn picture(out: gpu.Pixels, i: *const gpu.Instance, p: Source, scale: f32, b
     // Turned, mapped (`gpu.affine`) or under a plane transform
     // (`Instance.m`): the box's own coordinates decide
     // what is inside it, not the pixel's.
-    const rot = i.xf[0] != 0 or gpu.affine(i) != null or gpu.hasMatrix(i);
+    const rot = i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0 or gpu.affine(i) != null or gpu.hasMatrix(i);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const row = y * out.width * 4;

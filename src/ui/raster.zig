@@ -13,7 +13,11 @@ const gpu = @import("gpu.zig");
 const glass = @import("glass.zig");
 const pic = @import("raster_picture.zig");
 const group = @import("raster_group.zig");
+const spin_pulse = @import("spin_pulse.zig");
 pub const freeLayers = group.freeLayers;
+
+/// The shaders' `time` uniform. Spin and pulse read it; set it before `draw`.
+pub var time: f32 = 0;
 
 /// The glyph atlas, as the shader samples it: one byte per texel.
 pub const Mask = struct {
@@ -162,7 +166,7 @@ const Band = struct {
 /// reads what's behind it from beyond its bounds: with glass, all of it.
 pub fn damage(width: usize, height: usize, old: []const gpu.Instance, new: []const gpu.Instance, scale: f32) ?[4]usize {
     const out: gpu.Pixels = .{ .bytes = &.{}, .width = width, .height = height };
-    for (new) |*i| if (i.kind == gpu.Kind.glass) return .{ 0, 0, width, height };
+    for (new) |*i| if (i.kind == gpu.Kind.glass or i.xf[1] != 0 or i.pulse[0] > 0) return .{ 0, 0, width, height };
     var start: usize = 0;
     while (start < old.len and start < new.len and same(&old[start], &new[start])) start += 1;
     var old_end = old.len;
@@ -215,22 +219,24 @@ pub inline fn pixelAt(i: *const gpu.Instance, inv: f32) f32 {
 
 pub inline fn unrotate(i: *const gpu.Instance, wx_in: f32, wy_in: f32) [2]f32 {
     const p = unmatrix(i, wx_in, wy_in);
+    const k = spin_pulse.pulse(i, time).scale;
     if (i.kind == gpu.Kind.texture) if (gpu.affine(i)) |m| {
         // The map's inverse, about the pivot: back into the box's own
         // coordinates. A map that flattens the box to a line shows nothing.
         const det = m[0] * m[3] - m[1] * m[2];
-        if (@abs(det) < 1e-9) return .{ -1e9, -1e9 };
+        if (@abs(det) < 1e-9 or @abs(k) < 1e-9) return .{ -1e9, -1e9 };
         const dx = p[0] - i.xf[2];
         const dy = p[1] - i.xf[3];
-        return .{ i.xf[2] + (m[3] * dx - m[1] * dy) / det, i.xf[3] + (-m[2] * dx + m[0] * dy) / det };
+        return .{ i.xf[2] + (m[3] * dx - m[1] * dy) / (det * k), i.xf[3] + (-m[2] * dx + m[0] * dy) / (det * k) };
     };
-    const a = i.xf[0];
-    if (a == 0) return p;
+    const a = spin_pulse.angle(i, time);
+    if (a == 0 and k == 1) return p;
+    if (@abs(k) < 1e-9) return .{ -1e9, -1e9 };
     const dx = p[0] - i.xf[2];
     const dy = p[1] - i.xf[3];
     const ca = @cos(a);
     const sa = @sin(a);
-    return .{ i.xf[2] + ca * dx + sa * dy, i.xf[3] - sa * dx + ca * dy };
+    return .{ i.xf[2] + (ca * dx + sa * dy) / k, i.xf[3] + (-sa * dx + ca * dy) / k };
 }
 
 /// The pixels an instance covers: its quad (grown for a shadow's blur),
@@ -242,9 +248,11 @@ pub fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
     var rx1 = i.rect[0] + i.rect[2] + grow;
     var ry1 = i.rect[1] + i.rect[3] + grow;
     const map = gpu.affine(i);
-    if (i.xf[0] != 0 or map != null) {
-        const ca = @cos(i.xf[0]);
-        const sa = @sin(i.xf[0]);
+    if (i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0 or map != null) {
+        const a = spin_pulse.angle(i, time);
+        const k = spin_pulse.pulse(i, time).scale;
+        const ca = @cos(a);
+        const sa = @sin(a);
         const m = map orelse [4]f32{ ca, -sa, sa, ca };
         const px = i.xf[2];
         const py = i.xf[3];
@@ -254,9 +262,9 @@ pub fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
         ry0 = 1e9;
         rx1 = -1e9;
         ry1 = -1e9;
-        for (0..4) |k| {
-            const dx = xs[k] - px;
-            const dy = ys[k] - py;
+        for (0..4) |n| {
+            const dx = (xs[n] - px) * k;
+            const dy = (ys[n] - py) * k;
             const tx = px + m[0] * dx + m[1] * dy;
             const ty = py + m[2] * dx + m[3] * dy;
             rx0 = @min(rx0, tx);
@@ -383,7 +391,8 @@ pub fn cornerSdf(px: f32, py: f32, hw: f32, hh: f32, r_in: f32) [2]f32 {
 /// all of it, but in the clip's rounded corners (as the shader's
 /// `clip_cover`).
 pub inline fn clipCover(i: *const gpu.Instance, wx: f32, wy: f32, inv: f32) f32 {
-    if (i.clip_round == 0) return 1;
+    const pulse = spin_pulse.pulse(i, time).alpha;
+    if (i.clip_round == 0) return pulse;
     const round = gpu.clipCorners(i.clip_round);
     const c = i.clip;
     const hw = (c[2] - c[0]) * 0.5;
@@ -398,7 +407,7 @@ pub inline fn clipCover(i: *const gpu.Instance, wx: f32, wy: f32, inv: f32) f32 
     if (round.corners & bit == 0) return 1;
     const sd = cornerSdf(qx, qy, hw, hh, if (round.radius < 0) -r else r);
     const aa = @max(sd[1] * inv, 0.0001) * 0.5;
-    return 1 - smoothstep(-aa, aa, sd[0]);
+    return (1 - smoothstep(-aa, aa, sd[0])) * pulse;
 }
 fn mixColor(a: [4]f32, b: [4]f32, t_in: f32) [4]f32 {
     const t = std.math.clamp(t_in, 0, 1);
@@ -425,7 +434,7 @@ fn quad(out: gpu.Pixels, i: *const gpu.Instance, gradients: []const [4]f32, scal
     const solid = @max(corner_ext, if (has_border) bw else 0) + 2 / scale;
     const inv = 1 / scale;
     const local_px = pixelAt(i, inv);
-    const rot = i.xf[0] != 0 or gpu.hasMatrix(i);
+    const rot = i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0 or gpu.hasMatrix(i);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const row = y * out.width * 4;
@@ -503,7 +512,7 @@ fn shadow(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void
     const c = i.color;
     const inv = 1 / scale;
     const knockout = i.kind == gpu.Kind.shadow_out;
-    if (gpu.hasMatrix(i) or i.xf[0] != 0) {
+    if (gpu.hasMatrix(i) or i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0) {
         for (b[1]..b[3]) |y| {
             const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
             const row = y * out.width * 4;
@@ -527,7 +536,8 @@ fn shadow(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void
     }
     const has_round_clip = i.clip_round != 0;
     const step4: shapes.F4 = .{ 0, inv, inv * 2, inv * 3 };
-    const c3: shapes.F4 = @splat(c[3]);
+    const pulse = spin_pulse.pulse(i, time).alpha;
+    const c3: shapes.F4 = @splat(c[3] * pulse);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const py = wy - cy;
@@ -550,7 +560,7 @@ fn shadow(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize) void
         while (x < b[2]) : (x += 1) {
             const wx = (@as(f32, @floatFromInt(x)) + 0.5) * inv;
             const pxl = wx - cx;
-            var a = srow.evalScalar(pxl) * c[3] * (if (has_round_clip) clipCover(i, wx, wy, inv) else @as(f32, 1));
+            var a = srow.evalScalar(pxl) * c[3] * (if (has_round_clip) clipCover(i, wx, wy, inv) else pulse);
             if (knockout) {
                 const s = i.uv[2];
                 const rb: f32 = if (r < 0) -@max(-r - s, 0) else @max(r - s, 0);

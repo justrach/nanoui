@@ -40,7 +40,7 @@ pub fn glyph(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, scale: f32, b:
     if (mask.size == 0) return;
     const inv = 1 / scale;
     const c = i.color;
-    const rot = i.xf[0] != 0 or gpu.hasMatrix(i);
+    const rot = i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0 or gpu.hasMatrix(i);
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const row = y * out.width * 4;

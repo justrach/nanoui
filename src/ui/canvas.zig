@@ -21,6 +21,8 @@ pub const Frame = struct {
     /// The frame's gradients of many stops: their colors can change
     /// without their boxes changing, so a frame with any is drawn whole.
     gradients: []const [4]f32 = &.{},
+    /// The shaders' clock: spin and pulse read it.
+    time: f64 = 0,
 
     fn pixelSize(f: Frame) [2]usize {
         return .{ @intFromFloat(@max(1, @round(f.size.w * f.scale))), @intFromFloat(@max(1, @round(f.size.h * f.scale))) };
@@ -73,6 +75,9 @@ pub const Canvas = struct {
         var pictures = f.text.images.pictures();
         pictures.textures = f.textures;
         pictures.gradients = f.gradients;
+        const was = raster.time;
+        raster.time = @floatCast(f.time);
+        defer raster.time = was;
         raster.drawRegion(.{ .bytes = cv.bytes, .width = w, .height = h }, f.instances, f.text.atlas.mask(), pictures, f.scale, f.clear, region);
         cv.clear = f.clear;
         cv.glyph_resets = f.text.atlas.resets;

@@ -227,7 +227,9 @@ pub const Surface = struct {
         var pictures = s.text.images.pictures();
         pictures.textures = s.ctx.textures.items;
         pictures.gradients = s.ctx.gradients.items;
-        @import("../ui/raster.zig").draw(.{
+        const raster = @import("../ui/raster.zig");
+        raster.time = @floatCast(s.ctx.time);
+        raster.draw(.{
             .bytes = s.pixels.items,
             .width = width,
             .height = height,

@@ -457,6 +457,7 @@ test {
         _ = @import("tests_wrap.zig");
     }
     _ = @import("raster.zig");
+    _ = @import("spin_pulse.zig");
     _ = @import("tests_raster.zig");
     _ = @import("tests_raster_groups.zig");
     _ = @import("raster_group.zig");

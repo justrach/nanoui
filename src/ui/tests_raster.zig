@@ -519,3 +519,75 @@ test "CPU color glyphs sample the picture atlas and preserve text fade" {
     }, 1, .{ 0, 0, 2, 1 });
     try testing.expectEqual([8]u8{ 12, 96, 220, 255, 6, 48, 110, 128 }, bytes);
 }
+
+/// A spinner and a pulse, for GPU/CPU parity at a non-zero clock.
+pub const SpinPulse = struct {
+    pub fn view(_: *@This(), c: *ui.Context) void {
+        const root = ui.div(c).sizeFull().bg(.white);
+        defer root.end();
+        const spin = ui.div(c).absolute().offset(20, 20).w(24).h(10).bg(.hex(0xcc2244));
+        c.node(spin.index).style.spin = std.math.pi;
+        spin.end();
+        const pulse = ui.div(c).absolute().offset(70, 18).w(28).h(16).rounded(6).bg(.hex(0x2266cc));
+        c.node(pulse.index).style.pulse = .{ .period = 1.2, .scale_amp = 0.25, .alpha_low = 0.4 };
+        pulse.end();
+    }
+};
+
+test "spin asks for fast time-driven frames, pulse for slow" {
+    const Spin = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const d = ui.div(c).w(16).h(16).bg(c.theme.accent);
+            c.node(d.index).style.spin = 8;
+            d.end();
+        }
+    };
+    var spin: Spin = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&spin, Spin.view), .{ .width = 40, .height = 40 });
+    defer t.deinit();
+    try testing.expect(t.ctx.time_driven == .fast);
+    try testing.expect(!t.ctx.animating);
+    try testing.expect(t.ctx.frame_in == null);
+
+    const Pulse = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const d = ui.div(c).w(16).h(16).bg(c.theme.accent);
+            c.node(d.index).style.pulse = .{ .period = 1.6, .scale_amp = 0, .alpha_low = 0.45 };
+            d.end();
+        }
+    };
+    var pulse: Pulse = .{};
+    var p: ui.Tester = undefined;
+    try p.init(testing.allocator, .init(&pulse, Pulse.view), .{ .width = 40, .height = 40 });
+    defer p.deinit();
+    try testing.expect(p.ctx.time_driven == .slow);
+}
+
+test "the CPU renderer applies spin and pulse as time moves" {
+    const gpa = testing.allocator;
+    var s: SpinPulse = .{};
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, SpinPulse.view), .{ .width = 120, .height = 60, .scale = 1 });
+    defer t.deinit();
+    const w: usize = @intFromFloat(t.size.w * t.scale);
+    const h: usize = @intFromFloat(t.size.h * t.scale);
+    const bytes_a = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(bytes_a);
+    const bytes_b = try gpa.alloc(u8, w * h * 4);
+    defer gpa.free(bytes_b);
+    t.time = 0;
+    t.frame();
+    raster.time = 0;
+    raster.draw(.{ .bytes = bytes_a, .width = w, .height = h }, t.instances.items, .{ .pixels = &.{}, .size = 0 }, .{}, t.scale, .white);
+    t.time = 0.5;
+    t.frame();
+    raster.time = 0.5;
+    defer raster.time = 0;
+    raster.draw(.{ .bytes = bytes_b, .width = w, .height = h }, t.instances.items, .{ .pixels = &.{}, .size = 0 }, .{}, t.scale, .white);
+    var differ: usize = 0;
+    for (bytes_a, bytes_b) |x, y| {
+        if (x != y) differ += 1;
+    }
+    try testing.expect(differ > 40);
+}

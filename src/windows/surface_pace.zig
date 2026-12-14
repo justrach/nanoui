@@ -14,6 +14,8 @@ const frame_log = @import("../ui/frame_log.zig");
 const Surface = @import("surface.zig").Surface;
 
 pub const tick_timer: usize = 1;
+/// A frame asked for later (`frameIn`, or `time_driven == .slow`).
+pub const later_timer: usize = 2;
 
 /// The clock, made the first time it is needed; null where its thread
 /// can't be had.
@@ -79,12 +81,13 @@ pub fn onBeat(s: *Surface) void {
     defer c.consumed();
     if (!s.ticking) return;
     const now = clock.now();
-    if (s.pace.beat(now, s.ctx.animating or s.hot_moving)) {
+    const want = s.ctx.animating or s.hot_moving or s.ctx.time_driven == .fast;
+    if (s.pace.beat(now, want)) {
         s.frame_kind = .link;
         s.frame();
         s.frame_kind = .input;
     }
-    if (!s.pace.keep(now, s.ctx.animating or s.hot_moving)) stopTicking(s);
+    if (!s.pace.keep(now, want)) stopTicking(s);
 }
 
 /// The fallback timer's tick, as it always was.
@@ -92,7 +95,26 @@ pub fn onTimer(s: *Surface) void {
     s.frame_kind = .link;
     s.frame();
     s.frame_kind = .input;
-    if (!s.ctx.animating) stopTicking(s);
+    if (!s.ctx.animating and s.ctx.time_driven != .fast) stopTicking(s);
+}
+
+/// After a frame is built: keep the beat for an animation, a hover, or a
+/// spinner (`time_driven == .fast`); otherwise one frame later, for a
+/// caret or a pulse (`time_driven == .slow`). A minimized window shows
+/// nothing, so those extra frames wait for restore.
+pub fn afterBuild(s: *Surface, hot_changed: bool) void {
+    const c = &s.ctx;
+    s.hot_moving = hot_changed;
+    const iconic = if (s.window.hwnd) |h| w.IsIconic(h) != 0 else false;
+    const more = c.animating or hot_changed or (c.time_driven == .fast and !iconic);
+    if (more and !s.ticking) startTicking(s);
+    if (s.window.hwnd) |h| _ = w.KillTimer(h, later_timer);
+    if (more) return;
+    const delay: ?f32 = if (c.frame_in) |sec| sec else if (!iconic and c.time_driven == .slow) 1.0 / 24.0 else null;
+    if (delay) |sec| if (s.window.hwnd) |h| {
+        _ = w.SetTimer(h, later_timer, @intFromFloat(@max(1, sec * 1000)), null);
+        s.trace("later timer {d} ms", .{@as(u32, @intFromFloat(@max(1, sec * 1000)))});
+    };
 }
 
 /// The monitor the swap chain is on is the one whose blanks are waited

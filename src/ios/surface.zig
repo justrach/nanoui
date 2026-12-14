@@ -311,9 +311,9 @@ pub const Surface = struct {
         pool.pop();
         self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
-        const more = c.animating or r.hot_changed or self.touch.flinging() or self.keys.repeating() or self.foldSettling();
-        self.setRate(if (more or self.pending) null else c.frame_in);
-        self.setPaced(more or c.frame_in != null or self.pending);
+        const more = c.animating or r.hot_changed or self.touch.flinging() or self.keys.repeating() or self.foldSettling() or c.time_driven == .fast;
+        self.setRate(if (more or self.pending) null else c.frame_in orelse if (c.time_driven == .slow) 1.0 / 24.0 else null);
+        self.setPaced(more or c.frame_in != null or self.pending or c.time_driven != .none);
         if (!c.animating) self.last_frame_time = 0;
         // After the pace: the keyboard coming or going asks for a frame.
         keys.syncFocus(self);

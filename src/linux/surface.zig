@@ -175,15 +175,23 @@ pub const Surface = struct {
             if (gtk.v4) gtk.api.gtk_widget_queue_draw(self.area) else gtk.v3.gtk_widget_queue_draw_area(self.area, @intFromFloat(x0), @intFromFloat(y0), @intFromFloat(x1 - x0), @intFromFloat(y1 - y0));
         }
         self.updateCursor();
-        const more = c.animating or r.hot_changed;
+        const more = c.animating or r.hot_changed or c.time_driven == .fast;
         if (self.later != 0) _ = gtk.api.g_source_remove(self.later);
         self.later = 0;
         if (more and self.tick == 0) {
             self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
-        } else if (!more and self.later == 0) if (c.frame_in) |s| {
-            // Something changes now and then: one frame, that much later.
-            self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, s * 1000)), onLater, self);
-        };
+        }
+        if (!more) {
+            const delay: ?f32 = if (c.frame_in) |s| s else if (c.time_driven == .slow) 1.0 / 24.0 else null;
+            if (delay) |s| {
+                // Something changes now and then: one frame, that much later.
+                self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, s * 1000)), onLater, self);
+            }
+        } else if (c.time_driven == .fast and gtk.api.gtk_widget_is_visible(self.area) == 0) {
+            // A hidden window's tick callback never runs; 16 ms stands in, as
+            // Windows' timer does when the display link isn't there.
+            self.later = gtk.api.g_timeout_add(16, onLater, self);
+        }
         if (self.pending) self.requestFrame();
         if (!c.animating) self.last_frame_time = 0;
     }
@@ -216,13 +224,13 @@ pub const Surface = struct {
     fn onTick(_: *gtk.Widget, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int {
         const self: *Surface = @ptrCast(@alignCast(data));
         self.frame();
-        if (self.ctx.animating) return 1;
+        if (self.ctx.animating or self.ctx.time_driven == .fast) return 1;
         self.tick = 0;
         return 0;
     }
 
     pub fn shown(self: *Surface) canvas.Frame {
-        return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items };
+        return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items, .time = self.ctx.time };
     }
 
     /// What the frame is drawn over: nothing, in a transparent window.
