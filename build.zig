@@ -160,6 +160,9 @@ pub fn build(b: *std.Build) void {
 
     if (os == .ios) addIosExample(b, "mobile-activity", target, optimize, nanoui);
     if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
+    // Windows requires a compatibility manifest for the layered child
+    // window that carries the caption buttons over WebView2.
+    const manifest = if (os == .windows) b.path("examples/windows.manifest") else null;
     for (examples ++ .{"presentation-probe"}) |name| {
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
@@ -178,6 +181,7 @@ pub fn build(b: *std.Build) void {
         }
         const exe = b.addExecutable(.{
             .name = name,
+            .win32_manifest = manifest,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,
@@ -232,6 +236,7 @@ pub fn build(b: *std.Build) void {
     if (os == .ios) addIosExample(b, "ios-provider-acceptance", target, optimize, nanoui);
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{};
     const tests = b.addTest(.{ .root_module = nanoui, .use_llvm = use_llvm, .filters = filters });
+    tests.win32_manifest = manifest;
     tests.use_new_linker = new_linker;
     // On Android, the tests are a program for a device (`adb push`, run in `adb shell`).
     if (target.result.abi.isAndroid()) if (android.Sdk.find(b)) |sdk| {
