@@ -36,6 +36,9 @@ comptime {
         @export(&nanoui_rt_set_font_smoothing, .{ .name = "nanoui_rt_set_font_smoothing" });
         @export(&nanoui_rt_set_inline_predictions, .{ .name = "nanoui_rt_set_inline_predictions" });
         @export(&nanoui_rt_suspend_menu_key_equivalents, .{ .name = "nanoui_rt_suspend_menu_key_equivalents" });
+        @export(&nanoui_rt_hot_start, .{ .name = "nanoui_rt_hot_start" });
+        @export(&nanoui_rt_hot_generation, .{ .name = "nanoui_rt_hot_generation" });
+        @export(&nanoui_rt_hot_remap, .{ .name = "nanoui_rt_hot_remap" });
     }
 }
 
@@ -85,6 +88,21 @@ fn nanoui_rt_set_inline_predictions(on: u8) callconv(.c) void {
 
 fn nanoui_rt_suspend_menu_key_equivalents(on: u8) callconv(.c) void {
     ui.suspendMenuKeyEquivalents(on != 0);
+}
+
+// Hot reloading's state is this library's: the app's calls come here.
+fn nanoui_rt_hot_start(app: *anyopaque, path: [*]const u8, len: usize) callconv(.c) void {
+    const hot = nanoui.hot;
+    if (!hot.supported) return;
+    hot.startImpl(@ptrCast(@alignCast(app)), path[0..len]) catch |e| std.debug.print("nanoui: hot reloading is off: {s}\n", .{@errorName(e)});
+}
+
+fn nanoui_rt_hot_generation() callconv(.c) usize {
+    return if (nanoui.hot.supported) nanoui.hot.generationImpl() else 0;
+}
+
+fn nanoui_rt_hot_remap(addr: usize) callconv(.c) usize {
+    return if (nanoui.hot.supported) nanoui.hot.remapImpl(addr) else 0;
 }
 
 fn installSignalHandlers(options: nanoui.AppOptions) void {

@@ -134,6 +134,8 @@ pub const Tester = struct {
             .scale = opts.scale,
             .theme = opts.theme orelse if (opts.dark) Theme.dark_theme else Theme.light,
         };
+        // A view under hot reloading follows it (`nanoui.hot`).
+        @import("../hot.zig").track(&t.view);
         t.text.setScale(opts.scale);
         t.ctx = .init(gpa, t.text);
         t.ctx.clipboard = .{ .ctx = t, .write = clipWrite };
@@ -170,6 +172,7 @@ pub const Tester = struct {
     }
 
     pub fn deinitImpl(t: *Tester) void {
+        @import("../hot.zig").untrack(&t.view);
         @import("raster.zig").freeLayers();
         t.clipboard.deinit(t.gpa);
         t.instances.deinit(t.gpa);

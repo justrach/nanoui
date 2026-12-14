@@ -317,6 +317,9 @@ pub const View = struct {
     /// Fallback families when the active theme supplies no family. Keep these
     /// strings valid for the lifetime of the mounted view.
     font_defaults: FontDefaults = .{},
+    /// The function `build` calls, as `init` was given it: hot reloading
+    /// finds its newest version by its name (`nanoui.hot`).
+    target: ?*const anyopaque = null,
 
     pub fn withFontDefaults(self: View, defaults: FontDefaults) View {
         var view = self;
@@ -334,6 +337,7 @@ pub const View = struct {
                     build_fn(@as(P, @ptrCast(@alignCast(p))), c);
                 }
             }.call,
+            .target = if (@typeInfo(P) == .pointer and @typeInfo(P).pointer.size == .one) @ptrCast(&build_fn) else null,
         };
     }
 };

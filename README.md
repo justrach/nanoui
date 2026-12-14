@@ -341,7 +341,7 @@ flags still hide it.
 
 `--nanoui-wait=SECONDS` runs the event loop first, drawing the view as it
 goes, so what an app loads as it draws (pictures, a map's tiles, replies)
-is there in the snapshot.
+is there in the snapshot. `--nanoui-hot=OBJECT` reloads an app's code as it runs ([docs/hot-reload.md](docs/hot-reload.md)).
 
 ## Platforms
 
