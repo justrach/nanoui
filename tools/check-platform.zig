@@ -46,6 +46,8 @@ fn checkEvidence(io: std.Io, gpa: std.mem.Allocator) !usize {
     for (matrix.features) |f| {
         for (f.evidence) |ev| {
             const src = readSrc(io, gpa, ev.path) catch {
+                // A file that does not exist yet cannot contain the needle.
+                if (ev.want == .absent) continue;
                 std.debug.print("platform: missing {s} (feature {s})\n", .{ ev.path, f.name });
                 fail += 1;
                 continue;

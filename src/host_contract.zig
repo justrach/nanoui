@@ -189,7 +189,11 @@ pub fn checkSources() void {
                     "host_contract: {s} {s} is missing {s}; implement it or set .{s} = .{{ .unsupported = ISSUE }} in src/host_contract.zig (zig build new-feature)",
                     .{ @tagName(h.host), if (f.kind == .app_fn) "App" else "Options", f.name, @tagName(h.host) },
                 )),
-                .unsupported, .na => {},
+                .unsupported => |n| if (has) @compileError(std.fmt.comptimePrint(
+                    "host_contract: {s} {s}.{s} is listed .unsupported (#{d}) but is present; flip the cell to .yes and close the issue",
+                    .{ @tagName(h.host), if (f.kind == .app_fn) "App" else "Options", f.name, n },
+                )),
+                .na => {},
             }
         }
         inline for (parsed.fns) |name| {
@@ -255,7 +259,11 @@ pub fn checkHost(comptime App: type, comptime Options: type, comptime host: Host
                 "host_contract: {s} {s} is missing {s} (@hasDecl)",
                 .{ @tagName(host), if (f.kind == .app_fn) "App" else "Options", f.name },
             )),
-            .unsupported, .na => {},
+            .unsupported => |n| if (has) @compileError(std.fmt.comptimePrint(
+                "host_contract: {s} {s}.{s} is listed .unsupported (#{d}) but is present (@hasDecl); flip the cell to .yes and close the issue",
+                .{ @tagName(host), if (f.kind == .app_fn) "App" else "Options", f.name, n },
+            )),
+            .na => {},
         }
     }
 }
@@ -362,7 +370,9 @@ test "known App methods are present on Linux source" {
     try std.testing.expect(hasField(structBody(linux, "pub const Options = struct {"), "on_open_urls"));
 }
 
-test "iOS Options still lacks on_open_urls (#490)" {
+test "iOS Options.on_open_urls is still missing (#490)" {
+    const expect_issue = @import("ui/expect_issue.zig");
     const ios = @embedFile("ios/app.zig");
-    try std.testing.expect(!hasField(structBody(ios, "pub const Options = struct {"), "on_open_urls"));
+    const missing = !hasField(structBody(ios, "pub const Options = struct {"), "on_open_urls");
+    try expect_issue.open(490, missing, "iOS Options.on_open_urls");
 }

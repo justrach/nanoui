@@ -150,7 +150,8 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
                       NCCALCSIZE, NCHITTEST, snap layouts), window_place
                       (geometry, frame_autosave), cursor (makeCursor),
                       fdwatch, loop, tests_*
-src/ios/              UIKit backend: app and scenes, windows as stacked screens,
+src/ios/              UIKit backend: app and scenes, windows as stacked screens
+                      (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,

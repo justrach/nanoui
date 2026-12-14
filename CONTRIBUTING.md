@@ -20,17 +20,18 @@ That writes:
 1. A row in `src/host_contract.zig`. Default cells are `.yes`. The next
    `zig test` / `zig build` greps every `**/app.zig` (via `@embedFile`, so
    a Mac checkout still fails if Linux is missing the ident).
-2. Stubs on each host App (or Options). `src/ios/app.zig` is at the
-   600-line ceiling: the scaffold skips it and you put the method in a
-   sibling file.
+2. Stubs on each host App (or Options). Window stacking lives in
+   `src/ios/app_stack.zig` so `src/ios/app.zig` has headroom for a stub.
+   If a host file would exceed 600 lines, the scaffold skips it and you
+   put the method in a sibling file.
 3. `src/ui/tests_<name>.zig` and an import from `src/ui/ui.zig`. Expand
    it with role / name / focus once the feature has UI.
 
 A dry-run of that flow (`parityProbe`, then deleted) showed:
 
-- A missing host fails *this* compile: iOS `app.zig` is 597 lines, so
-  `--write` skipped it and `host_contract` errored
-  `ios App is missing parityProbe`.
+- A missing host fails *this* compile. Before `src/ios/app.zig` was
+  split, it sat at 597 lines, `--write` skipped it, and `host_contract`
+  errored `ios App is missing parityProbe`.
 - Stubs are `pub fn name(self: *App) void`. Real signatures (errors,
   extra args) have to be edited by hand.
 - The stub lands at the top of `App` (valid Zig, odd next to fields).

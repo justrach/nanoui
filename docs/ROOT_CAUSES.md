@@ -127,9 +127,11 @@ the row, the stubs, and a headless test together. CONTRIBUTING.md is
 the human path; the contract is the one that cannot be skipped.
 
 Awkwardness from a throwaway `parityProbe` dry-run (now removed):
-iOS `app.zig` is 597 lines, so `--write` skipped it and the contract
-failed the next compile (`ios App is missing parityProbe`). Stubs are
-`fn (self: *App) void` and sit at the top of `App`. See CONTRIBUTING.md.
+iOS `app.zig` sat at 597 lines, so `--write` skipped it and the contract
+failed the next compile (`ios App is missing parityProbe`). Window
+stacking is now `src/ios/app_stack.zig`, so the scaffold can stub iOS
+too. Stubs are `fn (self: *App) void` and sit at the top of `App`. See
+CONTRIBUTING.md.
 
 ## What to do when you close one of these
 

@@ -125,6 +125,7 @@ pub const features = [_]Feature{
             .{ .path = "src/windows/surface.zig", .needle = "time_driven", .want = .absent },
             .{ .path = "src/windows/surface_pace.zig", .needle = "time_driven", .want = .absent },
             .{ .path = "src/ios/surface.zig", .needle = "time_driven", .want = .absent },
+            .{ .path = "src/android/surface.zig", .needle = "time_driven", .want = .absent },
         },
     },
     .{
@@ -142,6 +143,11 @@ pub const features = [_]Feature{
             .{ .path = "src/ui/shader.wgsl", .needle = "xf.y * params.time", .want = .present },
             .{ .path = "src/ui/shader.hlsl", .needle = "xf.y * time", .want = .absent },
             .{ .path = "src/ui/raster.zig", .needle = "xf[1]", .want = .absent },
+            .{ .path = "src/ui/shader.metal", .needle = "time / i.pulse.x", .want = .present },
+            .{ .path = "src/ui/shader.glsl", .needle = "time / a_pulse.x", .want = .present },
+            .{ .path = "src/ui/shader.wgsl", .needle = "params.time / i.pulse.x", .want = .present },
+            .{ .path = "src/ui/shader.hlsl", .needle = "time / a.pulse.x", .want = .absent },
+            .{ .path = "src/ui/raster.zig", .needle = "i.pulse[0]", .want = .absent },
         },
     },
     .{
@@ -197,7 +203,7 @@ pub const features = [_]Feature{
         .issue = 495,
         .android = .no,
         .evidence = &.{
-            .{ .path = "src/android/lifecycle_model.zig", .needle = "window_focus", .want = .absent },
+            .{ .path = "src/android/ime_sync_model.zig", .needle = "window_focused", .want = .absent },
         },
     },
     .{
@@ -207,7 +213,8 @@ pub const features = [_]Feature{
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/web/web.zig", .needle = "glyph_fallback.Hooks", .want = .present },
-            .{ .path = "src/android/app.zig", .needle = "glyph_fallback", .want = .absent },
+            .{ .path = "src/android/surface.zig", .needle = "fallback_glyphs", .want = .absent },
+            .{ .path = "src/android/glyphs.zig", .needle = "glyph_fallback.Hooks", .want = .absent },
         },
     },
     .{
@@ -219,7 +226,9 @@ pub const features = [_]Feature{
         .windows = .no,
         .web = .na,
         .evidence = &.{
-            .{ .path = "src/window_types.zig", .needle = "main_frame_only", .want = .absent },
+            .{ .path = "src/window_types.zig", .needle = "ipc_policy", .want = .absent },
+            .{ .path = "src/window_types.zig", .needle = "PageIpcPolicy", .want = .absent },
+            .{ .path = "src/page_ipc.zig", .needle = "PageIpcPolicy", .want = .absent },
         },
     },
     .{

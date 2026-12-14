@@ -1,5 +1,8 @@
 //! Soft-wrap caret affinity: End / Up / Down already set `wrap_end`; a
 //! pointer click past a wrapped row's end currently does not (#512).
+//! Named apart from `tests_caret_affinity.zig` so #513 can add that file
+//! without an add/add conflict; drop this allowance when the click stays
+//! on the row.
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");

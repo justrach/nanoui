@@ -42,9 +42,9 @@ Not in the table (they are host-independent, checked by tests):
 - #496 Reduce Motion vs `Context.animate` / `kit.spinner` — `src/ui/tests_widget_a11y.zig`
 - #497 toggle/checkbox Tab order — same
 - #498 `ui.decodeImage` — `src/ui/tests_public_api.zig`
-- #503 drawn `kit.picker` — same
+- #503 drawn `kit.picker.Session` / `draw` — same
 - #504 `ui.registerIcons` — same
-- #512 wrap-end pointer affinity — `src/ui/tests_caret_affinity.zig`
+- #512 wrap-end pointer affinity — `src/ui/tests_wrap_end_click.zig`
 - #515 Windows arm64 `@alignCast` — `zig build platform` and `tools/check-cross.sh`
 - #525 `textField` `label` — `src/ui/tests_widget_a11y.zig`
 - #526 `focusedId` / `focusId` / `wasFocusable` — `src/ui/tests_public_api.zig`
