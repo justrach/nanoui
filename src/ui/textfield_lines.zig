@@ -112,7 +112,7 @@ pub const Drawn = struct {
 /// over a spacer as tall as the lines): selection, text, composition and
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
 /// keep the caret in view within `view_h`; else where the wheel left it.
-pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color) Drawn {
+pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, misspellings: []const @import("text_services.zig").ByteRange) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
@@ -138,6 +138,12 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
             if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.accent.alpha(0.3), .offset = .{ .x = x0, .y = y } }, .none, null);
         }
         if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text } }, null);
+        if (focused) for (misspellings) |r| {
+            if (r.end <= l.start or r.start >= l.stop) continue;
+            const x0 = caretX(c, s, style, l, @max(r.start, l.start));
+            const x1 = caretX(c, s, style, l, @min(r.end, l.end));
+            @import("text_spell.zig").wave(c, x0, x1, y + lh - 2);
+        };
         if (focused) if (e.marked) |m| if (m[1] > l.start and m[0] < l.stop) {
             const x0 = caretX(c, s, style, l, @max(m[0], l.start));
             const x1 = caretX(c, s, style, l, @min(m[1], l.end));

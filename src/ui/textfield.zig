@@ -370,7 +370,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         .clip = true,
     }, null);
     defer c.end();
-    rehome(c, buffer, c.node(i).id);
+    textedit.rehome(c, buffer, c.node(i).id);
     var it = c.interact(i, .{ .focusable = true, .text = true });
     // A password is drawn as bullets; a screen reader isn't told it either.
     const a11y_index = c.a11y_items.items.len;
@@ -396,7 +396,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     }
     var result: Result = .{ .focused = it.focused };
     const requested = buffer.want_caret != null or buffer.want_selection != null;
-    const e = editState(c, it.id, buffer) orelse return result;
+    const e = textedit.editState(c, it.id, buffer) orelse return result;
     const wrap_w: f32 = if (it.rect) |r| @max(1, r.w - 2 * pad_x) else 1e6;
     const lh_ = c.text.lineHeight(style);
     if (multi) if (c.scroll.get(it.id)) |v| {
@@ -434,7 +434,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             }
             if (!c.input.down) e.selecting = false;
         }
-        focusSelect(c, e, opts.select_all_on_focus, buffer.text().len);
+        textedit.focusSelect(c, e, opts.select_all_on_focus, buffer.text().len);
         e.undo.begin(c.gpa, buffer.text(), e.caret);
         var took: keymap.Took = if (opts.keys != .system) keymap.handle(c, buffer, e, opts, &result) else .{};
         if (!took.key and textedit.handleUndoShortcuts(c, buffer, e, &result)) took.key = true;
@@ -501,6 +501,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     const caret_shown = textedit.caretShown(c, e, focused, edited, result.vim_normal);
     // Copy before the app can move the buffer or the input method asks.
     const s = c.alloc().dupe(u8, buffer.text()) catch buffer.text();
+    const miss = if (focused and !opts.password) @import("text_spell.zig").forField(c, it.id, s, true) else &.{};
     if (multi) {
         const lines = lines_mod.layout(c, s, style, wrap_w);
         const rows: f32 = @floatFromInt(@max(1, @min(lines.len, opts.max_lines)));
@@ -509,7 +510,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         // Past its most lines it scrolls: the wheel's, and a scrollbar.
         c.node(i).style.scroll = lines.len > opts.max_lines;
         const follow = result.changed or e.caret != caret_before[0] or e.anchor != caret_before[1] or s.len != caret_before[2];
-        const d = lines_mod.draw(c, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent);
+        const d = lines_mod.draw(c, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent, miss);
         c.scroll.put(c.gpa, it.id, e.scroll_y) catch {};
         result.line = d.line;
         result.lines = d.lines;
@@ -524,6 +525,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
                 .marked = e.marked,
                 .caret_rect = .{ .x = r.x + pad_x + d.caret.x, .y = r.y + pad_y + d.caret.y, .w = opts.caret.width, .h = lh_ },
                 .ends = if (e.caret != e.anchor) lines_mod.ends(c, s, style, lines, @min(e.caret, e.anchor), @max(e.caret, e.anchor), r.x + pad_x, r.y + pad_y - e.scroll_y, lh_) else null,
+                .misspellings = miss,
             };
         }
         return result;
@@ -588,11 +590,9 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
                 .{ .x = r.x + pad_x - e.scroll_x + c.text.caretX(shown, style, shownIndex(s, opts.password, lo)), .y = r.y + (r.h - lh) / 2, .w = 0, .h = lh },
                 .{ .x = r.x + pad_x - e.scroll_x + c.text.caretX(shown, style, shownIndex(s, opts.password, hi)), .y = r.y + (r.h - lh) / 2, .w = 0, .h = lh },
             } else null,
+            .misspellings = miss,
         };
+        @import("text_spell.zig").underlineShown(c, shown, style, e.scroll_x, lh - 1.5, miss);
     }
     return result;
 }
-
-pub const rehome = textedit.rehome;
-pub const editState = textedit.editState;
-pub const focusSelect = textedit.focusSelect;

@@ -164,6 +164,8 @@ pub const Context = struct {
     reduced_motion: bool = false,
     /// Dynamic Type, contrast, announcements (`access.zig`).
     access: @import("access.zig").Access = .{},
+    spell_check: @import("text_spell.zig").Checker = .{},
+    spellings: @import("text_spell.zig").Cache = .{},
     /// Boxes of a higher layer met while painting, drawn after the page;
     /// and the one being drawn so.
     layers: std.ArrayList(u32) = .empty,

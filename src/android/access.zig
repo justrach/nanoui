@@ -24,6 +24,8 @@ pub const Snapshot = struct {
     selected_option: u64 = 0,
     /// Documents custom editors published this frame (`ui.access.document`).
     documents: []const access.Document = &.{},
+    /// Misspelled UTF-8 ranges in the focused field (`FocusedText.misspellings`).
+    misspellings: []const @import("../ui/text_services.zig").ByteRange = &.{},
 };
 
 /// Callbacks run on the NanoUI app thread. Copy any snapshot data needed
@@ -134,6 +136,10 @@ pub fn publish(surface: *Surface) void {
         .announcement = ann,
         .selected_option = if (sel_change) |sc| sc.option else 0,
         .documents = surface.ctx.access.documents,
+        .misspellings = if (surface.ctx.focused_text) |f|
+            (if (surface.ctx.focused_password) &.{} else f.misspellings)
+        else
+            &.{},
     });
 }
 

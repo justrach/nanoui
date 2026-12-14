@@ -36,6 +36,7 @@ pub const Host = struct {
 
     pub fn afterFrame(h: *Host, s: *Surface) void {
         h.wt.sync(s);
+        scanSpelling(s);
     }
 
     pub fn deinit(h: *Host, s: *Surface) void {
@@ -90,6 +91,30 @@ pub fn checkSpelling(s: *Surface, f: @import("input.zig").FocusedText, start_byt
     if (r.location == not_found or r.length == 0) return null;
     const bytes = textinput.clampRange(f.text, r) orelse return null;
     return .{ .start = bytes[0], .end = bytes[1] };
+}
+
+fn scanSpelling(s: *Surface) void {
+    const f = focusedOf(s) orelse {
+        s.ctx.spellings.clear();
+        return;
+    };
+    if (text_services.isPassword(f, s.ctx.focused_password) or !f.services.capabilities.allowsSpelling()) {
+        s.ctx.spellings.clear();
+        return;
+    }
+    if (s.ctx.spellings.has(f.id, f.text)) return;
+    const spell = @import("text_spell.zig");
+    var ranges: [spell.max_matches]text_services.ByteRange = undefined;
+    var n: usize = 0;
+    var at: usize = 0;
+    while (n < ranges.len and at < f.text.len) {
+        const miss = checkSpelling(s, f, at, null) orelse break;
+        if (miss.end <= at) break;
+        ranges[n] = miss;
+        n += 1;
+        at = miss.end;
+    }
+    s.ctx.spellings.put(f.id, f.text, ranges[0..n]);
 }
 
 /// Returns up to `max` AppKit spell-check guesses for `range` in `f`.

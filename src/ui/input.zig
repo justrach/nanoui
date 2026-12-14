@@ -201,6 +201,8 @@ pub const FocusedText = struct {
     carry_selection: bool = false,
     /// Platform text services contract (range geometry, hit testing, revision, capabilities).
     services: @import("text_services.zig").Callbacks = .{},
+    /// Misspelled UTF-8 ranges in `text`, sorted and bounded. Empty for passwords.
+    misspellings: []const @import("text_services.zig").ByteRange = &.{},
 
     /// Whether this hit belongs to the field or its separate selection surface.
     pub fn ownsHit(f: FocusedText, hit: u64) bool {

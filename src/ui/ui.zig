@@ -40,6 +40,7 @@ pub const Command = @import("input.zig").Command;
 pub const TextOp = @import("input.zig").TextOp;
 pub const FocusedText = ctx_mod.FocusedText;
 pub const text_services = @import("text_services.zig");
+pub const text_spell = @import("text_spell.zig");
 pub const Cursor = ctx_mod.Cursor;
 pub const Theme = @import("theme.zig").Theme;
 pub const A11yRole = ctx_mod.A11yRole;
@@ -366,6 +367,7 @@ test {
     _ = @import("tests_access.zig");
     _ = @import("tests_access_modal.zig");
     _ = @import("access_document.zig");
+    _ = @import("text_spell.zig");
     _ = @import("tests_text_select.zig");
     _ = @import("tests_shadow_x.zig");
     _ = @import("tests_text_style.zig");
