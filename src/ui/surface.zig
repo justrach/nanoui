@@ -153,7 +153,7 @@ pub const Surface = struct {
             .renderer = renderer,
             .text = if (text.portable) .init(gpa) else .init(gpa, renderer.device),
             .ctx = undefined,
-            .view = view,
+            .view = @import("../hot.zig").newest(view),
             .text_queue = .init(gpa),
             .theme_override = theme_override,
             // Before anything can run a frame: setContentView: resizes the view.

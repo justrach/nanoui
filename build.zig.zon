@@ -18,6 +18,7 @@
         // build.zig builds the fixtures in its test step and imports
         // startup_alert_build.zig to do it.
         "tools/fixtures",
+        "tools/hot/build.zig",
         "build.zig",
         "build.zig.zon",
         "src",

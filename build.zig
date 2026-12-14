@@ -6,6 +6,8 @@ pub const ios = @import("tools/ios/bundle.zig");
 pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 const helpers = @import("tools/build_helpers.zig");
+/// The object hot reloading loads: `@import("nanoui").hot.object(b, exe)`.
+pub const hot = @import("tools/hot/build.zig");
 
 const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "document-input", "custom-editor" };
 const frameworks = [_][]const u8{ "AppKit", "Carbon", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
@@ -194,6 +196,13 @@ pub fn build(b: *std.Build) void {
             b.step("page-drop", "Build the inbound webview file drop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drag"))
             b.step("page-drag", "Build the Finder file drag example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        // Hot reloading (docs/hot-reload.md): `zig build hot-gallery --watch`, and
+        // `zig-out/bin/gallery --nanoui-hot=zig-out/hot/gallery.o`. `hot` is the counter's.
+        if (os == .macos and target.result.cpu.arch == .aarch64) {
+            const object = &hot.object(b, exe).step;
+            b.step(b.fmt("hot-{s}", .{name}), b.fmt("Build the object the {s} example hot reloads from", .{name})).dependOn(object);
+            if (std.mem.eql(u8, name, "counter")) b.step("hot", "Build the object the counter example hot reloads from").dependOn(object);
+        }
         const run = b.addRunArtifact(exe);
         run.addPassthruArgs();
         b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example", .{name})).dependOn(&run.step);
@@ -239,6 +248,11 @@ pub fn build(b: *std.Build) void {
     };
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    // Hot reloading's linker, on a program that reloads itself.
+    if (hot.fixture(b, target, optimize)) |fixture| {
+        test_step.dependOn(fixture);
+        b.step("test-hot", "Test hot reloading's linker alone").dependOn(fixture);
+    }
     if (os == .macos) {
         const fixture = b.addExecutable(.{
             .name = "runtime-signal-policy",

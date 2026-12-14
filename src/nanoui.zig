@@ -96,6 +96,8 @@ pub const directions = @import("basics/directions.zig");
 /// Components after GPUI Kit: buttons, overlays, tabs, forms, toasts.
 pub const kit = @import("kit/kit.zig");
 pub const tsgen = @import("tsgen.zig");
+/// New code in the running app as it is rebuilt (macOS on Apple silicon).
+pub const hot = @import("hot.zig");
 /// A native-UI window's surface: macOS's NSView, Windows' HWND client
 /// (`after_frame`, `nativeHandle`, `ctx`).
 pub const Surface = if (mac) @import("ui/surface.zig").Surface else if (builtin.os.tag == .windows) @import("windows/surface.zig").Surface else void;
@@ -229,6 +231,13 @@ test {
     _ = @import("open_url.zig");
     _ = @import("mobile_activity.zig");
     _ = @import("document_read_model.zig");
+    // Hot reloading's parts that need no program to reload.
+    _ = @import("hot/object.zig");
+    _ = @import("hot/fixup.zig");
+    _ = @import("hot/fresh.zig");
+    _ = @import("hot/mem.zig");
+    _ = @import("hot/atoms.zig");
+    _ = hot;
     _ = haptics;
     _ = location;
     _ = map;
