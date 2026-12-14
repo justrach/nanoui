@@ -4,6 +4,16 @@ const std = @import("std");
 
 pub const WriteKind = enum { same_field, change_field, open_keyboard, cancel_composition };
 
+/// A tap on a focused field whose keyboard is down. If the first write never
+/// ran (`have_mirror` false — window focus never arrived), the tap still
+/// opens so a missed `onWindowFocusChanged` is not a dead end.
+pub const TapKind = enum { none, show, write_and_show };
+
+pub fn tapKind(have_field: bool, have_mirror: bool, keyboard_visible: bool) TapKind {
+    if (!have_field or keyboard_visible) return .none;
+    return if (have_mirror) .show else .write_and_show;
+}
+
 pub const Model = struct {
     epoch: u32 = 0,
     needs_cancel_write: bool = false,
@@ -92,4 +102,29 @@ test "IME sync model holds the keyboard until the window has focus" {
     try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, true));
     // Edits after the first write do not wait.
     try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, false, true, true));
+}
+
+test "IME sync model drops the pending keyboard when the field changes while waiting" {
+    const testing = std.testing;
+    var model: Model = .{};
+
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false));
+    model.resetField();
+    // The new field does not want the keyboard: the held open is gone,
+    // even after the window later focuses.
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, false));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, false));
+}
+
+test "IME sync model a tap opens the keyboard if focus never arrives" {
+    const testing = std.testing;
+    const model: Model = .{};
+
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false));
+    // keys.tapped sets tap_opens, passed as window_focused.
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+    try testing.expectEqual(TapKind.write_and_show, tapKind(true, false, false));
+    try testing.expectEqual(TapKind.show, tapKind(true, true, false));
+    try testing.expectEqual(TapKind.none, tapKind(true, false, true));
+    try testing.expectEqual(TapKind.none, tapKind(false, false, false));
 }
