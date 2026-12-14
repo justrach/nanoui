@@ -87,6 +87,25 @@ test "caption buttons: minimize, maximize (then restore) and close reach the win
     try testing.expectEqual(@as(u32, 2), win.zooms);
 }
 
+test "caption buttons: the close glyph turns white only over its red fill" {
+    var win: Win = .{};
+    var a: App = undefined;
+    var t: ui.Tester = undefined;
+    try setup(&a, &win, &t);
+    defer t.deinit();
+    try testing.expectEqual(t.ctx.theme.text, try closeColor(&t));
+    t.move(600 - 0.5 * kit.caption.width, 20);
+    t.settle(0.3);
+    try testing.expectEqual(ui.Color.white, try closeColor(&t));
+}
+
+fn closeColor(t: *ui.Tester) !ui.Color {
+    for (t.ctx.nodes.items) |n| {
+        if (n.content == .icon and std.mem.eql(u8, n.content.icon.name, "xmark")) return n.content.icon.color;
+    }
+    return error.MissingCloseButton;
+}
+
 test "caption buttons: the maximize one draws 'restore' once the window is zoomed" {
     var win: Win = .{};
     var a: App = undefined;

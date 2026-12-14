@@ -18,7 +18,7 @@
 //! `isMaximized` (nanoui's on every platform, and a test's own).
 const ui = @import("../ui/ui.zig");
 const kit = @import("kit.zig");
-const Color = ui.Color;
+const Glyph = @import("caption_glyph.zig").Glyph;
 
 /// A caption button's width, as Windows 11's.
 pub const width: f32 = 46;
@@ -52,56 +52,6 @@ pub fn captionButtons(c: *ui.Context, win: anytype, opts: Options) void {
     if (caption(c, .close, .{ .width = opts.width, .tooltip = if (opts.tooltips) "Close" else "" }).clicked) win.close();
 }
 
-/// Which of the four glyphs a button shows.
-const Glyph = enum {
-    minimize,
-    maximize,
-    restore,
-    close,
-
-    fn icon(g: Glyph) []const u8 {
-        return switch (g) {
-            .minimize => "minus",
-            .maximize => "square",
-            .restore => "square.on.square",
-            .close => "xmark",
-        };
-    }
-
-    /// The size to ask the atlas for so the glyph is `points` across: it
-    /// draws on a 24-unit grid at `size * 1.2`, and each glyph fills a
-    /// different part of that grid (`icons.zig`).
-    fn size(g: Glyph, points: f32) f32 {
-        return points * 24 / (g.units() * 1.2);
-    }
-
-    /// How much of the 24-unit grid the glyph spans, and where.
-    fn units(g: Glyph) f32 {
-        return switch (g) {
-            .minimize, .maximize => 14, // x and y 5..19
-            .restore => 16, // x 5..18.5, y 3..19.5
-            .close => 12, // x and y 6..18
-        };
-    }
-
-    /// The weight that evens the glyphs' strokes out. The atlas draws a stroke
-    /// `1.6 + 0.35 * weight` grid units wide, and a smaller glyph's grid is
-    /// scaled up more, so its stroke would come out thicker: this asks for the
-    /// heavier bucket when that would pull it back towards the others. Two
-    /// buckets cannot be exact — the three land within about a fifth of a
-    /// point of each other.
-    fn weight(g: Glyph) ui.Weight {
-        const target: f32 = 1.6 * (g.units() / 14);
-        const n = (target - 1.6) / 0.35;
-        return if (n <= 0.05) .regular else .medium;
-    }
-
-    /// Windows 11's close button is always the red one, whatever the theme.
-    fn fill(g: Glyph) ?Color {
-        return if (g == .close) Color.hex(0xc42b1c) else null;
-    }
-};
-
 /// One button's own options: `Options` is the bar's.
 const ButtonOptions = struct {
     width: f32,
@@ -109,14 +59,6 @@ const ButtonOptions = struct {
     /// The maximise button: Windows hit-tests it as the system's own.
     maximize: bool = false,
 };
-
-/// The glyph's size, in the icon grid's terms: 10 points across, as Windows
-/// 11's caption glyphs are.
-const glyph_points: f32 = 10;
-/// How strong the wash under the pointer is, and how much deeper a press
-/// makes it: Windows 11's 6%, and its pressed step.
-const wash: f32 = 0.06;
-const press_step: f32 = 0.04;
 
 /// One caption button: a box as wide as `width` and as tall as the bar, its
 /// glyph in the theme's text colour, a wash under the pointer (the close one
@@ -131,15 +73,9 @@ fn caption(c: *ui.Context, g: Glyph, opts: ButtonOptions) ui.Interaction {
     // instant while still easing, rather than a hard switch.
     const hover = c.animate(it.id, 0x43415054, if (it.hovered) 1 else 0, 40);
     const press = c.animate(it.id, 0x43415055, if (it.pressed) 1 else 0, 40);
-    const n = c.node(b.index);
-    if (g.fill()) |fill| {
-        // Red under the pointer, deeper while pressed. The glyph is white.
-        n.style.background = fill.mix(.black, press * 0.12).alpha(hover);
-        ui.icon(c, g.icon(), .{ .size = g.size(glyph_points), .weight = g.weight(), .color = Color.white, .frame = opts.width });
-    } else {
-        n.style.background = th.text.alpha((wash + press_step * press) * hover);
-        ui.icon(c, g.icon(), .{ .size = g.size(glyph_points), .weight = g.weight(), .color = th.text, .frame = opts.width });
-    }
+    const colors = g.colors(th.text, hover, press);
+    c.node(b.index).style.background = colors.background;
+    ui.icon(c, g.icon(), .{ .size = g.size(), .weight = g.weight(), .color = colors.foreground, .frame = opts.width });
     if (opts.tooltip.len > 0) kit.tooltip(c, it, opts.tooltip, .{});
     if (it.clicked) c.changed = true;
     return it;
