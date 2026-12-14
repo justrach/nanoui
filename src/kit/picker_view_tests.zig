@@ -137,6 +137,7 @@ const Host = struct {
     }
 
     fn view(h: *Host, c: *ui.Context) void {
+        if (c.shortcut(.{ .key = 'k', .cmd = true })) h.session.toggle(c);
         const root = ui.div(c).column().wFull().p(12).gap(8);
         defer root.end();
         ui.key(c, "trigger");
@@ -198,8 +199,10 @@ test "keyboard only: open, filter, move, activate and return focus" {
         t.deinit();
         h.deinit();
     }
-    try t.clickText("Choose collection");
+    t.key(.tab);
     t.frame();
+    try testing.expectEqual(h.trigger, t.ctx.focus);
+    t.key(.enter);
     try testing.expect(h.session.open);
     try testing.expectEqual(ui.access.Role.listbox, (try accessible(&t, "Collections")).role);
     try testing.expectEqual(ui.access.Role.option, (try accessible(&t, "Art history")).role);
@@ -217,6 +220,30 @@ test "keyboard only: open, filter, move, activate and return focus" {
     try testing.expectEqual(@as(?Id, 16), h.session.active);
     try testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter }));
     try testing.expectEqual(@as(?Id, 16), h.chosen);
+    try testing.expect(!h.session.open);
+    t.frame();
+    try testing.expectEqual(h.trigger, t.ctx.focus);
+}
+
+test "shortcut opens the picker; filter, run and focus return stay on the keyboard" {
+    var h: Host = .{};
+    var t: ui.Tester = undefined;
+    try setup(&h, &t);
+    defer {
+        t.deinit();
+        h.deinit();
+    }
+    t.key(.tab);
+    t.frame();
+    try testing.expectEqual(h.trigger, t.ctx.focus);
+    try testing.expect(t.shortcut(.{ .key = 'k', .cmd = true }));
+    try testing.expect(h.session.open);
+    t.typeText("日本");
+    t.frame();
+    try testing.expectEqual(@as(?Id, 14), h.session.active);
+    try testing.expectEqual(ui.access.Role.option, (try accessible(&t, "日本語の資料")).role);
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter }));
+    try testing.expectEqual(@as(?Id, 14), h.chosen);
     try testing.expect(!h.session.open);
     t.frame();
     try testing.expectEqual(h.trigger, t.ctx.focus);
