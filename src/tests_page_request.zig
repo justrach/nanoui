@@ -99,6 +99,15 @@ const LoopbackServer = struct {
         return self.reqs.items.len;
     }
 
+    fn hasPath(self: *LoopbackServer, suffix: []const u8) bool {
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        for (self.reqs.items) |r| {
+            if (std.mem.indexOf(u8, r.path(), suffix) != null) return true;
+        }
+        return false;
+    }
+
     fn getCopy(self: *LoopbackServer, idx: usize) ?[]u8 {
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
@@ -165,6 +174,11 @@ const LoopbackServer = struct {
 
         var wbuf: [1024]u8 = undefined;
         var w = stream.writer(self.io, &wbuf);
+        if (std.mem.eql(u8, req_path, "/posted")) {
+            w.interface.writeAll("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+            w.interface.flush() catch {};
+            return;
+        }
         if (std.mem.startsWith(u8, req_path, "/redir")) {
             if (self.response.redirect_to) |loc| {
                 w.interface.print("HTTP/1.1 302 Found\r\nLocation: {s}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{loc}) catch return;
@@ -457,4 +471,95 @@ test "WKWebView reports the sending URL for main frame and cross-origin iframe c
     const req = child.getCopy(0) orelse return error.MissingChildRequest;
     defer gpa.free(req);
     try testing.expectEqual(@as(?[]const u8, null), (RecordedReq{ .raw = req }).headerValue("x-test-scope"));
+}
+
+const ping =
+    \\<script>
+    \\(function(){
+    \\  var m = '{"t":"call","id":1,"m":"IpcGate.ping","a":[]}';
+    \\  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nanoui)
+    \\    window.webkit.messageHandlers.nanoui.postMessage(m);
+    \\  else if (window.chrome && window.chrome.webview)
+    \\    window.chrome.webview.postMessage(JSON.parse(m));
+    \\  fetch('/posted').catch(function(){});
+    \\})();
+    \\</script>
+;
+
+const IpcGate = struct {
+    hits: usize = 0,
+    pub fn ping(self: *@This(), _: *nanoui.Call) void {
+        self.hits += 1;
+    }
+};
+
+test "PageIpcPolicy ipc_policy refuses a real iframe when main_frame_only" {
+    if (!mac and !linux) return error.SkipZigTest;
+    const pool = if (mac) @import("objc.zig").Pool.push() else {};
+    defer if (mac) pool.pop();
+    const gpa = testing.allocator;
+    const child = try LoopbackServer.init(gpa, testing.io, .{ .body = "<!doctype html>" ++ ping });
+    defer child.deinit();
+    var child_buf: [64]u8 = undefined;
+    const child_url = try std.fmt.bufPrint(&child_buf, "http://127.0.0.1:{d}/child", .{child.port});
+    var page_buf: [768]u8 = undefined;
+    const body = try std.fmt.bufPrint(&page_buf, "<!doctype html>{s}<iframe src=\"{s}\"></iframe>", .{ ping, child_url });
+    const main = try LoopbackServer.init(gpa, testing.io, .{ .body = body });
+    defer main.deinit();
+    var main_buf: [64]u8 = undefined;
+    const main_url = try std.fmt.bufPrint(&main_buf, "http://127.0.0.1:{d}/main", .{main.port});
+
+    const app = try makeHiddenApp(gpa);
+    defer freeApp(app);
+    var gate: IpcGate = .{};
+    try app.bind(&gate);
+    _ = try app.newWindow(.{ .title = "ipc-iframe-main", .visible = false, .content = .{ .page = .{
+        .url = main_url,
+        .private = true,
+        .ipc_policy = .{ .main_frame_only = true },
+    } } });
+    const end = clock.now() + 15;
+    while ((!main.hasPath("/posted") or !child.hasPath("/posted")) and clock.now() < end)
+        platform.runFor(0.01);
+    try testing.expect(main.hasPath("/posted"));
+    try testing.expect(child.hasPath("/posted"));
+    platform.runFor(0.2);
+    try testing.expectEqual(@as(usize, 1), gate.hits);
+}
+
+test "PageIpcPolicy ipc_policy refuses a cross-origin iframe by origin" {
+    if (!mac and !linux) return error.SkipZigTest;
+    const pool = if (mac) @import("objc.zig").Pool.push() else {};
+    defer if (mac) pool.pop();
+    const gpa = testing.allocator;
+    const child = try LoopbackServer.init(gpa, testing.io, .{ .body = "<!doctype html>" ++ ping });
+    defer child.deinit();
+    var child_buf: [64]u8 = undefined;
+    const child_url = try std.fmt.bufPrint(&child_buf, "http://127.0.0.1:{d}/child", .{child.port});
+    var page_buf: [768]u8 = undefined;
+    const body = try std.fmt.bufPrint(&page_buf, "<!doctype html>{s}<iframe src=\"{s}\"></iframe>", .{ ping, child_url });
+    const main = try LoopbackServer.init(gpa, testing.io, .{ .body = body });
+    defer main.deinit();
+    var origin_buf: [64]u8 = undefined;
+    const main_origin = try std.fmt.bufPrint(&origin_buf, "http://127.0.0.1:{d}", .{main.port});
+    const allowed = [_][]const u8{main_origin};
+    var main_buf: [80]u8 = undefined;
+    const main_url = try std.fmt.bufPrint(&main_buf, "{s}/main", .{main_origin});
+
+    const app = try makeHiddenApp(gpa);
+    defer freeApp(app);
+    var gate: IpcGate = .{};
+    try app.bind(&gate);
+    _ = try app.newWindow(.{ .title = "ipc-iframe-origin", .visible = false, .content = .{ .page = .{
+        .url = main_url,
+        .private = true,
+        .ipc_policy = .{ .origins = &allowed },
+    } } });
+    const end = clock.now() + 15;
+    while ((!main.hasPath("/posted") or !child.hasPath("/posted")) and clock.now() < end)
+        platform.runFor(0.01);
+    try testing.expect(main.hasPath("/posted"));
+    try testing.expect(child.hasPath("/posted"));
+    platform.runFor(0.2);
+    try testing.expectEqual(@as(usize, 1), gate.hits);
 }

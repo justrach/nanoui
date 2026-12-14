@@ -49,6 +49,14 @@ pub const Api = struct {
     jsc_value_to_string: *const fn (value: Obj) callconv(.c) ?[*:0]u8,
 };
 
+/// The posting frame's JSC context: not every WebKitGTK re-exports these
+/// from libwebkit, so they are loaded from it or from JavaScriptCore.
+pub const JscFrame = struct {
+    jsc_value_get_context: *const fn (value: Obj) callconv(.c) ?Obj,
+    jsc_context_evaluate: *const fn (ctx: Obj, code: Str, length: isize) callconv(.c) ?Obj,
+    jsc_value_to_boolean: *const fn (value: Obj) callconv(.c) c_int,
+};
+
 /// Optional request-building & policy APIs (`PageRequest` headers + cross-origin redirect stripping).
 pub const RequestApi = struct {
     webkit_uri_request_new: *const fn (uri: Str) callconv(.c) Obj,
@@ -117,6 +125,8 @@ pub var has_request_api = false;
 pub var dl_api: DownloadApi = undefined;
 pub var dl6: DownloadSource6 = undefined;
 pub var has_download_api = false;
+pub var jsc_frame: JscFrame = undefined;
+pub var has_jsc_frame = false;
 /// WebKitGTK 6.0 is loaded (else 4.1 or 4.0).
 pub var six = false;
 /// 6.0 is here, and bubblewrap can't run for it (`sandboxFails`).
@@ -206,6 +216,7 @@ pub fn load() bool {
         has_request_api = optionalTable(RequestApi, lib, &req_api);
         if (has_request_api) nav_is_redirect = lookupSym(?*const fn (Obj) callconv(.c) c_int, lib, "webkit_navigation_action_is_redirect");
         has_download_api = optionalTable(DownloadApi, lib, &dl_api) and optionalTable(DownloadSource6, lib, &dl6);
+        has_jsc_frame = loadJscFrame(lib);
     } else {
         const lib = for (names4x) |n| {
             if (open(n)) |l| break l;
@@ -214,9 +225,22 @@ pub fn load() bool {
         has_request_api = optionalTable(RequestApi, lib, &req_api);
         if (has_request_api) nav_is_redirect = lookupSym(?*const fn (Obj) callconv(.c) c_int, lib, "webkit_navigation_action_is_redirect");
         has_download_api = optionalTable(DownloadApi, lib, &dl_api);
+        has_jsc_frame = loadJscFrame(lib);
     }
     state = .loaded;
     return true;
+}
+
+fn loadJscFrame(lib: *anyopaque) bool {
+    if (optionalTable(JscFrame, lib, &jsc_frame)) return true;
+    const extra: []const [*:0]const u8 = if (six)
+        &.{"libjavascriptcoregtk-6.0.so.1"}
+    else
+        &.{ "libjavascriptcoregtk-4.1.so.0", "libjavascriptcoregtk-4.0.so.18" };
+    for (extra) |n| if (open(n)) |j| {
+        if (optionalTable(JscFrame, j, &jsc_frame)) return true;
+    };
+    return false;
 }
 
 fn lookupSym(comptime T: type, lib: *anyopaque, name: [*:0]const u8) T {

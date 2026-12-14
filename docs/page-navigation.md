@@ -63,6 +63,6 @@ services, not the bridge's window messages (drag, close, title).
 
 | Backend | Origin | Frame |
 | --- | --- | --- |
-| WKWebView (macOS, iOS) | `frameInfo.request.URL` | `frameInfo.isMainFrame`: subframes are refused under `main_frame_only`. |
-| WebView2 | the message's `Source` | Only the main frame's `chrome.webview` reaches the page's handler (an iframe's would come through `CoreWebView2Frame`, which nanoui doesn't use), so every call is the main frame's. |
-| WebKitGTK | the view's current URI | Not reported: script messages carry no frame, so calls count as the main frame's and carry its origin. A subframe that posts to `window.webkit.messageHandlers.nanoui` directly is not told apart; restrict subframes with `navigation_policy` or `allow_request`. |
+| WKWebView (macOS, iOS) | `frameInfo.request.URL`, or `securityOrigin` when the request has no URL | `frameInfo.isMainFrame` |
+| WebView2 | the message's `Source` | The core view's `WebMessageReceived` is the main frame; an iframe's `chrome.webview.postMessage` is `ICoreWebView2Frame2.WebMessageReceived` (`is_main_frame` false). |
+| WebKitGTK | the posting document's `location.href` from that message's JSC context, else the view's URI | `window===window.top` in that context; without the JSC symbols, a message is treated as the main frame's. |

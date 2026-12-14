@@ -317,10 +317,33 @@ fn onMessage(_: *anyopaque, value: *anyopaque, data: ?*anyopaque) callconv(.c) v
     const text = wk.api.jsc_value_to_string(js_value) orelse return;
     defer gtk.api.g_free(text);
     // The page may close its window here: `self` is not used after this.
-    // WebKitGTK says neither the frame nor its URL: the source is the main
-    // frame's URL now, where the page is even if it navigated itself.
-    const uri = wk.api.webkit_web_view_get_uri(self.view);
-    ipc.handlePageMessage(self.queue.window, self, std.mem.span(text), if (uri) |u| std.mem.span(u) else "", true);
+    const source = messageSource(self, js_value);
+    defer if (source.owned) |p| gtk.api.g_free(p);
+    ipc.handlePageMessage(self.queue.window, self, std.mem.span(text), source.text, source.is_main);
+}
+
+const MessageSource = struct { text: []const u8, owned: ?[*:0]u8, is_main: bool };
+
+/// The posting document's URL and whether it is the main frame, from that
+/// message's JSC context (`location.href`, `window===window.top`). Falls
+/// back to the view's URI as a main-frame call when evaluate yields nothing.
+fn messageSource(self: *Page, js_value: *anyopaque) MessageSource {
+    const fallback: MessageSource = blk: {
+        const uri = wk.api.webkit_web_view_get_uri(self.view);
+        break :blk .{ .text = if (uri) |u| std.mem.span(u) else "", .owned = null, .is_main = true };
+    };
+    if (!wk.has_jsc_frame) return fallback;
+    const ctx = wk.jsc_frame.jsc_value_get_context(js_value) orelse return fallback;
+    const href_v = wk.jsc_frame.jsc_context_evaluate(ctx, "location.href", -1) orelse return fallback;
+    defer gtk.api.g_object_unref(href_v);
+    const href = wk.api.jsc_value_to_string(href_v);
+    const top_v = wk.jsc_frame.jsc_context_evaluate(ctx, "window===window.top", -1);
+    const is_main = if (top_v) |v| blk: {
+        defer gtk.api.g_object_unref(v);
+        break :blk wk.jsc_frame.jsc_value_to_boolean(v) != 0;
+    } else true;
+    if (href) |h| return .{ .text = std.mem.span(h), .owned = h, .is_main = is_main };
+    return .{ .text = fallback.text, .owned = null, .is_main = is_main };
 }
 
 /// The web process died, by a crash (0) or out of memory (1), and the window
