@@ -61,6 +61,32 @@ fn hasNumber(code: []const u8, wanted: []const u8) bool {
     return false;
 }
 
+test "renderers that paint spin apply it from time" {
+    const Case = struct {
+        name: []const u8,
+        code: []const u8,
+        token: []const u8,
+        issue: ?u32 = null,
+    };
+    const expect_issue = @import("expect_issue.zig");
+    const cases = [_]Case{
+        .{ .name = "Metal", .code = @embedFile("shader.metal"), .token = "xf.y * time" },
+        .{ .name = "OpenGL", .code = @embedFile("shader.glsl"), .token = "a_xf.y * time" },
+        .{ .name = "WebGPU", .code = @embedFile("shader.wgsl"), .token = "xf.y * params.time" },
+        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "xf.y * time", .issue = 489 },
+        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "xf[1]", .issue = 489 },
+    };
+    for (cases) |case| {
+        const found = std.mem.indexOf(u8, case.code, case.token) != null;
+        if (case.issue) |n| {
+            try expect_issue.open(n, !found, case.name);
+        } else if (!found) {
+            std.debug.print("{s}: missing spin-from-time token {s}\n", .{ case.name, case.token });
+            return error.ShaderSpinDrift;
+        }
+    }
+}
+
 test "shader coefficient checks ignore comments and match whole numbers" {
     try testing.expect(hasNumber("uint h = x * 1664525u;", "1664525"));
     try testing.expect(hasNumber("float c = 0.950248f;", "0.950248"));

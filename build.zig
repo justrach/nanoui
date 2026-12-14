@@ -350,6 +350,17 @@ pub fn build(b: *std.Build) void {
     const check = b.addRunArtifact(lines);
     check.setCwd(b.path("."));
     b.step("lines", "Check that every file is at most 600 lines").dependOn(&check.step);
+
+    const platform = b.addExecutable(.{
+        .name = "check-platform",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/check-platform.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    const check_platform = b.addRunArtifact(platform);
+    check_platform.setCwd(b.path("."));
+    b.step("platform", "Check the platform feature matrix, Options gaps, stubs, and GetProcAddress alignCast").dependOn(&check_platform.step);
 }
 
 /// An example as an iOS app: `zig-out/ios/<Name>.app`, and `run-<name>`
