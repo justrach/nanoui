@@ -65,4 +65,4 @@ services, not the bridge's window messages (drag, close, title).
 | --- | --- | --- |
 | WKWebView (macOS, iOS) | `frameInfo.request.URL`, or `securityOrigin` when the request has no URL | `frameInfo.isMainFrame` |
 | WebView2 | the message's `Source` | The core view's `WebMessageReceived` is the main frame; an iframe's `chrome.webview.postMessage` is `ICoreWebView2Frame2.WebMessageReceived` (`is_main_frame` false). |
-| WebKitGTK | the posting document's `location.href` from that message's JSC context, else the view's URI | `window===window.top` in that context; without the JSC symbols, a message is treated as the main frame's. |
+| WebKitGTK | the posting document's `location.href` on that message's JSC global, else the view's URI | `top` on that global, a subframe only when it is a different object; without the JSC symbols, a message is treated as the main frame's. |

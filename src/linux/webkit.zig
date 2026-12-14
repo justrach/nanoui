@@ -51,10 +51,15 @@ pub const Api = struct {
 
 /// The posting frame's JSC context: not every WebKitGTK re-exports these
 /// from libwebkit, so they are loaded from it or from JavaScriptCore.
+/// Property access, not `jsc_context_evaluate`: evaluating from the
+/// script-message handler reenters a live JS stack and can yield garbage.
 pub const JscFrame = struct {
     jsc_value_get_context: *const fn (value: Obj) callconv(.c) ?Obj,
-    jsc_context_evaluate: *const fn (ctx: Obj, code: Str, length: isize) callconv(.c) ?Obj,
-    jsc_value_to_boolean: *const fn (value: Obj) callconv(.c) c_int,
+    jsc_context_get_global_object: *const fn (ctx: Obj) callconv(.c) ?Obj,
+    jsc_value_object_get_property: *const fn (value: Obj, name: Str) callconv(.c) ?Obj,
+    jsc_value_is_equal: *const fn (value: Obj, other: Obj) callconv(.c) c_int,
+    jsc_value_is_object: *const fn (value: Obj) callconv(.c) c_int,
+    jsc_value_is_string: *const fn (value: Obj) callconv(.c) c_int,
 };
 
 /// Optional request-building & policy APIs (`PageRequest` headers + cross-origin redirect stripping).
