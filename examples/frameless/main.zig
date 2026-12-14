@@ -7,6 +7,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const kit = nanoui.kit;
 const Window = nanoui.Window;
+const backdrop_row_height = if (os == .windows) 49 else 0;
 
 const assets = [_]nanoui.Asset{
     .{ .path = "/index.html", .data = @embedFile("index.html") },
@@ -15,6 +16,7 @@ const Preview = nanoui.Event("preview", struct {
     theme: []const u8,
     bar: bool,
     buttons: []const u8,
+    material: bool,
 });
 
 const Caption = struct {
@@ -27,6 +29,7 @@ const Style = struct {
     title_bar: @FieldType(nanoui.WindowOptions, "title_bar") = .hidden,
     decorations: bool = true,
     buttons: enum { default, custom, none } = .default,
+    backdrop: nanoui.Backdrop = .none,
 
     // With no frame there is no title bar to replace. Keep the choices
     // so turning decorations back on restores the same bar and buttons.
@@ -39,7 +42,7 @@ const Style = struct {
     }
 
     fn sameFrame(s: Style, other: Style) bool {
-        return s.decorations == other.decorations and s.drawsBar() == other.drawsBar() and
+        return s.backdrop == other.backdrop and s.decorations == other.decorations and s.drawsBar() == other.drawsBar() and
             s.hideButtons() == other.hideButtons();
     }
 };
@@ -53,7 +56,7 @@ const Demo = struct {
     appearance: enum { light, dark, system } = .system,
     dark: bool = false,
     width: f64 = 560,
-    height: f64 = 410,
+    height: f64 = 410 + backdrop_row_height,
 
     fn theme(self: *Demo) ?ui.Theme {
         return switch (self.appearance) {
@@ -96,11 +99,12 @@ const Demo = struct {
             .width = size[0],
             .height = size[1],
             .min_width = if (web) 280 else 400,
-            .min_height = if (web) 200 else 360,
+            .min_height = if (web) 200 else 360 + backdrop_row_height,
             .x = x,
             .y = y,
             .title_bar = if (self.style.decorations) self.style.title_bar else .default,
             .decorations = self.style.decorations,
+            .backdrop = self.style.backdrop,
             .hide_caption_buttons = self.style.hideButtons() or self.previewButtons(),
             .theme = if (web) self.theme() else null,
             .on_close = .{ .ctx = self, .func = closed },
@@ -138,6 +142,7 @@ const Demo = struct {
             .theme = if (self.dark) "dark" else "light",
             .bar = self.style.drawsBar(),
             .buttons = @tagName(self.style.buttons),
+            .material = self.style.backdrop.isMaterial(),
         });
     }
 
@@ -154,7 +159,7 @@ const Demo = struct {
             self.height = c.size.h;
         }
         if (self.pending == null) _ = self.window.?.after(0, self, reopen) catch |err| {
-            std.log.err("Could not switch title bars ({t})", .{err});
+            std.log.err("Could not switch window styles ({t})", .{err});
             return;
         };
         self.pending = next;
@@ -194,14 +199,14 @@ const Demo = struct {
             self.dark = c.theme.dark;
             self.updateWeb();
         }
-        const root = ui.div(c).column().sizeFull().bg(c.theme.background);
+        const root = ui.div(c).column().sizeFull();
         defer root.end();
         if (self.style.drawsBar()) {
             self.titleBar(c);
             ui.divider(c);
         } else c.title_bar_height = 0;
 
-        const body = ui.div(c).column().grow().wFull().center().gap(if (c.size.h < 390) 8 else 14);
+        const body = ui.div(c).column().grow().wFull().center().gap(if (c.size.h < 390 + backdrop_row_height) 8 else 14);
         defer body.end();
         const width = std.math.clamp(c.size.w - 40, 360, 420);
         ui.textf(c, .{ .size = 26, .weight = .bold }, "{d:.0} × {d:.0}", .{ c.size.w, c.size.h });
@@ -259,6 +264,22 @@ const Demo = struct {
             if (kit.radioGroup(c, &.{ "Default", "Custom", "None" }, &buttons, .{ .horizontal = true, .disabled = !next.drawsBar() }))
                 next.buttons = @fromBackingInt(@intCast(buttons));
         }
+        if (os == .windows) {
+            ui.divider(c);
+            const row = ui.div(c).row().wFull().h(32).itemsCenter().justifyBetween();
+            defer row.end();
+            ui.text(c, "Backdrop", .{ .weight = .semibold });
+            const choices = ui.div(c).row().itemsCenter().gap(6);
+            defer choices.end();
+            const build = nanoui.windows_backdrop.build();
+            for ([_]nanoui.Backdrop{ .none, .mica, .acrylic, .mica_alt }, [_][]const u8{ "None", "Mica", "Acrylic", "Tabbed" }) |b, label| {
+                if (ui.button(c, label, .{
+                    .size = 12,
+                    .variant = if (next.backdrop == b) .primary else .secondary,
+                    .disabled = b.isMaterial() and !nanoui.windows_backdrop.supportedAt(build, b),
+                }).clicked) next.backdrop = b;
+            }
+        }
         if (!std.meta.eql(self.style, next)) self.choose(next, c);
     }
 
@@ -270,8 +291,9 @@ const Demo = struct {
         const room = c.title_bar_insets;
         c.title_bar_height = @max(kit.caption.height, room.top);
         const left = if (lights) 80 else room.left;
-        const bar = ui.div(c).row().wFull().h(c.title_bar_height).bg(c.theme.surface);
+        const bar = ui.div(c).row().wFull().h(c.title_bar_height);
         defer bar.end();
+        if (!self.style.backdrop.isMaterial()) _ = bar.bg(c.theme.surface);
         {
             const drag = ui.div(c).row().grow().hFull().itemsCenter().pl(left + 14).pr(room.right).windowDrag();
             defer drag.end();
@@ -301,7 +323,16 @@ const Demo = struct {
     }
 };
 
+extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: [*:0]const u16) callconv(.winapi) i32;
+
 pub fn main(init: std.process.Init) !void {
+    // WebView2 reads its default colour once. The page paints its own
+    // background unless it wants the window's material to show through.
+    if (os == .windows and nanoui.windows_backdrop.supported(.mica)) {
+        const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+        if (SetEnvironmentVariableW(wide("WEBVIEW2_DEFAULT_BACKGROUND_COLOR"), wide("00000000")) == 0)
+            std.log.warn("Could not make the WebView2 background transparent", .{});
+    }
     const app = try nanoui.App.create(init, .{ .name = "Frameless" });
     defer app.destroy();
     // Pick a GTK supported by the installed WebKit before the native window opens.
