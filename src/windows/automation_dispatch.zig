@@ -92,19 +92,23 @@ pub fn afterFrame(surface: *core.Surface) void {
 
     var items: core.Snapshot = .{};
     defer items.arena.deinit();
-    if (!items.read(surface)) return;
-
-    if (focus_changed and focus_id != 0 and items.find(focus_id) != null) {
-        raiseChecked(state, focus_id, model.EventId.focus_changed);
-    }
-    const change = state.selection.update(items.elements.items);
-    if (change) |sc| {
-        state.last_selected_option = sc.option;
-        state.selection_events += 1;
-        if (items.find(sc.option) != null) {
-            raiseChecked(state, sc.option, model.EventId.selection_item_selected);
+    const ready = items.read(surface);
+    var change: ?access_selection.Change = null;
+    if (ready) {
+        if (focus_changed and focus_id != 0 and items.find(focus_id) != null) {
+            raiseChecked(state, focus_id, model.EventId.focus_changed);
+        }
+        change = state.selection.update(items.elements.items);
+        if (change) |sc| {
+            state.last_selected_option = sc.option;
+            state.selection_events += 1;
+            if (items.find(sc.option) != null) {
+                raiseChecked(state, sc.option, model.EventId.selection_item_selected);
+            }
         }
     }
+    // Take even when the tree could not be read, so a later frame does not
+    // speak a stale announcement.
     var said: [256]u8 = undefined;
     announce(state, items.arena.allocator(), access_selection.takeAnnouncement(&surface.ctx.access, change, &said));
 }
