@@ -92,6 +92,59 @@ test "a page window's fixed theme reaches GTK chrome" {
     try testing.expectEqual(before, actual);
 }
 
+test "a page title bar waits for the GTK threshold and a live drag request in either order" {
+    try checkPageDrag(false);
+    try checkPageDrag(true);
+}
+
+fn checkPageDrag(hide_buttons: bool) !void {
+    _ = setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", 1);
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    if (!wk.load()) return error.SkipZigTest;
+    const win = try app.newWindow(.{
+        .visible = false,
+        .title_bar = .hidden,
+        .hide_caption_buttons = hide_buttons,
+        .content = .{ .page = .{ .url = "/", .defer_initial_load = true } },
+    });
+    try testing.expectEqual(hide_buttons, win.controls == null);
+    const view = win.page.?.view;
+    const drag = &win.drag;
+    try testing.expect(drag.child == view and drag.signal != 0);
+    const settings = gtk.api.gtk_settings_get_default().?;
+    const property = "gtk-dnd-drag-threshold";
+    defer gtk.api.gtk_settings_reset_property(settings, property);
+    gtk.api.g_object_set(settings, property, @as(c_int, 20), @as(?*anyopaque, null));
+    const request =
+        \\{"t":"drag"}
+    ;
+    const Moves = @import("tests_titlebar.zig").Moves;
+    const saved = Moves.intercept();
+    defer saved.restore();
+    drag.down(view, 123, 10, 12);
+    ipc.handleMessage(win, request);
+    drag.motion(win, 25, 12);
+    try testing.expectEqual(0, Moves.count);
+    drag.motion(win, 31, 12);
+    drag.motion(win, 45, 12);
+    try testing.expectEqual(1, Moves.count);
+    drag.down(view, 456, 10, 12);
+    drag.motion(win, 10, 45);
+    try testing.expectEqual(1, Moves.count);
+    ipc.handleMessage(win, request);
+    try testing.expectEqual(2, Moves.count);
+    try testing.expectEqual(456, Moves.time);
+    try testing.expectEqual(10, Moves.x);
+    try testing.expectEqual(12, Moves.y);
+    try testing.expectEqual(view, Moves.device);
+    drag.down(view, 789, 10, 12);
+    drag.motion(win, 10, 45);
+    drag.cancel();
+    ipc.handleMessage(win, request);
+    try testing.expectEqual(2, Moves.count);
+}
+
 /// An app with GTK up, or a skip where there is no GTK or no display.
 fn makeApp(gpa: std.mem.Allocator) !*App {
     if (!gtk.ready()) return error.SkipZigTest;

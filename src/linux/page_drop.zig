@@ -22,8 +22,6 @@ const Api4 = struct {
     gtk_drop_target_set_preload: *const fn (Obj, c_int) callconv(.c) void,
     gtk_drop_target_get_value: *const fn (Obj) callconv(.c) ?*const anyopaque,
     gtk_drop_target_reject: *const fn (Obj) callconv(.c) void,
-    gtk_event_controller_set_propagation_phase: *const fn (Obj, c_int) callconv(.c) void,
-    gtk_widget_remove_controller: *const fn (*Widget, Obj) callconv(.c) void,
     gdk_file_list_get_type: *const fn () callconv(.c) usize,
     gdk_file_list_get_files: *const fn (Obj) callconv(.c) ?*gtk.SList,
 };
@@ -81,7 +79,7 @@ pub fn State(comptime PageType: type) type {
                 const target = v4_api.gtk_drop_target_new(file_list_t, 1) orelse return;
                 v4_api.gtk_drop_target_set_gtypes(target, &gtypes, gtypes.len);
                 v4_api.gtk_drop_target_set_preload(target, 1);
-                v4_api.gtk_event_controller_set_propagation_phase(target, 1); // GTK_PHASE_CAPTURE
+                gtk.v4api.gtk_event_controller_set_propagation_phase(target, 1); // GTK_PHASE_CAPTURE
                 self.signals[0] = gtk.api.g_signal_connect_data(target, "enter", @ptrCast(&onEnter4), page, null, 0);
                 self.signals[1] = gtk.api.g_signal_connect_data(target, "motion", @ptrCast(&onMotion4), page, null, 0);
                 self.signals[2] = gtk.api.g_signal_connect_data(target, "leave", @ptrCast(&onLeave4), page, null, 0);
@@ -108,7 +106,7 @@ pub fn State(comptime PageType: type) type {
                 }
             }
             if (gtk.v4) {
-                if (self.controller) |ctl| if (self.view) |w| v4_api.gtk_widget_remove_controller(w, ctl);
+                if (self.controller) |ctl| if (self.view) |w| gtk.v4api.gtk_widget_remove_controller(w, ctl);
             }
             self.controller = null;
             self.view = null;

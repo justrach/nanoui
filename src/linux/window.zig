@@ -61,6 +61,7 @@ pub const Window = struct {
     /// Empty space in the app's title bar also moves the decorated window.
     title_band: bool = false,
     controls: ?titlebar.Controls = null,
+    drag: @import("window_drag.zig").Drag = .{},
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     closed: bool = false,
@@ -134,6 +135,7 @@ pub const Window = struct {
         }
         if (self.view) |v| self.surface = try Surface.create(self, v, options.theme);
         const child = if (self.page) |p| p.view else self.surface.?.area;
+        self.drag.attach(self, child);
         self.title_band = options.decorations and options.title_bar == .hidden and options.layer_shell == null;
         if (self.title_band) titlebar.hide(win);
         if (self.title_band and !options.hide_caption_buttons) {
@@ -219,6 +221,7 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        self.drag.detach();
         if (self.controls) |*controls| controls.stop();
         @import("window_timer.zig").close(self);
         self.cancelFileChooser();

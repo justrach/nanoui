@@ -5,6 +5,7 @@
 //! commit and preedit signals go to ime.zig, and unhandled presses go to
 //! the same keyPress as GTK 3.
 const gtk = @import("gtk.zig");
+const titlebar = @import("titlebar.zig");
 const ime = @import("ime.zig");
 const surface = @import("surface.zig");
 const Surface = surface.Surface;
@@ -75,6 +76,7 @@ fn onPressed(gesture: *anyopaque, n_press: c_int, x: f64, y: f64, data: ?*anyopa
     at(s, gesture, x, y);
     // GTK 4 counts the clicks itself: a double click's second press says 2.
     s.ctx.input.click_count = @intCast(@max(1, n_press));
+    if (titlebar.press(s, n_press > 0 and @mod(n_press, 2) == 0)) return;
     s.ctx.pointerDown();
     s.frame();
 }
@@ -87,8 +89,9 @@ fn onReleased(gesture: *anyopaque, _: c_int, x: f64, y: f64, data: ?*anyopaque) 
 
 fn onMotion(controller: *anyopaque, x: f64, y: f64, data: ?*anyopaque) callconv(.c) void {
     const s = of(data);
-    at(s, controller, x, y);
-    surface.moved(s);
+    const state = gtk.v4api.gtk_event_controller_get_current_event_state(controller);
+    s.pointerAt(x, y, state);
+    surface.moved(s, state);
 }
 
 fn onLeave(_: *anyopaque, data: ?*anyopaque) callconv(.c) void {

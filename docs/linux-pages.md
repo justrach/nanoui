@@ -87,6 +87,10 @@ and leave room for the buttons as in `examples/hello`. The bridge sets
 `--nanoui-titlebar-left`, `--nanoui-titlebar-right` and
 `--nanoui-titlebar-height` on the document root in CSS pixels.
 
+Use `--app-region: no-drag` on buttons inside the strip. Both pages and
+native views wait for the pointer to cross GTK's drag threshold before
+starting a window move, so a slight movement still allows a double click.
+
 Native views get the same measurements in `c.title_bar_insets` (left,
 right and top). To draw your own buttons and keep GTK's frame and resize
 edges, set `hide_caption_buttons = true`. GTK reserves no button space in

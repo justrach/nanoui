@@ -2,6 +2,8 @@
 const std = @import("std");
 const testing = std.testing;
 const gtk = @import("gtk.zig");
+const titlebar = @import("titlebar.zig");
+const surface = @import("surface.zig");
 const ui = @import("../ui/ui.zig");
 const makeApp = @import("tests_window.zig").makeApp;
 
@@ -78,4 +80,127 @@ test "hidden title bar follows GTK button placement, fullscreen and teardown" {
     try testing.expectEqual(0, ctx.title_bar_insets.right);
     win.close();
     layout(settings, "close:");
+}
+
+// Stand in for the window manager. The hidden window and an ordinary
+// GObject stand in for the target surface and the press's device.
+pub const Moves = union(enum) {
+    three: gtk.Api3,
+    four: gtk.Api4,
+
+    pub var count: usize = 0;
+    pub var device: *anyopaque = undefined;
+    pub var time: u32 = 0;
+    pub var x: f64 = 0;
+    pub var y: f64 = 0;
+
+    pub fn intercept() Moves {
+        count = 0;
+        if (gtk.v4) {
+            const saved: Moves = .{ .four = gtk.v4api };
+            gtk.v4api.gtk_native_get_surface = surfaceOf;
+            gtk.v4api.gdk_toplevel_begin_move = move;
+            return saved;
+        }
+        const saved: Moves = .{ .three = gtk.v3 };
+        gtk.v3.gtk_widget_get_window = surfaceOf;
+        gtk.v3.gdk_window_begin_move_drag_for_device = move3;
+        return saved;
+    }
+
+    pub fn restore(self: Moves) void {
+        switch (self) {
+            .three => |api| gtk.v3 = api,
+            .four => |api| gtk.v4api = api,
+        }
+    }
+
+    fn surfaceOf(w: *gtk.Widget) callconv(.c) ?*anyopaque {
+        return w;
+    }
+
+    fn move3(w: *anyopaque, d: *anyopaque, button: c_int, px: c_int, py: c_int, t: u32) callconv(.c) void {
+        move(w, d, button, @floatFromInt(px), @floatFromInt(py), t);
+    }
+
+    fn move(_: *anyopaque, d: *anyopaque, button: c_int, px: f64, py: f64, t: u32) callconv(.c) void {
+        std.debug.assert(button == 1);
+        count += 1;
+        device = d;
+        time = t;
+        x = px;
+        y = py;
+    }
+};
+
+test "a title bar double click zooms once without starting a compositor move" {
+    try checkTitleBar(false);
+    try checkTitleBar(true);
+}
+
+fn checkTitleBar(hide_buttons: bool) !void {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var demo: Demo = .{};
+    const win = try app.newWindow(.{
+        .visible = false,
+        .title_bar = .hidden,
+        .hide_caption_buttons = hide_buttons,
+        .content = .{ .view = .init(&demo, Demo.view) },
+    });
+    const s = win.surface.?;
+    try testing.expect(gtk.api.gtk_window_get_decorated(win.gtkwindow.?) != 0);
+    try testing.expect(gtk.api.gtk_window_get_resizable(win.gtkwindow.?) != 0);
+    try testing.expectEqual(hide_buttons, win.controls == null);
+    if (hide_buttons) try testing.expectEqual(ui.Edges{}, s.ctx.title_bar_insets);
+    // Intercept the calls that would reach the window manager. GTK itself
+    // still decides how far a press can move before it becomes a drag.
+    const Probe = struct {
+        var zooms: usize = 0;
+        fn maximized(_: *gtk.Widget) callconv(.c) c_int {
+            return @intCast(zooms % 2);
+        }
+        fn maximize(_: *gtk.Widget) callconv(.c) void {
+            std.debug.assert(zooms == 0);
+            zooms += 1;
+        }
+        fn restore(_: *gtk.Widget) callconv(.c) void {
+            std.debug.assert(zooms == 1);
+            zooms += 1;
+        }
+    };
+    const saved = gtk.api;
+    defer gtk.api = saved;
+    Probe.zooms = 0;
+    const saved_moves = Moves.intercept();
+    defer saved_moves.restore();
+    gtk.api.gtk_window_is_maximized = Probe.maximized;
+    gtk.api.gtk_window_maximize = Probe.maximize;
+    gtk.api.gtk_window_unmaximize = Probe.restore;
+    for (1..3) |expected| {
+        win.drag.down(s.area, 123, 100, 15);
+        s.pointerAt(100, 15, 0);
+        try testing.expect(titlebar.press(s, false));
+        win.drag.motion(win, 101, 15);
+        s.pointerAt(101, 15, gtk.button1_mask);
+        surface.moved(s, gtk.button1_mask);
+        win.drag.cancel();
+        surface.released(s);
+        win.drag.down(s.area, 456, 101, 15);
+        // GTK 3 sends the regular second press before GDK_2BUTTON_PRESS.
+        if (!gtk.v4) try testing.expect(titlebar.press(s, false));
+        try testing.expect(titlebar.press(s, true));
+        win.drag.motion(win, 200, 15);
+        surface.released(s);
+        try testing.expectEqual(expected, Probe.zooms);
+        try testing.expectEqual(0, Moves.count);
+    }
+    win.drag.down(s.area, 789, 101, 15);
+    try testing.expect(titlebar.press(s, false));
+    win.drag.motion(win, 240, 16);
+    win.drag.motion(win, 260, 16);
+    try testing.expectEqual(1, Moves.count);
+    surface.released(s);
+    s.pointerAt(100, 90, 0);
+    try testing.expect(!titlebar.press(s, false));
 }

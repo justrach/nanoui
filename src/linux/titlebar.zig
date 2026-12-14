@@ -3,6 +3,7 @@
 const std = @import("std");
 const gtk = @import("gtk.zig");
 const Window = @import("window.zig").Window;
+const Surface = @import("surface.zig").Surface;
 const Edges = @import("../ui/types.zig").Edges;
 
 pub fn hide(win: *gtk.Widget) void {
@@ -162,6 +163,18 @@ fn sideLayout(buf: *[32]u8, side: []const u8, end: bool) [:0]const u8 {
     }
     buf[n] = 0;
     return buf[0..n :0];
+}
+
+pub fn press(s: *Surface, double: bool) bool {
+    const win = s.window;
+    const c = &s.ctx;
+    s.caption = !win.full_screen and c.framePartAt(c.input.mouse, win.title_band) == .caption;
+    if (!s.caption or double) win.drag.cancel();
+    if (!s.caption) return false;
+    if (double) {
+        if (gtk.api.gtk_window_get_resizable(win.gtkwindow.?) != 0) win.zoom();
+    } else win.drag.request(win);
+    return true;
 }
 
 test "hidden title bar keeps GTK button order and skips icons and menus" {

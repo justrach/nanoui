@@ -158,24 +158,10 @@ pub const Page = struct {
             self.flush_source = gtk.api.g_timeout_add(0, onFlush, self);
     }
 
-    /// `--app-region: drag`: the window follows the pointer. The press was
-    /// seen by the web process, so where it is comes from the pointer now.
+    /// WebKit identified a drag region. GTK may already have seen motion.
     pub fn startDrag(self: *Page) void {
-        const win = self.queue.window.gtkwindow orelse return;
-        const display = gtk.api.gdk_display_get_default() orelse return;
-        const pointer = gtk.api.gdk_seat_get_pointer(gtk.api.gdk_display_get_default_seat(display)) orelse return;
-        if (gtk.v4) {
-            const surface = gtk.v4api.gtk_native_get_surface(win) orelse return;
-            var x: f64 = 0;
-            var y: f64 = 0;
-            _ = gtk.v4api.gdk_surface_get_device_position(surface, pointer, &x, &y, null);
-            gtk.v4api.gdk_toplevel_begin_move(surface, pointer, 1, x, y, 0);
-        } else {
-            var x: c_int = 0;
-            var y: c_int = 0;
-            gtk.v3.gdk_device_get_position(pointer, null, &x, &y);
-            gtk.v3.gtk_window_begin_move_drag(win, 1, x, y, 0);
-        }
+        const window = self.queue.window;
+        window.drag.request(window);
     }
 
     /// Points the view at `url`: a path from the assets, or an absolute one.
@@ -404,6 +390,7 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
 fn onLoadChanged(_: *anyopaque, load_event: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Page = @ptrCast(@alignCast(data));
     if (load_event == 0) {
+        self.queue.window.drag.cancel();
         if (self.scope.origin_url != null) self.scope_started = true;
         return;
     }
