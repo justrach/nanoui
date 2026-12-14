@@ -94,7 +94,10 @@ starting a window move, so a slight movement still allows a double click.
 Native views get the same measurements in `c.title_bar_insets` (left,
 right and top). To draw your own buttons and keep GTK's frame and resize
 edges, set `hide_caption_buttons = true`. GTK reserves no button space in
-this mode.
+this mode. In `examples/frameless`, set **Title bar** to **Hidden** and
+**Buttons** to **Custom** to try `kit.captionButtons`, or **None** to
+leave the bar empty. Turning **Frameless** on sets `decorations = false`,
+removing the frame and resize edges too.
 
 ## Downloads
 
