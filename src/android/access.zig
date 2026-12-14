@@ -22,6 +22,8 @@ pub const Snapshot = struct {
     announcement: []const u8 = "",
     /// Newly highlighted listbox option id when active picker selection changed, or 0.
     selected_option: u64 = 0,
+    /// Documents custom editors published this frame (`ui.access.document`).
+    documents: []const access.Document = &.{},
 };
 
 /// Callbacks run on the NanoUI app thread. Copy any snapshot data needed
@@ -131,6 +133,7 @@ pub fn publish(surface: *Surface) void {
         .selection = selection,
         .announcement = ann,
         .selected_option = if (sel_change) |sc| sc.option else 0,
+        .documents = surface.ctx.access.documents,
     });
 }
 
@@ -198,6 +201,9 @@ pub fn apply(surface: *Surface) bool {
             .increment => surface.ctx.a11yStep(element.id, 1),
             .decrement => surface.ctx.a11yStep(element.id, -1),
             .set_selection, .copy, .cut, .paste, .select_all => {
+                if (queued.action == .set_selection and queued.action.set_selection.paragraph != 0) {
+                    return access_text.applyDocumentSelect(&surface.ctx, element.id, queued.action.set_selection);
+                }
                 const focused = surface.ctx.focused_text orelse return false;
                 if (focused.id != element.id) return false;
                 action_op[0] = switch (queued.action) {
