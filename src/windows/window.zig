@@ -78,6 +78,7 @@ pub const Window = struct {
     title_bar: TitleBar = .default,
     auto_caption: bool = false,
     resizable: bool = true,
+    caption: ?buttons.Bar = null,
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     on_resize: ?Callback = null,
@@ -217,6 +218,8 @@ pub const Window = struct {
                 else => return err,
             }
         }
+        if (self.auto_caption and self.page != null)
+            buttons.Bar.attach(self) catch |err| std.log.warn("nanoui: no caption buttons ({t}, Win32 error {d})", .{ err, w.GetLastError() });
         if (!app.flags.hidden and options.visible) self.show();
         return self;
     }
@@ -269,6 +272,7 @@ pub const Window = struct {
         var value: w.BOOL = @intFromBool(dark);
         _ = w.DwmSetWindowAttribute(h, w.DWMWA_USE_IMMERSIVE_DARK_MODE, &value, @sizeOf(w.BOOL));
         self.title_bar_dark = dark;
+        if (self.caption) |*bar| bar.paint(self);
         chrome.applyBackdrop(self);
     }
 
@@ -298,6 +302,7 @@ pub const Window = struct {
             self.destroyNow();
             return 0;
         }
+        if (self.caption) |*bar| bar.changed(self, msg);
         // A title bar the app draws: the frame's messages (`chrome.zig`).
         if (chrome.chromeless(self)) if (chrome.handle(self, hwnd, msg, wp, lp)) |r| return r;
         // A move or resize ended: the frame is kept (`frame_autosave`).
@@ -405,6 +410,8 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        if (self.caption) |*bar| bar.detach();
+        self.caption = null;
         @import("window_timer.zig").close(self);
         // Where it was, for the next window made with its name.
         place.save(self);
@@ -492,6 +499,10 @@ pub const Window = struct {
 
     pub fn setFullScreen(self: *Window, on: bool) void {
         self.full_screen = on;
+        if (self.caption) |*bar| {
+            bar.layout(self);
+            if (self.page) |p| if (p.queue.dom_ready) buttons.sendInsets(p);
+        }
         if (self.auto_caption) self.redraw();
         if (self.hwnd) |h| _ = w.ShowWindow(h, if (on) 3 else 9);
         self.onFullscreen();

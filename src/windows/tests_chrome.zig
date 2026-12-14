@@ -454,6 +454,7 @@ test "native caption buttons share the view's frame" {
         .content = .{ .view = .init(&bar, Bar.view) },
     };
     const win = try app.newWindow(opts);
+    try testing.expect(win.caption == null);
     const s = win.surface.?;
     s.buildFrame();
     try testing.expectEqual(ui.Edges{ .right = 138, .top = 32 }, s.ctx.title_bar_insets);
@@ -513,4 +514,55 @@ test "a snapshot's caption requests close and leaves the view alive for the next
     try testing.expectEqual(1, app.windows.items.len);
     t.frame();
     try testing.expectEqual(138, t.ctx.title_bar_insets.right);
+}
+
+test "WebView2 caption overlay routes button messages without changing the frame" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var bar: Bar = .{};
+    // A hidden parent stands in for WebView2 without loading the runtime.
+    const win = try chromeless(app, &bar, .hidden);
+    try @import("caption.zig").Bar.attach(win);
+    const child = (win.caption orelse return error.NoCaption).hwnd;
+    // A child can exist and answer hit tests without a visible bitmap.
+    try testing.expect(w.GetWindowLongPtrW(child, w.GWL_EXSTYLE) & w.WS_EX_LAYERED != 0);
+    try testing.expect(w.GetWindowLongPtrW(child, w.GWL_STYLE) & w.WS_VISIBLE != 0);
+    const max = screenAt(child, 69, 20);
+    try testing.expectEqual(chrome.HTMAXBUTTON, hit(child, max));
+    try testing.expectEqual(8, hit(child, screenAt(child, 23, 20)));
+    try testing.expectEqual(20, hit(child, screenAt(child, 115, 20)));
+    win.setResizable(false);
+    try testing.expectEqual(20, hit(child, screenAt(child, 69, 20)));
+    try testing.expectEqual(8, hit(child, screenAt(child, 23, 20)));
+    try testing.expectEqual(win.caption.?.state.button_px * 2, win.caption.?.state.stride());
+    win.setResizable(true);
+    try testing.expectEqual(chrome.HTMAXBUTTON, hit(child, screenAt(child, 69, 20)));
+    win.setSize(600, 320);
+    const top_right = screenAt(win.hwnd.?, 600, 0);
+    const edge = screenAt(child, 138, 0);
+    try testing.expect(@abs(top_right.x - edge.x) <= 2 and top_right.y == edge.y);
+    const Close = struct {
+        fn veto(ctx_: *anyopaque, _: *Window) bool {
+            const count: *usize = @ptrCast(@alignCast(ctx_));
+            count.* += 1;
+            return false;
+        }
+    };
+    var count: usize = 0;
+    win.should_close = .{ .ctx = &count, .func = Close.veto };
+    const close = screenAt(child, 115, 20);
+    // Only messages to our hidden child. Releasing off the button cancels.
+    for ([_]i32{ -1, 115 }, 0..) |x, expected| {
+        _ = w.SendMessageW(child, chrome.WM_NCLBUTTONDOWN, 20, lparam(close.x, close.y));
+        const at = screenAt(child, @floatFromInt(x), 20);
+        _ = w.SendMessageW(child, chrome.WM_NCLBUTTONUP, 20, lparam(at.x, at.y));
+        try testing.expectEqual(expected, count);
+    }
+    win.should_close = null;
+    win.full_screen = true;
+    win.caption.?.layout(win);
+    try testing.expect(w.GetWindowLongPtrW(child, w.GWL_STYLE) & w.WS_VISIBLE == 0);
+    win.full_screen = false;
+    win.caption.?.layout(win);
+    try testing.expect(w.GetWindowLongPtrW(child, w.GWL_STYLE) & w.WS_VISIBLE != 0);
 }

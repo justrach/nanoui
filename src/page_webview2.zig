@@ -18,6 +18,7 @@ const download = @import("page_webview2_download.zig");
 const page = @import("page.zig");
 const page_request = @import("page_request.zig");
 const window_mod = @import("windows/window.zig");
+const caption = @import("windows/caption.zig");
 const w = @import("windows/win32.zig");
 const Window = window_mod.Window;
 
@@ -233,6 +234,8 @@ pub const Page = struct {
         if (!self.enter()) return;
         defer self.leave();
         self.queue.dom_ready = true;
+        if (!self.docked) caption.sendInsets(self);
+        if (self.queue.dead) return;
         const gpa = self.queue.gpa;
         for (self.queue.held.items) |m| {
             self.queue.enqueue(m, false);
@@ -443,6 +446,10 @@ pub const Page = struct {
             if (self.queue.dead) return;
             if (self.drop_host) |d| d.setVisible(self.shown);
             _ = wv.Controller.setIsVisible(ctl, if (self.shown) 1 else 0);
+            if (self.queue.dead) return;
+            // Put the buttons above the controller's new child window.
+            const win = self.queue.window;
+            if (win.caption) |*bar| bar.layout(win);
         }
 
         // WebView2's own settings: the inspectable page keeps its menus and
@@ -510,6 +517,8 @@ pub const Page = struct {
         _ = std.unicode.utf8ToUtf16Le(wide, bridge_js) catch return;
         wide[n] = 0;
         _ = wv.WebView.addScript(v, wide[0..n :0].ptr, null);
+        if (self.queue.dead) return;
+        if (!self.docked) caption.installInsets(self);
         if (self.queue.dead) return;
 
         nav.drainPending(Page, self);
