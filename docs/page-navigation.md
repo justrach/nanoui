@@ -22,8 +22,9 @@ For WKWebView, use `navigation_policy` (and `configure` content rules) rather th
 `Call.page` and `Call.label` identify the NanoUI page instance, while `Call.url`
 and `Call.origin()` carry the sending document's URL/origin on backends that
 report frame URLs (WKWebView `frameInfo.request.URL`, WebView2 `Source`,
-WebKitGTK the view's current URI, falling back to `Page.queue.current_url` when
-none is reported). Gate sensitive methods using both `call.label` and
+WebKitGTK the view URI of a tagged main-frame post). A subframe the backend
+cannot name has no origin. A main-frame call with none reported falls back to
+`Page.queue.current_url`. Gate sensitive methods using both `call.label` and
 `call.origin()`:
 
 ```zig
@@ -65,4 +66,4 @@ services, not the bridge's window messages (drag, close, title).
 | --- | --- | --- |
 | WKWebView (macOS, iOS) | `frameInfo.request.URL`, or `securityOrigin` when the request has no URL | `frameInfo.isMainFrame` |
 | WebView2 | the message's `Source` | The core view's `WebMessageReceived` is the main frame; an iframe's `chrome.webview.postMessage` is `ICoreWebView2Frame2.WebMessageReceived` (`is_main_frame` false). |
-| WebKitGTK | the posting document's `location.href` on that message's JSC global, else the view's URI | `top` on that global, a subframe only when it is a different object; without the JSC symbols, a message is treated as the main frame's. |
+| WebKitGTK | a tagged main-frame post uses the view's URI; an untagged post has no origin | a top-frame wrap of `webkit.messageHandlers.nanoui.postMessage` prefixes a per-page token (`script-message-received` has no FrameInfo); untagged messages are subframes |

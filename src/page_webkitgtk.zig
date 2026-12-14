@@ -38,6 +38,10 @@ pub const Page = struct {
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
+    /// Hex token the top-frame wrap prepends to `postMessage`. WebKitGTK's
+    /// script-message signal has no frame: a message without this came from
+    /// a subframe (or a hand-rolled post) and is not the main document.
+    ipc_token: [32]u8 = undefined,
 
     pub fn enterDrop(self: *Page) void {
         self.drop_busy += 1;
@@ -93,12 +97,15 @@ pub const Page = struct {
             .view = view,
             .manager = manager,
             .drop_session = page_drop.Session.init(options.file_drop),
+            .ipc_token = randomToken(app.io),
         };
         self.queue.send = &sendJs;
         self.queue.ctx = self;
 
         wk.api.webkit_settings_set_enable_developer_extras(wk.api.webkit_web_view_get_settings(view), @intFromBool(options.inspectable));
-        const script = wk.api.webkit_user_script_new(page.bridge_js, wk.top_frame, wk.document_start, null, null);
+        const src = try std.fmt.allocPrintSentinel(gpa, "{s}{s}{s}{s}", .{ ipc_wrap_pre, &self.ipc_token, ipc_wrap_post, page.bridge_js }, 0);
+        defer gpa.free(src);
+        const script = wk.api.webkit_user_script_new(src, wk.top_frame, wk.document_start, null, null);
         defer wk.api.webkit_user_script_unref(script);
         wk.api.webkit_user_content_manager_add_script(manager, script);
         _ = wk.api.webkit_user_content_manager_register_script_message_handler(manager, "nanoui", null);
@@ -316,50 +323,30 @@ fn onMessage(_: *anyopaque, value: *anyopaque, data: ?*anyopaque) callconv(.c) v
     const js_value = if (wk.six) value else wk.v4x.webkit_javascript_result_get_js_value(value);
     const text = wk.api.jsc_value_to_string(js_value) orelse return;
     defer gtk.api.g_free(text);
+    const tagged = taggedMessage(&self.ipc_token, std.mem.span(text));
+    const uri = wk.api.webkit_web_view_get_uri(self.view);
+    const origin: []const u8 = if (tagged.main) (if (uri) |u| std.mem.span(u) else "") else "";
     // The page may close its window here: `self` is not used after this.
-    const source = messageSource(self, js_value);
-    defer if (source.owned) |p| gtk.api.g_free(p);
-    ipc.handlePageMessage(self.queue.window, self, std.mem.span(text), source.text, source.is_main);
+    ipc.handlePageMessage(self.queue.window, self, tagged.body, origin, tagged.main);
 }
 
-const MessageSource = struct { text: []const u8, owned: ?[*:0]u8, is_main: bool };
+/// Top-frame wrap: script-message-received has no FrameInfo (the JSCValue is
+/// deserialized in a dummy context). Subframes cannot read this closure.
+const ipc_wrap_pre =
+    \\(function(t){try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.nanoui;if(!h||h.__nanouiTok)return;var s=h.postMessage.bind(h);h.postMessage=function(m){s(t+"\n"+(typeof m==="string"?m:JSON.stringify(m)));};h.__nanouiTok=1;}catch(e){}})("
+;
+const ipc_wrap_post = "\");";
 
-/// The posting document's URL and whether it is the main frame, from that
-/// message's JSC global (`location.href`, `top`). Falls back to the view's
-/// URI as a main-frame call when the context is not a Window. A subframe
-/// is reported only when `top` is a different object; anything else stays
-/// the main frame, so a failed read cannot refuse the host document.
-fn messageSource(self: *Page, js_value: *anyopaque) MessageSource {
-    const fallback: MessageSource = blk: {
-        const uri = wk.api.webkit_web_view_get_uri(self.view);
-        break :blk .{ .text = if (uri) |u| std.mem.span(u) else "", .owned = null, .is_main = true };
-    };
-    if (!wk.has_jsc_frame) return fallback;
-    const ctx = wk.jsc_frame.jsc_value_get_context(js_value) orelse return fallback;
-    const global = wk.jsc_frame.jsc_context_get_global_object(ctx) orelse return fallback;
-    defer gtk.api.g_object_unref(global);
+fn randomToken(io: std.Io) [32]u8 {
+    var raw: [16]u8 = undefined;
+    io.random(&raw);
+    return std.fmt.bytesToHex(raw, .lower);
+}
 
-    var is_main = true;
-    if (wk.jsc_frame.jsc_value_object_get_property(global, "top")) |top| {
-        defer gtk.api.g_object_unref(top);
-        if (wk.jsc_frame.jsc_value_is_object(top) != 0)
-            is_main = wk.jsc_frame.jsc_value_is_equal(global, top) != 0;
-    }
-
-    if (wk.jsc_frame.jsc_value_object_get_property(global, "location")) |loc| {
-        defer gtk.api.g_object_unref(loc);
-        if (wk.jsc_frame.jsc_value_object_get_property(loc, "href")) |href_v| {
-            defer gtk.api.g_object_unref(href_v);
-            if (wk.jsc_frame.jsc_value_is_string(href_v) != 0) {
-                if (wk.api.jsc_value_to_string(href_v)) |h| {
-                    if (std.mem.span(h).len > 0)
-                        return .{ .text = std.mem.span(h), .owned = h, .is_main = is_main };
-                    gtk.api.g_free(h);
-                }
-            }
-        }
-    }
-    return .{ .text = fallback.text, .owned = null, .is_main = is_main };
+fn taggedMessage(token: []const u8, span: []const u8) struct { body: []const u8, main: bool } {
+    if (span.len >= token.len + 1 and std.mem.eql(u8, span[0..token.len], token) and span[token.len] == '\n')
+        return .{ .body = span[token.len + 1 ..], .main = true };
+    return .{ .body = span, .main = false };
 }
 
 /// The web process died, by a crash (0) or out of memory (1), and the window
@@ -492,4 +479,23 @@ fn respond(request: *anyopaque, served: page.Served) void {
     wk.api.webkit_uri_scheme_response_set_content_type(response, mime);
     wk.api.webkit_uri_scheme_response_set_status(response, served.status, null);
     wk.api.webkit_uri_scheme_request_finish_with_response(request, response);
+}
+
+const testing = std.testing;
+
+test "a tagged WebKitGTK message is the main frame" {
+    const tok = "0123456789abcdef0123456789abcdef";
+    const t = taggedMessage(tok, tok ++ "\n{\"t\":\"call\"}");
+    try testing.expect(t.main);
+    try testing.expectEqualStrings("{\"t\":\"call\"}", t.body);
+}
+
+test "an untagged WebKitGTK message is a subframe" {
+    const tok = "0123456789abcdef0123456789abcdef";
+    try testing.expect(!taggedMessage(tok, "{\"t\":\"call\"}").main);
+    try testing.expect(!taggedMessage(tok, tok).main);
+    try testing.expect(!taggedMessage(tok, "").main);
+    const empty = taggedMessage(tok, tok ++ "\n");
+    try testing.expect(empty.main);
+    try testing.expectEqualStrings("", empty.body);
 }

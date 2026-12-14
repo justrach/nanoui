@@ -158,6 +158,16 @@ test "a page's IPC policy refuses a subframe when main_frame_only" {
     try testing.expectEqual(@as(?*anyopaque, @ptrCast(&r.page)), r.code.seen.page);
 }
 
+test "a subframe with no source is not the host document" {
+    var r: Rig = undefined;
+    try r.init("", "/code.html");
+    defer r.deinit();
+    r.page.queue.options.ipc_policy = .{ .origins = &.{page_mod.origin} };
+    I.handlePageMessage(&r.window, &r.page, call_body, "", false);
+    try testing.expectEqual(@as(?*anyopaque, null), r.code.seen.page);
+    try testing.expect(std.mem.indexOf(u8, r.page.sent.items, "CallerNotAllowed") != null);
+}
+
 test "a URL too long to keep clears the current one" {
     const Q = page_mod.Queue(FakeWindow);
     var q: Q = .{ .window = undefined, .gpa = testing.allocator, .options = .{} };
