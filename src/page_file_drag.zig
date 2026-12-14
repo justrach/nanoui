@@ -67,7 +67,7 @@ fn appendFileUri(out: *std.ArrayList(u8), gpa: std.mem.Allocator, path: []const 
 }
 
 fn appendUriByte(out: *std.ArrayList(u8), gpa: std.mem.Allocator, ch: u8) !void {
-    if (ch == '/' or isUnreserved(ch)) {
+    if (isPathChar(ch)) {
         try out.append(gpa, ch);
         return;
     }
@@ -75,9 +75,10 @@ fn appendUriByte(out: *std.ArrayList(u8), gpa: std.mem.Allocator, ch: u8) !void 
     try out.appendSlice(gpa, &.{ '%', hex[ch >> 4], hex[ch & 0xF] });
 }
 
-fn isUnreserved(ch: u8) bool {
+/// RFC 3986 pchar; colon keeps a Windows drive letter intact.
+fn isPathChar(ch: u8) bool {
     return switch (ch) {
-        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~' => true,
+        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', '/', ':', '@' => true,
         else => false,
     };
 }
