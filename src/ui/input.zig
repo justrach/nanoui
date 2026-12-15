@@ -207,6 +207,8 @@ pub const FocusedText = struct {
     /// style without lines.
     style: ?types.TextStyle = null,
     lines: ?TextLines = null,
+    /// Misspelled UTF-8 ranges in `text`, sorted and bounded. Empty for passwords.
+    misspellings: []const @import("text_services.zig").ByteRange = &.{},
 
     /// Whether this hit belongs to the field or its separate selection surface.
     pub fn ownsHit(f: FocusedText, hit: u64) bool {

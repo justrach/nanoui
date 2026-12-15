@@ -204,7 +204,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         .clip = true,
     }, null);
     defer c.end();
-    tf.rehome(c, buffer, c.node(i).id);
+    textedit.rehome(c, buffer, c.node(i).id);
     var it = c.interact(i, .{ .focusable = true, .text = true });
     c.addA11y(i, .text_field, opts.placeholder, buffer.text(), it.focused, true);
     if (it.hovered) {
@@ -226,7 +226,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         c.changed = true;
     }
     const repositioned = buffer.want_caret != null or buffer.want_selection != null;
-    const e = tf.editState(c, it.id, buffer) orelse return result;
+    const e = textedit.editState(c, it.id, buffer) orelse return result;
     if (repositioned) resetNavigation(e);
     if (c.scroll.get(it.id)) |v| e.scroll_y = v;
     const was_focused = e.had_focus;
@@ -289,7 +289,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             }
             if (!c.input.down or c.input.pointer_cancelled) e.selecting = false;
         }
-        tf.focusSelect(c, e, false, buffer.text().len);
+        textedit.focusSelect(c, e, false, buffer.text().len);
         e.undo.begin(c.gpa, buffer.text(), e.caret);
         const took_undo = textedit.handleUndoShortcuts(c, buffer, e, &result);
         if (took_undo) resetNavigation(e);
@@ -390,6 +390,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     result.caret = e.caret;
     // A copy for the frame, as the text field's.
     const s = c.alloc().dupe(u8, buffer.text()) catch buffer.text();
+    const miss = if (focused) @import("text_spell.zig").forField(c, it.id, s, true) else &.{};
     const lines = linesOf(c, s, style, w);
     const shown: f32 = @floatFromInt(std.math.clamp(lines.len, opts.min_lines, @max(opts.min_lines, opts.max_lines)));
     const view_h = shown * lh;
@@ -422,6 +423,10 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         const y = @as(f32, @floatFromInt(n)) * lh;
         if (y + lh < e.scroll_y or y > e.scroll_y + view_h or l.end == l.start) continue;
         _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = opts.color orelse th.text } }, null);
+        if (focused) for (miss) |r| {
+            if (r.end <= l.start or r.start >= l.end) continue;
+            @import("text_spell.zig").wave(c, caretX(c, s, style, l, @max(r.start, l.start)), caretX(c, s, style, l, @min(r.end, l.end)), y + lh - 2);
+        };
     }
     if (focused) if (e.marked) |m| spanRects(c, s, style, lines, m[0], m[1], lh, e.scroll_y, view_h, opts.color orelse th.text, true);
     if (focused and hi == lo and textedit.caretVisible(c))
@@ -452,6 +457,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
             .style = @import("textfield_lines.zig").drawn(style, opts.color orelse th.text),
             .lines = .{ .lines = lines, .origin = origin, .line_height = lh, .caret_line = cl },
+            .misspellings = miss,
         };
     }
     return result;

@@ -195,7 +195,8 @@ the app's provider; nanoui ships no Java. `Action.set_selection` may set
 paragraph). The action becomes `Input.a11y_select` on the next frame so
 the editor applies it through its own text operations. `paragraph` 0 keeps
 the existing focused-field buffer path. Password editors publish no
-paragraph text.
+paragraph text. `snapshot.misspellings` is the focused field's UTF-8
+misspelled ranges (`FocusedText.misspellings`), empty for passwords.
 
 For picker
 listboxes, `snapshot.announcement` and `snapshot.selected_option` publish at
