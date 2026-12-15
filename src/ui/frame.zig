@@ -81,6 +81,10 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
             c.changed = true;
         }
         if ((!c.changed and !c.input.pendingKeys()) or passes >= 3) break;
+        // Each build starts from the window's theme, as the first did, not
+        // from the one the last build left: a view that makes its theme
+        // from `c.theme` would otherwise make it again on top of itself.
+        c.theme = theme;
         c.rebuild();
     }
     // Resolve the default after building so a view's final theme colors the
