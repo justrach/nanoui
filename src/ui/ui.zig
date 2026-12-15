@@ -489,6 +489,7 @@ test {
     _ = @import("layout_wrap.zig");
     _ = @import("tests_layout.zig");
     _ = @import("tests_after_frame.zig");
+    _ = @import("tests_theme_rebuild.zig");
     if (@import("builtin").os.tag == .macos) {
         _ = @import("tests_menu.zig");
         _ = @import("tests_a11y.zig");
