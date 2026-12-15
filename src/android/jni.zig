@@ -274,6 +274,13 @@ pub fn newIntArray(env: Env, values: []const i32) Object {
     return null;
 }
 
+/// A `java.nio.ByteBuffer` over `bytes`, which outlive it: Java writes
+/// into them in place.
+pub fn newDirectByteBuffer(env: Env, bytes: []u8) Object {
+    const r = at(env, 229, *const fn (Env, *anyopaque, i64) callconv(.c) Object)(env, bytes.ptr, @intCast(bytes.len));
+    return if (failed(env)) null else r;
+}
+
 pub fn readIntArray(env: Env, array: Object, values: []i32) bool {
     if (array == null or arrayLength(env, array) != values.len) return false;
     at(env, 203, *const fn (Env, Object, i32, i32, [*]i32) callconv(.c) void)(env, array, 0, @intCast(values.len), values.ptr);
@@ -299,6 +306,10 @@ pub fn boolean(b: bool) Value {
 
 pub fn long(j: i64) Value {
     return .{ .j = j };
+}
+
+pub fn float(f: f32) Value {
+    return .{ .f = f };
 }
 
 /// A native method, as `RegisterNatives` takes it (JNINativeMethod).

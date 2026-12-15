@@ -128,3 +128,39 @@ test "a host glyph after a middle ellipsis is still the host's" {
     try testing.expectApproxEqAbs(@as(f32, 10 + el.width), g.x, 0.001);
     try testing.expectEqual(@as(u16, 0), sliced.glyphs[3].host);
 }
+
+test "a host's premultiplied pixels are premultiplied once" {
+    const gpa = testing.allocator;
+    var images: @import("images.zig").Images = .{ .gpa = gpa };
+    defer images.deinit();
+    var cache: fallback.Cache = .{};
+    defer cache.deinit(gpa);
+    const Premultiplied = struct {
+        /// Half-covered red, premultiplied as an Android bitmap holds it.
+        fn draw(_: ?*anyopaque, _: []const u8, _: f32, _: fallback.Raster, rgba: []u8) bool {
+            var i: usize = 0;
+            while (i < rgba.len) : (i += 4) @memcpy(rgba[i..][0..4], &[_]u8{ 128, 0, 0, 128 });
+            return true;
+        }
+    };
+    var host: Fake = .{};
+    var hooks = host.hooks();
+    hooks.draw = Premultiplied.draw;
+    hooks.premultiplied = true;
+    _ = cache.place(gpa, &images, hooks, "\u{1f600}", 4, 2).?;
+    var it = cache.pixels.valueIterator();
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 128, 128 }, it.next().?.*.?.bgra[0..4]);
+}
+
+test "a host box holds the ink with a pixel to spare" {
+    // Ink 5 wide from a pixel right of the pen, 7 above the baseline, 2 below.
+    const r = fallback.around(1, -7, 6, 2).?;
+    try testing.expectEqual(@as(u32, 7), r.width);
+    try testing.expectEqual(@as(u32, 11), r.height);
+    try testing.expectEqual(@as(f32, 8), r.ascent);
+    try testing.expectEqual(@as(f32, 0), r.left);
+    // Ink left of the pen moves the pen right.
+    try testing.expectEqual(@as(f32, 4), fallback.around(-3, -1, 2, 0).?.left);
+    try testing.expect(fallback.around(0, 0, 0, 0) == null);
+    try testing.expect(fallback.around(4, -2, 1, 3) == null);
+}
