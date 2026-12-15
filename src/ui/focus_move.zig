@@ -34,16 +34,16 @@ pub fn move(c: *Context, dir: Direction) bool {
     if (current == null or std.mem.indexOfScalar(u64, ids, c.focus) == null) {
         target = first(c, ids);
     } else {
-        var buf: [256]Candidate = undefined;
-        var n: usize = 0;
+        // Every focusable box is scored as it is walked: no list to fill,
+        // so a view with thousands of them reaches every one.
+        var best: Best = .{ .from = current.?, .dir = dir };
         for (ids) |id| {
-            if (id == c.focus or n == buf.len) continue;
+            if (id == c.focus) continue;
             const r = c.rects.get(id) orelse continue;
             if (r.w <= 0 or r.h <= 0) continue;
-            buf[n] = .{ .id = id, .rect = r };
-            n += 1;
+            best.offer(.{ .id = id, .rect = r });
         }
-        target = pick(current.?, buf[0..n], dir);
+        target = best.id;
     }
     const id = target orelse return false;
     focus(c, id);
@@ -72,24 +72,33 @@ fn first(c: *Context, ids: []const u64) ?u64 {
 
 /// The candidate beside `from` in `dir`, or none past that edge.
 pub fn pick(from: types.Rect, candidates: []const Candidate, dir: Direction) ?u64 {
-    var best: ?u64 = null;
-    var best_beam = false;
-    var best_score: f32 = std.math.inf(f32);
-    for (candidates) |cand| {
-        const major = gap(from, cand.rect, dir) orelse continue;
-        const in_beam = overlaps(from, cand.rect, dir);
+    var best: Best = .{ .from = from, .dir = dir };
+    for (candidates) |cand| best.offer(cand);
+    return best.id;
+}
+
+/// The best candidate so far for a move from `from` in `dir`.
+const Best = struct {
+    from: types.Rect,
+    dir: Direction,
+    id: ?u64 = null,
+    beam: bool = false,
+    score: f32 = std.math.inf(f32),
+
+    fn offer(b: *Best, cand: Candidate) void {
+        const major = gap(b.from, cand.rect, b.dir) orelse return;
+        const in_beam = overlaps(b.from, cand.rect, b.dir);
         // A box in the beam beats every box out of it.
-        if (best_beam and !in_beam) continue;
-        const minor = offAxis(from, cand.rect, dir);
+        if (b.beam and !in_beam) return;
+        const minor = offAxis(b.from, cand.rect, b.dir);
         const score = 13 * major * major + minor * minor;
-        if ((in_beam and !best_beam) or score < best_score) {
-            best = cand.id;
-            best_beam = in_beam;
-            best_score = score;
+        if ((in_beam and !b.beam) or score < b.score) {
+            b.id = cand.id;
+            b.beam = in_beam;
+            b.score = score;
         }
     }
-    return best;
-}
+};
 
 /// How far past `from`'s edge in `dir` box `r` begins (0 when they touch
 /// or overlap a little); null when it is not that way at all.
@@ -262,4 +271,14 @@ test "move: arrows walk a list, scrolling what is out of view into it; Return cl
     try testing.expect(!move(&t.ctx, .right));
     t.key(.enter);
     try testing.expectEqual(@as(u32, 6), g.clicked);
+}
+
+test "pick: reaches a box past the first few hundred" {
+    var cands: [400]Candidate = undefined;
+    for (&cands, 0..) |*cand, i| {
+        const y: f32 = @floatFromInt(i * 50);
+        cand.* = .{ .id = i + 1, .rect = .{ .x = 0, .y = y, .w = 100, .h = 40 } };
+    }
+    // From box 300 (id 301), down is box 301: one a capped list would drop.
+    try testing.expectEqual(@as(?u64, 302), pick(cands[300].rect, &cands, .down));
 }
