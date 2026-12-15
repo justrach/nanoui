@@ -13,6 +13,7 @@ const handlers = @import("page_webview2_handlers.zig");
 const target = @import("page_webview2_target.zig");
 const dock = @import("page_webview2_dock.zig");
 const drop = @import("page_webview2_drop.zig");
+const file_drag = @import("page_webview2_file_drag.zig");
 const nav = @import("page_webview2_nav.zig");
 const download = @import("page_webview2_download.zig");
 const page = @import("page.zig");
@@ -63,6 +64,7 @@ pub const Page = struct {
     token_new_window: ?i64 = null,
     downloads: download.Tracker = .{},
     drop_host: ?*drop.DropHost = null,
+    file_drag: file_drag.Host = .{},
     pending_req: page_request.PendingState = .{},
     scope: page_request.ActiveScope = .{},
     /// An opted-in backend policy could not be installed.
@@ -117,6 +119,7 @@ pub const Page = struct {
         // callbacks are posted to the thread's message queue, and a window
         // made before `run` would never hear back.
         self.pending_start = true;
+        if (options.file_drag) file_drag.monitor(self);
         return self;
     }
 
@@ -170,6 +173,7 @@ pub const Page = struct {
         // Detach before any COM/Win32 calls: teardown itself can reenter.
         self.target.page = null;
         self.queue.dead = true;
+        file_drag.unmonitor(self);
         self.pending_req.close(self.queue.gpa);
         self.scope.clear(self.queue.gpa);
         const window = self.queue.window;
@@ -287,6 +291,10 @@ pub const Page = struct {
         _ = w.PostMessageW(self.owner_hwnd, w.WM_NCLBUTTONDOWN, @intCast(w.HTCAPTION), 0);
     }
 
+    pub const fileDragGesture = file_drag.gesture;
+    pub const startFileDrag = file_drag.start;
+    pub const invalidateFileDragGesture = file_drag.invalidate;
+
     /// Runs `js` as a statement list, not as `__nanoui.receive(...)`: the
     /// app's own `--nanoui-eval`, once the document is there.
     pub fn runScript(self: *Page, js: []const u8) void {
@@ -318,6 +326,7 @@ pub const Page = struct {
         if (self.filter_blocked) return;
         self.downloads.cancelAll();
         if (self.drop_host) |d| d.onNavigate();
+        file_drag.invalidate(self);
         if (self.queue.dead) return;
         self.scope.clear(self.queue.gpa);
         if (self.webview == null) {
@@ -334,6 +343,7 @@ pub const Page = struct {
         try page_request.validate(req);
         self.downloads.cancelAll();
         if (self.drop_host) |d| d.onNavigate();
+        file_drag.invalidate(self);
         if (self.queue.dead) return error.NoPage;
         if (self.webview == null) return self.pending_req.submitRequest(self.queue.gpa, req);
         return nav.loadNow(Page, self, req);

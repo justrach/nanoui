@@ -163,7 +163,8 @@ pub fn build(b: *std.Build) void {
     for (examples ++ .{"presentation-probe"}) |name| {
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
-        if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
+        if (os != .macos and os != .windows and os != .linux and std.mem.eql(u8, name, "page-drag")) continue;
+        if (target.result.abi.isAndroid() and std.mem.eql(u8, name, "page-drag")) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
         // macOS and iOS, WebView2 on Windows, WebKitGTK on Linux.
         const has_pages = os == .macos or os == .ios or os == .windows or (os == .linux and !target.result.abi.isAndroid());
@@ -193,7 +194,7 @@ pub fn build(b: *std.Build) void {
         if (std.mem.eql(u8, name, "page-drop"))
             b.step("page-drop", "Build the inbound webview file drop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drag"))
-            b.step("page-drag", "Build the Finder file drag example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+            b.step("page-drag", "Build the prepared-file page drag example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         const run = b.addRunArtifact(exe);
         run.addPassthruArgs();
         b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} example", .{name})).dependOn(&run.step);
