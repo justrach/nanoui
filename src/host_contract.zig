@@ -95,13 +95,11 @@ pub const features = [_]Feature{
     .{
         .name = "on_open_urls",
         .kind = .options_field,
-        .ios = .{ .unsupported = 490 },
         .android = .{ .unsupported = 490 },
     },
     .{
         .name = "ctx",
         .kind = .options_field,
-        .ios = .{ .unsupported = 490 },
         .android = .{ .unsupported = 490 },
     },
     .{
@@ -368,11 +366,4 @@ test "known App methods are present on Linux source" {
     try std.testing.expect(hasPubFn(body, "registerGlobalShortcut"));
     try std.testing.expect(hasPubFn(body, "create"));
     try std.testing.expect(hasField(structBody(linux, "pub const Options = struct {"), "on_open_urls"));
-}
-
-test "iOS Options.on_open_urls is still missing (#490)" {
-    const expect_issue = @import("ui/expect_issue.zig");
-    const ios = @embedFile("ios/app.zig");
-    const missing = !hasField(structBody(ios, "pub const Options = struct {"), "on_open_urls");
-    try expect_issue.open(490, missing, "iOS Options.on_open_urls");
 }

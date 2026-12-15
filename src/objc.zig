@@ -165,6 +165,17 @@ pub fn fromNSURL(url: ?Object) []const u8 {
     return fromNSString(msg(?Object, path_url, "absoluteString", .{}));
 }
 
+/// The `absoluteString` of each NSURL in the NSArray `urls`, copied into `a`:
+/// the links `on_open_urls` is given (macOS, iOS).
+pub fn urlStrings(a: std.mem.Allocator, urls: Object) ![]const []const u8 {
+    const list = try a.alloc([]const u8, msg(NSUInteger, urls, "count", .{}));
+    for (list, 0..) |*s, i| {
+        const url = msg(Object, urls, "objectAtIndex:", .{@as(NSUInteger, i)});
+        s.* = try a.dupe(u8, fromNSString(msg(?Object, url, "absoluteString", .{})));
+    }
+    return list;
+}
+
 /// A method of a class defined at run time.
 pub const Method = struct {
     name: [:0]const u8,

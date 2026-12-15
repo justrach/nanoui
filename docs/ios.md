@@ -162,6 +162,44 @@ on Android false when no app takes the intent, on Linux whether `xdg-open`
 started.
 `ctx` is the caller's and must outlive the call to `done`.
 
+## Links that open the app
+
+Declare the app's schemes in Info.plist and take their links with
+`on_open_urls`, as on the desktop:
+
+```zig
+const bundle = nanoui.ios.app(b, exe, .{
+    .name = "Notes",
+    .id = "com.example.notes",
+    .info = "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key>" ++
+        "<array><string>notes</string></array></dict></array>",
+});
+
+const app = try nanoui.App.create(init, .{ .ctx = &state, .on_open_urls = State.open });
+
+fn open(ctx: ?*anyopaque, urls: []const []const u8) void {
+    const state: *State = @ptrCast(@alignCast(ctx.?));
+    for (urls) |url| state.route(url); // "notes://note/42"
+}
+```
+
+A link that launches the app arrives after its window is attached. Later
+links arrive while it runs, with or without a scene manifest. Each URL is
+its `absoluteString`, not percent-decoded. The callback runs on the main
+thread and borrows `urls` for the call. A widget's `widgetURL` arrives the
+same way. Universal links (`NSUserActivity`) do not.
+
+The `ios-open-urls` fixture opens a link in its own scheme and checks that it
+comes back once:
+
+```sh
+zig build $(sh tools/ios/zig-lib.sh) run-ios-open-urls -Dtarget=aarch64-ios-simulator -- --self-test
+```
+
+Without `--self-test` it shows the last link it got. Quit it and run
+`xcrun simctl openurl booted nanoui-open-urls-fixture://cold` to check a
+cold launch.
+
 ## Release debug symbols
 
 Use `ios.appWithSymbols` to get the bundle and its optional dSYM. Install the
