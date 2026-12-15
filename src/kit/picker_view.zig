@@ -80,6 +80,12 @@ pub const Session = struct {
     /// Last `asked` reported as `Event.query`.
     emitted: u64 = 0,
     opens: u32 = 0,
+    /// Where the pointer was as `draw` last ran: only a move of it takes
+    /// the highlight, not rows coming under one at rest.
+    pointer: ui.Point = .{},
+    /// The highlight moved other than by the pointer: the list scrolls to it
+    /// once its row has been laid out.
+    reveal: bool = false,
 
     pub fn deinit(s: *Session) void {
         s.query.deinit();
@@ -93,6 +99,8 @@ pub const Session = struct {
         s.query.clear();
         s.active = null;
         s.composition = .{};
+        s.pointer = c.input.mouse;
+        s.reveal = false;
         s.asked +%= 1;
         s.query.focus();
         c.changed = true;
@@ -116,6 +124,10 @@ pub const Session = struct {
 pub fn draw(c: *ui.Context, s: *Session, provider: anytype, opts: Options) Event {
     var ev: Event = .none;
     const was_open = s.open;
+    // The pointer takes the highlight when it moves, but not in a frame of
+    // the keyboard's: it may have moved within a row since the last frame.
+    const pointing = !c.keyboard_modality and !std.meta.eql(s.pointer, c.input.mouse);
+    s.pointer = c.input.mouse;
     if (s.open) {
         const first = take(s, provider.poll(s.asked, s.query.text()));
         ev = intents(c, s, first, opts);
@@ -155,8 +167,16 @@ pub fn draw(c: *ui.Context, s: *Session, provider: anytype, opts: Options) Event
 
     kit.separator(c, .{});
     const offer = take(s, provider.poll(s.asked, s.query.text()));
-    body(c, s, offer, opts, &ev);
+    body(c, s, offer, opts, pointing, &ev);
     if (opts.footer) footer(c);
+    // A press on the card off the field (a row that stays, the footer) leaves
+    // the keyboard with the field.
+    if (s.open and c.input.pressed and c.focus == 0 and
+        std.mem.findScalar(u64, c.hot_path.items, c.node(panel.index).id) != null)
+    {
+        s.query.focus();
+        c.changed = true;
+    }
     if (s.emitted != s.asked) {
         s.emitted = s.asked;
         if (ev == .none) ev = .{ .query = .{ .revision = s.asked, .text = s.query.text() } };
@@ -186,10 +206,12 @@ fn intents(c: *ui.Context, s: *Session, offer: Offer, opts: Options) Event {
         },
         .next => {
             _ = picker.step(&s.active, ids, .next, .wrap);
+            s.reveal = true;
             c.changed = true;
         },
         .previous => {
             _ = picker.step(&s.active, ids, .previous, .wrap);
+            s.reveal = true;
             c.changed = true;
         },
         .activate => {
@@ -254,7 +276,7 @@ fn chrome(c: *ui.Context, s: *Session, opts: Options) ?ui.Div {
         .clip().occlude().motion(f);
 }
 
-fn body(c: *ui.Context, s: *Session, offer: Offer, opts: Options, ev: *Event) void {
+fn body(c: *ui.Context, s: *Session, offer: Offer, opts: Options, pointing: bool, ev: *Event) void {
     const th = c.theme;
     if (offer.phase == .failed) {
         message(c, offer.error_message);
@@ -276,17 +298,20 @@ fn body(c: *ui.Context, s: *Session, offer: Offer, opts: Options, ev: *Event) vo
         return;
     }
 
-    _ = picker.reconcile(&s.active, idList(c, items), .first);
+    // A new query's first row may be above where the list is scrolled to.
+    if (picker.reconcile(&s.active, idList(c, items), .first)) s.reveal = true;
     ui.key(c, c.print("{s}-list-{d}", .{ opts.id, s.opens }));
-    const list = ui.div(c).column().wFull().maxH(opts.max_list_height).scrollY().p(6).gap(2);
+    const list = ui.div(c).column().wFull().maxH(opts.max_list_height).scrollY().p(list_pad).gap(2);
     defer list.end();
     ui.access.describe(c, list.index, .{ .role = .listbox, .label = opts.list_label });
     ui.access.controls(c, s.query.last_id, c.node(list.index).id);
 
+    var spot: ?Spot = null;
     var prev_group: []const u8 = "";
     for (items, 0..) |item, i| {
+        var top: ?u64 = null;
         if (item.group.len > 0 and !std.mem.eql(u8, item.group, prev_group)) {
-            heading(c, item.group);
+            top = heading(c, item.group);
             prev_group = item.group;
         }
         picker.rowKey(c, offer.revision, item.id);
@@ -294,6 +319,8 @@ fn body(c: *ui.Context, s: *Session, offer: Offer, opts: Options, ev: *Event) vo
         var row = ui.div(c).row().wFull().px(10).py(8).gap(10).rounded(8).itemsCenter().control();
         row = if (hot) row.bg(th.accent.alpha(0.14)) else row.hover(th.surface_hover);
         defer row.end();
+        const row_id = c.node(row.index).id;
+        if (hot) spot = .{ .top = top orelse row_id, .row = row_id };
         ui.access.describe(c, row.index, .{
             .role = .option,
             .label = item.label,
@@ -304,7 +331,11 @@ fn body(c: *ui.Context, s: *Session, offer: Offer, opts: Options, ev: *Event) vo
             .set_size = @intCast(items.len),
         });
         const it = row.interaction();
-        if (it.hovered) s.active = item.id;
+        if (pointing and it.hovered and !hot) {
+            s.active = item.id;
+            // Drawn in this frame: no other need follow.
+            c.changed = true;
+        }
         if (row.clicked() and item.enabled) {
             ui.access.announce(c, item.label);
             ev.* = .{ .activate = item.id };
@@ -322,13 +353,42 @@ fn body(c: *ui.Context, s: *Session, offer: Offer, opts: Options, ev: *Event) vo
         if (item.shortcut.len > 0) kit.kbd(c, item.shortcut);
         if (!item.enabled) c.node(row.index).style.opacity = 0.5;
     }
+    if (s.reveal) if (spot) |at| {
+        if (scrollTo(c, c.node(list.index).id, c.node(list.index + 1).id, at)) s.reveal = false else c.animationFrame();
+    };
 }
 
-fn heading(c: *ui.Context, name: []const u8) void {
+/// The space round the rows in the list.
+const list_pad = 6;
+
+/// The highlighted row, and the box its view starts at: its group's heading
+/// when it is the first of one.
+const Spot = struct { top: u64, row: u64 };
+
+/// Scrolls `list` the least that shows `at` whole. Places are from the
+/// list's first box, so they hold wherever it was scrolled to as last laid
+/// out. False when a box hasn't been laid out yet.
+fn scrollTo(c: *ui.Context, list: u64, first: u64, at: Spot) bool {
+    const view = c.rects.get(list) orelse return false;
+    const origin = c.rects.get(first) orelse return false;
+    const top = c.rects.get(at.top) orelse return false;
+    const row = c.rects.get(at.row) orelse return false;
+    const from = top.y - origin.y;
+    const to = row.y + row.h - origin.y + 2 * list_pad;
+    const now = ui.scrollOffset(c, list, .y);
+    if (from < now) {
+        ui.setScrollOffset(c, list, .y, from);
+    } else if (to > now + view.h) ui.setScrollOffset(c, list, .y, to - view.h);
+    return true;
+}
+
+/// A group's heading; its box's id.
+fn heading(c: *ui.Context, name: []const u8) u64 {
     const head = ui.div(c).row().wFull().px(10).pt(8).pb(2);
     defer head.end();
     ui.access.describe(c, head.index, .{ .role = .static_text, .label = name, .header = true, .level = 3 });
     ui.text(c, name, .{ .size = 11, .weight = .semibold, .color = c.theme.muted });
+    return c.node(head.index).id;
 }
 
 fn message(c: *ui.Context, text: []const u8) void {

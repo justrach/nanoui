@@ -144,3 +144,28 @@ test "a picture decoded off the UI thread draws through .pixels as ui.image draw
         try testing.expectEqualSlices(u8, want.bytes, got.bytes);
     }
 }
+
+/// Headers alone, of a picture 30000 pixels on a side: what nanoui's PNG
+/// decoder reads, and a BMP, whose size ImageIO takes from so little.
+const huge_png = "\x89PNG\r\n\x1a\n" ++ "\x00\x00\x00\x0dIHDR" ++ "\x00\x00\x75\x30\x00\x00\x75\x30" ++ "\x08\x06\x00\x00\x00" ++ zeros(4);
+const huge_bmp = "BM\x3a\x00\x00\x00\x00\x00\x00\x00\x36\x00\x00\x00" ++ "\x28\x00\x00\x00" ++ "\x30\x75\x00\x00\x30\x75\x00\x00" ++ "\x01\x00\x18\x00" ++ zeros(28);
+
+fn zeros(comptime n: usize) [n]u8 {
+    return @splat(0);
+}
+
+test "ui.decodeImage refuses bytes that are no picture, whatever side is asked" {
+    for ([_][]const u8{ "", "not a picture at all, only words", "\x89PNG\r\n\x1a\n" ++ zeros(40) }) |bytes|
+        for ([_]u32{ 0, 64, std.math.maxInt(u32) }) |side| {
+            if (ui.decodeImage(testing.allocator, bytes, side)) |d| {
+                d.deinit(testing.allocator);
+                return error.TestUnexpectedResult;
+            } else |_| {}
+        };
+}
+
+test "ui.decodeImage refuses a picture over 64 megapixels by its header" {
+    const bytes: []const u8 = if (ui.portable) huge_png else huge_bmp;
+    for ([_]u32{ 64, std.math.maxInt(u32) }) |side|
+        try testing.expectError(error.TooLarge, ui.decodeImage(testing.allocator, bytes, side));
+}

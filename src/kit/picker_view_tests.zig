@@ -424,3 +424,133 @@ test "listbox names, groups, match spans and reduced motion settle idle" {
     try testing.expectEqual(ui.access.Role.text_field, field.role);
     try testing.expect(field.controls != 0);
 }
+
+test "a press on a disabled row leaves the keyboard with the query field" {
+    var h: Host = .{};
+    var t: ui.Tester = undefined;
+    try setup(&h, &t);
+    defer {
+        t.deinit();
+        h.deinit();
+    }
+    try t.clickText("Choose collection");
+    t.frame();
+    try t.clickText("Design references");
+    try testing.expect(h.session.open and h.chosen == null);
+    try testing.expectEqual(h.session.query.last_id, t.ctx.focus);
+    t.typeText("M");
+    try testing.expectEqualStrings("M", h.session.query.text());
+}
+
+/// More rows than the list shows, filtered by the query.
+const Long = struct {
+    session: picker.Session = .{},
+    items: [names.len]Item = undefined,
+    chosen: ?Id = null,
+
+    const names = blk: {
+        @setEvalBranchQuota(20_000);
+        var all: [30][]const u8 = undefined;
+        for (&all, 0..) |*n, i| n.* = std.fmt.comptimePrint("Row {d:0>2}", .{i});
+        break :blk all;
+    };
+
+    pub fn poll(l: *Long, revision: u64, query: []const u8) Offer {
+        var n: usize = 0;
+        for (names, 0..) |name, i| if (std.mem.indexOf(u8, name, query) != null) {
+            l.items[n] = .{ .id = i, .label = name };
+            n += 1;
+        };
+        return .{ .revision = revision, .items = l.items[0..n] };
+    }
+
+    fn view(l: *Long, c: *ui.Context) void {
+        switch (picker.draw(c, &l.session, l, .{ .list_label = "Rows" })) {
+            .activate => |id| l.chosen = id,
+            else => {},
+        }
+    }
+
+    fn start(l: *Long, t: *ui.Tester) !void {
+        try t.init(testing.allocator, .init(l, Long.view), .{ .width = 420, .height = 520 });
+        t.ctx.reduced_motion = true;
+        l.open(t);
+    }
+
+    fn open(l: *Long, t: *ui.Tester) void {
+        l.session.show(&t.ctx);
+        t.settle(1);
+    }
+};
+
+test "a pointer at rest on the list does not undo the keyboard" {
+    var l: Long = .{};
+    defer l.session.deinit();
+    var t: ui.Tester = undefined;
+    try l.start(&t);
+    defer t.deinit();
+    try testing.expectEqual(@as(?Id, 0), l.session.active);
+    // A move takes the highlight, and the same frame shows it.
+    try t.hoverText("Row 04");
+    try testing.expectEqual(@as(?Id, 4), l.session.active);
+    try testing.expect((try accessible(&t, "Row 04")).selected);
+    try testing.expect(!(try accessible(&t, "Row 00")).selected);
+
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+    t.settle(1);
+    try testing.expectEqual(@as(?Id, 5), l.session.active);
+    // Moved within the row, which draws no frame of its own, before the key.
+    t.ctx.input.mouse.x += 2;
+    t.ctx.updateHot();
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+    t.settle(1);
+    try testing.expectEqual(@as(?Id, 6), l.session.active);
+
+    // A query's rows come under the pointer: its first stays the choice.
+    t.typeText("1");
+    t.settle(1);
+    try testing.expect(t.ctx.hot != 0);
+    try testing.expectEqual(@as(?Id, 1), l.session.active);
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter }));
+    try testing.expectEqual(@as(?Id, 1), l.chosen);
+    t.settle(1);
+
+    // So does the first row of a picker opened under it.
+    t.ctx.updateHot();
+    l.open(&t);
+    try testing.expectEqual(@as(?Id, 0), l.session.active);
+}
+
+fn expectInList(t: *ui.Tester, label: []const u8) !void {
+    const list = (try accessible(t, "Rows")).rect;
+    const r = t.findText(label) orelse return error.TextNotFound;
+    try testing.expect(r.y >= list.y and r.y + r.h <= list.y + list.h);
+}
+
+test "the list scrolls to the row the keyboard highlights" {
+    var l: Long = .{};
+    defer l.session.deinit();
+    var t: ui.Tester = undefined;
+    try l.start(&t);
+    defer t.deinit();
+    const list = (try accessible(&t, "Rows")).rect;
+    try testing.expect(t.findText("Row 29").?.y > list.y + list.h);
+    for (1..Long.names.len) |i| {
+        try testing.expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+        try testing.expectEqual(@as(?Id, i), l.session.active);
+        try expectInList(&t, Long.names[i]);
+    }
+    // Round to the first row, and back to the last.
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+    try expectInList(&t, "Row 00");
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.up }));
+    try expectInList(&t, "Row 29");
+    for (0..12) |_| try testing.expect(t.shortcut(.{ .key = ui.Shortcut.up }));
+    try expectInList(&t, "Row 17");
+    // A query starts from its first row, and the list comes to rest.
+    t.typeText("Row");
+    t.settle(1);
+    try testing.expectEqual(@as(?Id, 0), l.session.active);
+    try expectInList(&t, "Row 00");
+    try testing.expect(!t.ctx.animating);
+}

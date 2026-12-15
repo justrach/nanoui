@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");
 const Misses = @import("icon_set.zig").Misses;
+const sprite = @import("icon_set.zig").sprite;
 
 /// Ink over the whole grid: any pixel of the icon's box shows its color.
 const solid = [_]ui.icons.Op{.{ .solid = .{ 0, 0, 24, 24, 0 } }};
@@ -187,4 +188,32 @@ test "a set rebuilt in new memory each frame reuses the icons it drew" {
     const kept = t.ctx.text.atlas.symbols.count();
     for (0..5) |_| t.frame();
     try testing.expectEqual(kept, t.ctx.text.atlas.symbols.count());
+}
+
+/// Icons at no size: the app's, nanoui's (or an SF Symbol) and an unknown one.
+const Sizeless = struct {
+    fn view(_: *Sizeless, c: *ui.Context) void {
+        ui.row(c, .{});
+        defer ui.end(c);
+        for ([_][]const u8{ "app.box", "app.mark", "plus", "app.unknown" }) |name| ui.icon(c, name, .{ .size = 0 });
+    }
+};
+
+test "an icon of size 0 draws nothing and takes no room" {
+    ui.registerIcons(&app_icons, .{ .override_symbols = true });
+    defer ui.registerIcons(&.{}, .{});
+    var s: Sizeless = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Sizeless.view), .{ .width = 100, .height = 40 });
+    defer t.deinit();
+    t.frame();
+    var icons: usize = 0;
+    for (t.ctx.nodes.items) |n| if (n.content == .icon) {
+        icons += 1;
+        try testing.expectEqual(@as(f32, 0), n.rect.w);
+        try testing.expect(sprite(&t.ctx.text.atlas, n.content.icon.name, 0, 0) == null);
+    };
+    try testing.expectEqual(@as(usize, 4), icons);
+    // The atlas itself, asked past `sprite`.
+    try testing.expect(t.ctx.text.atlas.appIcon(1, .{ .ops = &solid }, 0, 0) == null);
 }

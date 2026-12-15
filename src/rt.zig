@@ -36,6 +36,7 @@ comptime {
         @export(&nanoui_rt_set_font_smoothing, .{ .name = "nanoui_rt_set_font_smoothing" });
         @export(&nanoui_rt_set_inline_predictions, .{ .name = "nanoui_rt_set_inline_predictions" });
         @export(&nanoui_rt_suspend_menu_key_equivalents, .{ .name = "nanoui_rt_suspend_menu_key_equivalents" });
+        @export(&nanoui_rt_register_icons, .{ .name = "nanoui_rt_register_icons" });
     }
 }
 
@@ -74,7 +75,8 @@ fn nanoui_rt_panic(ptr: [*]const u8, len: usize, addr: usize, has_addr: u8) call
 
 // The app's settings that live in globals: this library's copy of each is
 // its own, so the app's setter forwards here as well (`ui.setFontSmoothing`,
-// `ui.setInlinePredictions`, `ui.suspendMenuKeyEquivalents`).
+// `ui.setInlinePredictions`, `ui.suspendMenuKeyEquivalents`,
+// `ui.registerIcons`).
 fn nanoui_rt_set_font_smoothing(on: u8) callconv(.c) void {
     ui.setFontSmoothing(on != 0);
 }
@@ -85,6 +87,10 @@ fn nanoui_rt_set_inline_predictions(on: u8) callconv(.c) void {
 
 fn nanoui_rt_suspend_menu_key_equivalents(on: u8) callconv(.c) void {
     ui.suspendMenuKeyEquivalents(on != 0);
+}
+
+fn nanoui_rt_register_icons(set: *const []const ui.IconSource, opts: *const ui.IconSetOptions) callconv(.c) void {
+    ui.registerIcons(set.*, opts.*);
 }
 
 fn installSignalHandlers(options: nanoui.AppOptions) void {

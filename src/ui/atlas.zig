@@ -322,8 +322,9 @@ pub const Atlas = struct {
     }
 
     fn rasterizeArt(a: *Atlas, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
-        const dw = icon_set.side(point_size, a.scale) + 2 * pad;
-        if (dw > max_size) return null;
+        const side = icon_set.side(point_size, a.scale);
+        if (side == 0 or side > max_size - 2 * pad) return null;
+        const dw = side + 2 * pad;
         a.pixels.resize(a.gpa, dw * dw) catch return null;
         icon_set.coverage(a.gpa, art, dw, pad, weight, a.pixels.items) catch return null;
         const origin = a.allocate(dw, dw) orelse blk: {

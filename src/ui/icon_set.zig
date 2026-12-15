@@ -55,11 +55,22 @@ var misses: Misses = .{};
 
 /// Adds icons `ui.icon` draws by name on every platform, ahead of the
 /// built-in set, which names not here fall back to (found by a linear
-/// search). `set` is borrowed until the next call replaces it: register a
-/// constant array before the windows that use it, or give one each frame.
+/// search). `set`, its names and its art are borrowed until the next call
+/// replaces them, and every window draws from them: register a constant
+/// array before the windows. A set made again as it changes must outlive
+/// each window's frames, so not from one window's frame arena (`c.alloc()`),
+/// which goes when that window closes; give `&.{}` before freeing a set.
 pub fn register(set: []const IconSource, opts: Options) void {
     registered = set;
     override_symbols = opts.override_symbols;
+    // The runtime library (`rt.zig`) keeps its own copy, and the windows it
+    // lays out and paints read that one.
+    if (comptime @import("../rt.zig").enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_register_icons(set: *const []const IconSource, opts: *const Options) callconv(.c) void;
+        };
+        Ext.nanoui_rt_register_icons(&set, &opts);
+    }
 }
 
 fn find(name: []const u8) ?*const IconSource {
@@ -68,8 +79,9 @@ fn find(name: []const u8) ?*const IconSource {
 }
 
 /// The sprite `ui.icon` draws for `name`, or null for none (named once in
-/// a debug log).
+/// a debug log) and at no size (an icon growing from 0).
 pub fn sprite(atlas: *text.Atlas, name: []const u8, size: f32, weight: u8) ?text.Sprite {
+    if (!(size > 0)) return null;
     if (find(name)) |src| {
         // Where there are no SF Symbols, `symbol` is nanoui's line icon.
         if (!text.portable and !override_symbols)
