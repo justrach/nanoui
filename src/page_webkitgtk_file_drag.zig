@@ -255,7 +255,7 @@ fn begin4(state: *Session) !void {
     v4_api.gtk_window_set_decorated(win, 0);
     gtk.api.gtk_window_set_default_size(win, 1, 1);
     gtk.api.gtk_widget_set_opacity(win, 0);
-    gtk.v4api.gtk_widget_set_visible(win, 0);
+    gtk.api.gtk_widget_set_visible(win, 0);
     const source: *Widget = @ptrCast(common.g_object_ref_sink(@ptrCast(win)));
     state.source = source;
     v4_api.gtk_widget_realize(source);

@@ -87,6 +87,9 @@ fn fromLines(c: *Context, f: input.FocusedText, l: input.TextLines, style: types
         const x1 = lines_mod.caretX(c, f.text, style, line, @max(lo, hi));
         n = put(out, n, .{ .x = l.origin.x + x0, .y = lineY(l, k), .w = x1 - x0, .h = l.line_height });
     }
+    // Only a newline (or what a wrap dropped): where its line ends, not
+    // nothing, which a caller reads as a text with no lines.
+    if (n == 0) return fromLines(c, f, l, style, .{ .start = r.start, .end = r.start }, out);
     return n;
 }
 

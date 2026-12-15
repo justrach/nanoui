@@ -12,6 +12,7 @@
 //! decoration out, `announce` speaks.
 const std = @import("std");
 const types = @import("types.zig");
+const utf8 = @import("utf8.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const Theme = @import("theme.zig").Theme;
@@ -127,7 +128,7 @@ pub fn textScaleOf(category: []const u8) f32 {
 /// Speaks `message` after this frame (VoiceOver's announcement): a stop
 /// starred, a bus arriving. The last one in a frame wins.
 pub fn announce(c: *Context, message: []const u8) void {
-    const n = @min(message.len, c.access.announcement.len);
+    const n = utf8.floorBoundary(message, c.access.announcement.len);
     @memcpy(c.access.announcement[0..n], message[0..n]);
     c.access.announcement_len = n;
 }

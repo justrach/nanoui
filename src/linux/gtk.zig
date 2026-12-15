@@ -108,6 +108,8 @@ pub const Api = struct {
     // GDK.
     gdk_keyval_to_unicode: *const fn (keyval: c_uint) callconv(.c) u32,
     gdk_display_get_default: *const fn () callconv(.c) ?*anyopaque,
+    gdk_display_get_default_seat: *const fn (display: *anyopaque) callconv(.c) *anyopaque,
+    gdk_seat_get_pointer: *const fn (seat: *anyopaque) callconv(.c) ?*anyopaque,
     gdk_event_get_event_type: *const fn (e: *Event) callconv(.c) c_int,
     gdk_event_get_device: *const fn (e: *Event) callconv(.c) ?*anyopaque,
     gdk_event_get_time: *const fn (e: *Event) callconv(.c) u32,

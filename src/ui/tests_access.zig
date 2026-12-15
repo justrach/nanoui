@@ -130,6 +130,21 @@ test "announce keeps the last message of a frame" {
     try testing.expectEqualStrings("Stop starred", t.ctx.access.announcement[0..t.ctx.access.announcement_len]);
 }
 
+test "an announcement too long to keep is cut between characters" {
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&p, Page.view), .{});
+    defer t.deinit();
+    const room = t.ctx.access.announcement.len;
+    var long: [t.ctx.access.announcement.len + 8]u8 = @splat('a');
+    // "é" across the end of the room.
+    long[room - 1] = 0xc3;
+    long[room] = 0xa9;
+    access.announce(&t.ctx, &long);
+    try testing.expectEqual(room - 1, t.ctx.access.announcement_len);
+    try testing.expect(std.unicode.utf8ValidateSlice(t.ctx.access.announcement[0..t.ctx.access.announcement_len]));
+}
+
 const Volume = struct {
     v: f32 = 0.5,
     fn view(s: *Volume, c: *ui.Context) void {

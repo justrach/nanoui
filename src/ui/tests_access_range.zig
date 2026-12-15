@@ -116,6 +116,22 @@ test "rangeRects gives an empty range the caret's place" {
     try near(f.caret_rect.w, out[0].w);
 }
 
+test "rangeRects gives a range of only a newline the end of its line" {
+    var s: Field = .{};
+    defer s.buf.deinit();
+    s.buf.set("ab\ncd");
+    s.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Field.view), .{ .width = 240, .height = 200 });
+    defer t.deinit();
+    const ends = selectEnds(&t, &s, 0, 2);
+    var out: [2]types.Rect = undefined;
+    try testing.expectEqual(@as(usize, 1), ar.rangeRects(&t.ctx, s.buf.last_id, .{ .start = 2, .end = 3 }, &out));
+    try near(ends[1].x, out[0].x);
+    try near(ends[1].y, out[0].y);
+    try near(ends[1].h, out[0].h);
+}
+
 test "rangeRects counts the lines out cannot hold and knows only the focused text" {
     var s: Field = .{};
     defer s.buf.deinit();
