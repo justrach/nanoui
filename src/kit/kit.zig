@@ -72,8 +72,9 @@ pub const sheet = dialog_mod.sheet;
 
 pub const Toaster = @import("toast.zig").Toaster;
 
-/// Picker behaviour without presentation: stable-id highlight, row keys,
-/// an input-method guard and key intents (`kit.picker.step`, `keys`).
+/// Picker behaviour (`step`, `keys`) and the drawn overlay (`Session`,
+/// `draw`): a provider's `poll` supplies rows; the view owns the query,
+/// keyboard, empty/loading/error states, and listbox semantics.
 pub const picker = @import("picker.zig");
 
 const nav = @import("nav.zig");
