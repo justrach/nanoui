@@ -486,6 +486,7 @@ test {
     _ = @import("tests_truncate.zig");
     _ = @import("tests_measure_text.zig");
     _ = @import("tests_focus_id.zig");
+    _ = @import("tests_field_label.zig");
     if (@import("dwrite.zig").enabled) _ = @import("tests_dwrite.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_texture.zig");
