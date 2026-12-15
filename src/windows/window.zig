@@ -302,6 +302,7 @@ pub const Window = struct {
             self.destroyNow();
             return 0;
         }
+        if (msg == w.WM_SIZE) show_mod.sized(self, wp);
         if (self.caption) |*bar| bar.changed(self, msg);
         // A title bar the app draws: the frame's messages (`chrome.zig`).
         if (chrome.chromeless(self)) if (chrome.handle(self, hwnd, msg, wp, lp)) |r| return r;

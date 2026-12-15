@@ -223,7 +223,10 @@ pub const Window = struct {
         if (self.closed) return;
         self.closed = true;
         self.drag.detach();
+        // GTK 4 has already let go of the buttons: `on_close` may still call
+        // `setResizable` or `setFullScreen`, which must not reach them.
         if (self.controls) |*controls| controls.stop();
+        self.controls = null;
         @import("window_timer.zig").close(self);
         self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);

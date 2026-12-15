@@ -14,6 +14,8 @@ pub fn minimize(self: *Window) void {
 
 pub fn zoom(self: *Window) void {
     const h = self.hwnd orelse return;
+    // Full screen is a maximized window here: restoring it leaves both.
+    if (self.full_screen) return self.setFullScreen(false);
     _ = w.ShowWindow(h, if (w.IsZoomed(h) != 0) 9 else 3);
     self.onFullscreen();
 }
@@ -40,12 +42,29 @@ pub fn isFullScreen(self: *Window) bool {
 
 pub fn setFullScreen(self: *Window, on: bool) void {
     self.full_screen = on;
+    captionRoom(self);
+    if (self.hwnd) |h| _ = w.ShowWindow(h, if (on) 3 else 9);
+    self.onFullscreen();
+}
+
+/// The window buttons go in full screen and come back after it, and the
+/// view or the page hears how much room they take.
+fn captionRoom(self: *Window) void {
     if (self.caption) |*bar| {
         bar.layout(self);
         if (self.page) |p| if (p.queue.dom_ready) buttons.sendInsets(p);
     }
     if (self.auto_caption) self.redraw();
-    if (self.hwnd) |h| _ = w.ShowWindow(h, if (on) 3 else 9);
+}
+
+/// A WM_SIZE: the user can restore a full-screen window too (a double click
+/// on the title bar, Win+Down, dragging it off the top), and then it has
+/// left full screen as surely as by `setFullScreen(false)`.
+pub fn sized(self: *Window, kind: w.WPARAM) void {
+    const size_restored = 0;
+    if (!self.full_screen or kind != size_restored) return;
+    self.full_screen = false;
+    captionRoom(self);
     self.onFullscreen();
 }
 

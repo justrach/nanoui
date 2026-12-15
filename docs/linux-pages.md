@@ -99,6 +99,9 @@ this mode. In `examples/frameless`, set **Title bar** to **Hidden** and
 leave the bar empty. Turning **Frameless** on sets `decorations = false`,
 removing the frame and resize edges too.
 
+Up to 0.15, `.hidden` was ignored on Linux. What an existing app has to
+change is in [Upgrading from 0.15](windows-pages.md#upgrading-from-015).
+
 ## Downloads
 
 `PageOptions.download` works as it does on macOS: `should_download` may

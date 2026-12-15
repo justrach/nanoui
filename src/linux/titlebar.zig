@@ -75,11 +75,11 @@ pub const Controls = struct {
 
     fn changed(_: *anyopaque, _: *anyopaque, data: ?*anyopaque) callconv(.c) void {
         const window: *Window = @ptrCast(@alignCast(data));
-        window.controls.?.update(window);
+        if (window.controls) |*controls| controls.update(window);
     }
 
     fn directionChanged(_: *gtk.Widget, _: c_int, window: *Window) callconv(.c) void {
-        window.controls.?.update(window);
+        if (window.controls) |*controls| controls.update(window);
     }
 
     pub fn update(self: *Controls, window: *Window) void {
@@ -187,15 +187,25 @@ fn sideLayout(buf: *[32]u8, side: []const u8, end: bool) [:0]const u8 {
     return buf[0..n :0];
 }
 
+/// Whether the press is the title bar's, not the view's. A double click
+/// zooms a resizable window with a title bar the app draws. Anywhere else
+/// (a borderless window's `window_drag` box) it is the box's own.
 pub fn press(s: *Surface, double: bool) bool {
     const win = s.window;
     const c = &s.ctx;
-    s.caption = !win.full_screen and c.framePartAt(c.input.mouse, win.title_band) == .caption;
+    const part = if (win.full_screen) .client else c.framePartAt(c.input.mouse, win.title_band);
+    const zooms = win.title_band and gtk.api.gtk_window_get_resizable(win.gtkwindow.?) != 0;
+    const again = double or c.input.click_count > 1;
+    const took_press = s.caption;
+    s.caption = part == .caption and (zooms or !again);
     if (!s.caption or double) win.drag.cancel();
-    if (!s.caption) return false;
-    if (double) {
-        if (gtk.api.gtk_window_get_resizable(win.gtkwindow.?) != 0) win.zoom();
-    } else win.drag.request(win);
+    if (!s.caption) {
+        // GTK 3 sent this press once already, as a single one, and the title
+        // bar took it: the box needs it before it can see the double click.
+        if (!gtk.v4 and again and took_press) c.pointerDown();
+        return false;
+    }
+    if (double) win.zoom() else win.drag.request(win);
     return true;
 }
 

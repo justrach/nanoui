@@ -67,7 +67,7 @@ pub fn view(g: anytype, c: *ui.Context) void {
     const root = ui.div(c).sizeFull().clip().bg(canvas(th));
     defer root.end();
     // Keep the scrolling list and the pushed page below the caption buttons.
-    if (@import("builtin").os.tag == .windows and c.title_bar_insets.top > 0) {
+    if (c.title_bar_insets.top > 0) {
         c.title_bar_height = c.title_bar_insets.top;
         _ = root.pt(c.title_bar_height);
     }

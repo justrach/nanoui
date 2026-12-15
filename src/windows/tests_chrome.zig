@@ -35,6 +35,7 @@ fn makeApp(gpa: std.mem.Allocator) !*App {
 const Bar = struct {
     max_hovered: bool = false,
     max_clicks: u32 = 0,
+    doubles: u32 = 0,
     content_id: u64 = 0,
     fn view(s: *Bar, c: *ui.Context) void {
         const root = c.open(.{ .direction = .column, .width = .fill, .height = .fill }, null);
@@ -44,7 +45,7 @@ const Bar = struct {
             _ = c.open(.{ .direction = .row, .width = .fill, .height = .{ .px = 40 } }, null);
             defer c.end();
             const drag = c.open(.{ .width = .{ .px = 200 }, .height = .fill, .window_drag = true }, null);
-            _ = c.interact(drag, .{});
+            if (c.interact(drag, .{}).double_clicked) s.doubles += 1;
             c.end();
             const max = c.open(.{ .width = .{ .px = 40 }, .height = .fill, .window_maximize = true }, "max");
             const it = c.interact(max, .{});
@@ -492,6 +493,25 @@ test "native caption buttons share the view's frame" {
     var plain = opts;
     plain.title_bar = .default;
     try testing.expect(!(try app.newWindow(plain)).auto_caption);
+}
+
+test "a borderless window's drag box keeps its double click, and a restore leaves full screen" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const win = try app.newWindow(.{ .visible = false, .decorations = false, .content = .{ .view = .init(&bar, Bar.view) } });
+    const h = win.hwnd.?;
+    win.surface.?.buildFrame();
+    _ = w.SendMessageW(h, w.WM_LBUTTONDBLCLK, w.MK_LBUTTON, lparam(20, 20));
+    _ = w.SendMessageW(h, w.WM_LBUTTONUP, 0, lparam(20, 20));
+    try testing.expectEqual(1, bar.doubles);
+    try testing.expect(!win.isMaximized());
+    // SIZE_MINIMIZED and SIZE_MAXIMIZED keep it; SIZE_RESTORED ends it.
+    win.full_screen = true;
+    for ([_]w.WPARAM{ 1, 2, 0 }) |kind| {
+        _ = w.SendMessageW(h, w.WM_SIZE, kind, 0);
+        try testing.expectEqual(kind != 0, win.isFullScreen());
+    }
 }
 
 test "a snapshot's caption requests close and leaves the view alive for the next frame" {

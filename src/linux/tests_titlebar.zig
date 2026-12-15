@@ -78,8 +78,55 @@ test "hidden title bar follows GTK button placement, fullscreen and teardown" {
     layout(settings, ":close");
     try testing.expect(ctx.title_bar_insets.left > 0);
     try testing.expectEqual(0, ctx.title_bar_insets.right);
+    // GTK 4 drops the buttons before the window says it closed.
+    const Closed = struct {
+        fn run(ctx_: *anyopaque, closed: *@import("window.zig").Window) void {
+            const let_go: *bool = @ptrCast(@alignCast(ctx_));
+            let_go.* = closed.controls == null;
+        }
+    };
+    var let_go = false;
+    win.on_close = .{ .ctx = &let_go, .func = Closed.run };
     win.close();
+    try testing.expect(let_go);
     layout(settings, "close:");
+}
+
+const Handle = struct {
+    doubles: u32 = 0,
+    fn view(self: *Handle, c: *ui.Context) void {
+        const i = c.open(.{ .width = .fill, .height = .{ .px = 40 }, .window_drag = true }, null);
+        defer c.end();
+        if (c.interact(i, .{}).double_clicked) self.doubles += 1;
+    }
+};
+
+test "a borderless window's drag box keeps its double click and does not zoom" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var handle: Handle = .{};
+    const win = try app.newWindow(.{ .visible = false, .decorations = false, .content = .{ .view = .init(&handle, Handle.view) } });
+    const s = win.surface.?;
+    const saved = Moves.intercept();
+    defer saved.restore();
+    s.size = .{ .w = 300, .h = 200 };
+    s.frame();
+    s.pointerAt(20, 15, 0);
+    s.ctx.input.click_count = 1;
+    try testing.expect(titlebar.press(s, false));
+    surface.released(s);
+    // GTK 3 sends the regular second press before GDK_2BUTTON_PRESS.
+    if (!gtk.v4) try testing.expect(titlebar.press(s, false));
+    s.ctx.input.click_count = 2;
+    try testing.expect(!titlebar.press(s, true));
+    // `onPressed` follows on GTK 4; on GTK 3 the press is already in.
+    if (gtk.v4) s.ctx.pointerDown();
+    try testing.expect(s.ctx.input.down);
+    s.frame();
+    surface.released(s);
+    try testing.expectEqual(1, handle.doubles);
+    try testing.expect(!win.isMaximized());
+    try testing.expectEqual(0, Moves.count);
 }
 
 // Stand in for the window manager. The hidden window and an ordinary
