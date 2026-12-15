@@ -31,15 +31,26 @@ pub const Entry = struct {
     height: u32,
 };
 
-/// A picture decoded or copied and scaled down, kept so packing it again is a copy.
+/// A picture decoded or copied and scaled down, kept so packing it again is a
+/// copy (`ui.decodeImage` gives an app one). BGRA8, premultiplied, top row
+/// first, `w * 4` bytes a row.
 pub const Decoded = struct {
-    /// Its own size in pixels.
+    /// Its own size in pixels, upright.
     width: u32,
     height: u32,
     /// The scaled pixels, `w` × `h`.
     w: u32,
     h: u32,
     bgra: []u8,
+
+    /// The scaled pixels as `ui.image` takes them (`.source = .{ .pixels = ... }`).
+    pub fn pixels(d: Decoded) Source.Pixels {
+        return .{ .bgra = d.bgra, .width = d.w, .height = d.h };
+    }
+
+    pub fn deinit(d: Decoded, gpa: std.mem.Allocator) void {
+        gpa.free(d.bgra);
+    }
 };
 
 /// Where a picture comes from: encoded bytes, or pixels the app already has.

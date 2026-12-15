@@ -66,7 +66,10 @@ pub fn drawSvg(gpa: std.mem.Allocator, bytes: []const u8, spec: SvgSpec) !Decode
 
 const Raw = struct { width: u32, height: u32, bgra: []u8 };
 
-/// Decodes and scales a picture to keep.
+/// Decodes and scales a picture to keep, upright (EXIF orientation applied)
+/// and no larger than `side` pixels on its longer side. Safe on any thread
+/// (`ui.decodeImage`): ImageIO and CoreGraphics objects are made per call and
+/// the portable decoders keep no state. `gpa` is used from the calling thread.
 pub fn load(gpa: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
     if (!portable) {
         const f = try imageio.decodeFit(gpa, bytes, side);

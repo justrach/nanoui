@@ -203,6 +203,10 @@ pub const GradientStop = types.GradientStop;
 pub const ImageOptions = widgets.ImageOptions;
 /// Where a picture comes from: encoded bytes, or premultiplied BGRA pixels.
 pub const ImageSource = @import("images.zig").Source;
+/// Decodes a picture as `ui.image` does, on any thread: an app decodes on its
+/// worker and draws the result through `.pixels`.
+pub const decodeImage = @import("images_decode.zig").load;
+pub const DecodedImage = @import("images.zig").Decoded;
 pub const svg = widgets.svg;
 /// A font the app brings, found by family name (`Theme.font`, …).
 pub const registerFont = @import("font_registry.zig").register;
@@ -458,6 +462,7 @@ test {
     _ = @import("tests_images.zig");
     _ = @import("tests_images_scroll.zig");
     _ = @import("tests_images_room.zig");
+    _ = @import("tests_image_decode.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
     _ = @import("pacing.zig");
     _ = @import("svg.zig");
