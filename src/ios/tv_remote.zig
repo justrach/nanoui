@@ -230,11 +230,16 @@ fn asked(ptr: ?*anyopaque) callconv(.c) void {
     defer s.leave();
     if (s.dead) return;
     const f = s.ctx.focused_text orelse return;
+    const id = f.id;
     const gpa = s.gpa;
     const answer = @import("dialog.zig").editText(gpa, f.text, s.ctx.focused_password) catch return;
     const text = answer orelse return;
     defer gpa.free(text);
     if (s.dead) return;
+    // Frames ran while the alert was up: the answer is for the field that
+    // asked, so it is dropped if another field holds the focus now.
+    const now = s.ctx.focused_text orelse return;
+    if (now.id != id or s.ctx.focus != id) return;
     // One edit: the field's text replaced by what was typed.
     const ops = [_]ui.TextOp{ .{ .command = .select_all }, if (text.len > 0) .{ .insert = text } else .{ .command = .delete_backward } };
     @import("textinput.zig").apply(s, &ops);
