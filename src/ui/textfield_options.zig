@@ -15,6 +15,10 @@ pub const Options = struct {
     mono: bool = false,
     /// Shows bullets instead of the text, and keeps it off the clipboard.
     password: bool = false,
+    /// Underlines misspelled words while it has the keyboard, and tells
+    /// screen readers of them (checked on macOS). Off: for names, code and
+    /// command lines. The context menu offers guesses either way.
+    spelling: bool = false,
     /// Text that would follow what is typed, drawn faintly after it, as a
     /// shell's autosuggestion: → (or End) at the end of the text takes it.
     suggestion: []const u8 = "",

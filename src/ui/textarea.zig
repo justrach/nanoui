@@ -28,6 +28,10 @@ pub const AreaOptions = struct {
     caret_color: ?types.Color = null,
     /// The typed text's color (the theme's text when null).
     color: ?types.Color = null,
+    /// Underlines misspelled words while it has the keyboard, and tells
+    /// screen readers of them (checked on macOS). Off: for names, code and
+    /// command lines. The context menu offers guesses either way.
+    spelling: bool = false,
 };
 
 const lines_mod = @import("textfield_lines.zig");
@@ -390,7 +394,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     result.caret = e.caret;
     // A copy for the frame, as the text field's.
     const s = c.alloc().dupe(u8, buffer.text()) catch buffer.text();
-    const miss = if (focused) @import("text_spell.zig").forField(c, it.id, s, true) else &.{};
+    const miss = if (focused) @import("text_spell.zig").forField(c, it.id, s, opts.spelling) else &.{};
     const lines = linesOf(c, s, style, w);
     const shown: f32 = @floatFromInt(std.math.clamp(lines.len, opts.min_lines, @max(opts.min_lines, opts.max_lines)));
     const view_h = shown * lh;
@@ -457,6 +461,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
             .style = @import("textfield_lines.zig").drawn(style, opts.color orelse th.text),
             .lines = .{ .lines = lines, .origin = origin, .line_height = lh, .caret_line = cl },
+            .services = .{ .capabilities = .{ .mark_spelling = opts.spelling } },
             .misspellings = miss,
         };
     }

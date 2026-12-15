@@ -240,3 +240,177 @@ test "document: the accessibility tree still holds the editor and inline text is
     try testing.expectEqual(access.Role.text_field, els.items[0].role);
     try testing.expectEqualStrings("Notes", els.items[0].label);
 }
+
+/// An editor of a secret, which says so in one way, before or after it
+/// publishes its document.
+const Secret = struct {
+    const How = enum { described, described_around, focused_password, focused_capabilities, document_capabilities };
+    how: How,
+    document_first: bool,
+    box: u64 = 0,
+
+    fn publish(c: *ui.Context, index: u32, how: How) void {
+        access.document(c, index, .{
+            .paragraphs = &.{.{ .id = 7, .text = "hunter2" }},
+            .selection = .{ .anchor = .{ .paragraph = 7, .offset = 2 }, .caret = .{ .paragraph = 7, .offset = 5 } },
+            .services = .{ .capabilities = .{ .password = how == .document_capabilities } },
+        });
+    }
+
+    fn view(s: *Secret, c: *ui.Context) void {
+        const outer = ui.div(c).column();
+        defer outer.end();
+        const wrap = ui.div(c).column().p(8).w(200).h(40);
+        defer wrap.end();
+        s.box = wrap.id();
+        if (c.focus == 0) c.focus = wrap.id();
+        _ = c.interact(wrap.index, .{ .focusable = true, .text = true });
+        if (s.document_first) publish(c, wrap.index, s.how);
+        access.describe(c, wrap.index, .{ .role = .text_field, .label = "PIN", .value = "hunter2", .password = s.how == .described });
+        if (s.how == .described_around) access.describe(c, outer.index, .{ .role = .text_field, .label = "Login", .password = true });
+        c.focused_password = s.how == .focused_password;
+        c.focused_text = .{
+            .id = wrap.id(),
+            .text = "hunter2",
+            .caret = 5,
+            .anchor = 2,
+            .marked = null,
+            .caret_rect = .{ .h = 16 },
+            .services = .{ .capabilities = .{ .password = s.how == .focused_capabilities } },
+        };
+        if (!s.document_first) publish(c, wrap.index, s.how);
+    }
+};
+
+test "document: a password's is empty however the editor says it is one, before or after publishing" {
+    for (std.enums.values(Secret.How)) |how| for ([_]bool{ true, false }) |document_first| {
+        var ed: Secret = .{ .how = how, .document_first = document_first };
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&ed, Secret.view), .{ .width = 320, .height = 240 });
+        defer t.deinit();
+        try testing.expectEqual(@as(usize, 1), t.ctx.access.documents.len);
+        const doc = published(&t);
+        try testing.expectEqual(ed.box, doc.element_id);
+        try testing.expectEqual(@as(usize, 0), doc.paragraphs.len);
+        try testing.expectEqual(@as(u64, 0), doc.selection.anchor.paragraph);
+        try testing.expectEqual(@as(usize, 0), doc.selection.anchor.offset);
+        try testing.expectEqual(@as(usize, 0), doc.selection.caret.offset);
+        try testing.expect(doc.services.capabilities.password);
+
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var els: std.ArrayList(access.Element) = .empty;
+        try access.tree(&t.ctx, arena.allocator(), &els);
+        try testing.expectEqual(@as(usize, 1), els.items.len);
+        try testing.expect(els.items[0].password);
+        if (how != .described_around) {
+            try testing.expectEqualStrings("PIN", els.items[0].label);
+            try testing.expectEqualStrings("", els.items[0].value);
+        }
+    };
+}
+
+test "document: an editor keeps the name it is given after publishing, and one given none is still an element" {
+    const S = struct {
+        named: bool,
+        fn view(s: *@This(), c: *ui.Context) void {
+            const box = ui.div(c).w(200).h(40);
+            defer box.end();
+            access.document(c, box.index, .{
+                .paragraphs = &.{.{ .id = 1, .text = "One" }},
+                .selection = .{ .anchor = .{ .paragraph = 1, .offset = 1 }, .caret = .{ .paragraph = 1, .offset = 1 } },
+            });
+            if (s.named) access.describe(c, box.index, .{ .role = .text_field, .label = "Notes" });
+        }
+    };
+    for ([_]bool{ true, false }) |named| {
+        var s: S = .{ .named = named };
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, S.view), .{});
+        defer t.deinit();
+        try testing.expectEqualStrings("One", published(&t).paragraphs[0].text);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        var els: std.ArrayList(access.Element) = .empty;
+        try access.tree(&t.ctx, arena.allocator(), &els);
+        try testing.expectEqual(@as(usize, 1), els.items.len);
+        try testing.expectEqual(access.Role.text_field, els.items[0].role);
+        try testing.expectEqualStrings(if (named) "Notes" else "", els.items[0].label);
+    }
+}
+
+test "document: a long one is published whole, its caret where it is" {
+    const S = struct {
+        first: usize = 1,
+        fn view(s: *@This(), c: *ui.Context) void {
+            const box = ui.div(c).w(200).h(40);
+            defer box.end();
+            var paras: [600]doc_mod.Paragraph = undefined;
+            for (&paras, s.first..) |*p, id| p.* = .{ .id = id, .text = "Paragraph" };
+            access.document(c, box.index, .{
+                .paragraphs = &paras,
+                .selection = .{ .anchor = .{ .paragraph = 580, .offset = 2 }, .caret = .{ .paragraph = 590, .offset = 4 } },
+            });
+        }
+    };
+    var s: S = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, S.view), .{});
+    defer t.deinit();
+    const doc = published(&t);
+    try testing.expectEqual(@as(usize, 600), doc.paragraphs.len);
+    try testing.expectEqual(doc_mod.Position{ .paragraph = 590, .offset = 4 }, doc.selection.caret);
+    // Room for fewer spans than it covers: as many as were written.
+    var out: [3]doc_mod.Span = undefined;
+    const n = doc_mod.spans(doc, doc.selection, &out);
+    try testing.expectEqual(@as(usize, 3), n);
+    try testing.expectEqual(@as(u64, 582), out[0..n][2].id);
+}
+
+test "document: a text cut short inside a character ends at its end" {
+    const paras = [_]doc_mod.Paragraph{.{ .id = 1, .text = "a\xf0\x9f" }};
+    const at: doc_mod.Position = .{ .paragraph = 1, .offset = 1 };
+    const doc: doc_mod.Document = .{ .element_id = 1, .paragraphs = &paras, .selection = .{ .anchor = at, .caret = at } };
+    try testing.expectEqual(@as(usize, 3), doc_mod.move(doc, at, .character, 1).offset);
+    try testing.expectEqual(@as(usize, 3), doc_mod.unitRange(doc, at, .character).end.offset);
+}
+
+test "document: a scroll builds the view when a document is published or a reader asks, else shifts the scene" {
+    const S = struct {
+        document: bool = false,
+        builds: usize = 0,
+        fn view(s: *@This(), c: *ui.Context) void {
+            s.builds += 1;
+            ui.scroll(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+            defer ui.end(c);
+            for (0..30) |i| {
+                ui.keyInt(c, i);
+                ui.row(c, .{ .width = .fill, .height = .{ .px = 24 } });
+                defer ui.end(c);
+                ui.textf(c, .{}, "Item {d}", .{i});
+                if (s.document and i == 2) access.document(c, c.stack.items[c.stack.items.len - 1], .{
+                    .paragraphs = &.{.{ .id = 1, .text = "One" }},
+                    .selection = .{ .anchor = .{ .paragraph = 1, .offset = 0 }, .caret = .{ .paragraph = 1, .offset = 0 } },
+                });
+            }
+        }
+    };
+    const Asks = enum { nothing, document, select, reveal };
+    for (std.enums.values(Asks)) |asks| {
+        var s: S = .{ .document = asks == .document };
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, S.view), .{ .width = 240, .height = 160 });
+        defer t.deinit();
+        t.frame();
+        const before = s.builds;
+        switch (asks) {
+            .select => t.ctx.input.a11y_select = .{ .id = 1, .anchor_paragraph = 1, .anchor = 0, .caret_paragraph = 1, .caret = 0 },
+            .reveal => t.ctx.input.a11y_reveal = .{ .id = 1, .range = .{ .start = 0, .end = 1 } },
+            else => {},
+        }
+        t.scroll(100, 80, -28);
+        try testing.expectEqual(asks == .nothing, t.ctx.stats.retained);
+        try testing.expectEqual(asks != .nothing, s.builds > before);
+        try testing.expect(t.ctx.input.a11y_select == null and t.ctx.input.a11y_reveal == null);
+    }
+}

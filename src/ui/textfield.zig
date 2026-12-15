@@ -443,7 +443,8 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     const caret_shown = textedit.caretShown(c, e, focused, edited, result.vim_normal);
     // Copy before the app can move the buffer or the input method asks.
     const s = c.alloc().dupe(u8, buffer.text()) catch buffer.text();
-    const miss = if (focused and !opts.password) @import("text_spell.zig").forField(c, it.id, s, true) else &.{};
+    const marks = opts.spelling and !opts.password;
+    const miss = if (focused) @import("text_spell.zig").forField(c, it.id, s, marks) else &.{};
     if (multi) {
         const lines = lines_mod.layout(c, s, style, wrap_w);
         const rows: f32 = @floatFromInt(@max(1, @min(lines.len, opts.max_lines)));
@@ -469,6 +470,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
                 .ends = if (e.caret != e.anchor) lines_mod.ends(c, s, style, lines, @min(e.caret, e.anchor), @max(e.caret, e.anchor), r.x + pad_x, r.y + pad_y - e.scroll_y, lh_) else null,
                 .style = lines_mod.drawn(style, opts.color orelse th.text),
                 .lines = .{ .lines = lines, .origin = .{ .x = r.x + pad_x, .y = r.y + pad_y - e.scroll_y }, .line_height = lh_, .caret_line = d.line },
+                .services = .{ .capabilities = .{ .mark_spelling = marks } },
                 .misspellings = miss,
             };
         }
@@ -534,6 +536,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             .lines = if (opts.password) null else lines_mod.single(c, s, .{ .x = r.x + pad_x - e.scroll_x, .y = r.y + (r.h - lh) / 2 }, lh),
             // As `access_range` measures the published line.
             .ends = if (hi > lo) lines_mod.ends(c, shown, style, &.{.{ .start = 0, .end = shown.len, .stop = shown.len }}, shownIndex(s, opts.password, lo), shownIndex(s, opts.password, hi), r.x + pad_x - e.scroll_x, r.y + (r.h - lh) / 2, lh) else null,
+            .services = .{ .capabilities = .{ .mark_spelling = marks } },
             .misspellings = miss,
         };
         @import("text_spell.zig").underlineShown(c, shown, style, e.scroll_x, lh - 1.5, miss);

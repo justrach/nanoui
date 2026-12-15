@@ -129,10 +129,7 @@ pub fn publish(surface: *Surface) void {
         .announcement = ann,
         .selected_option = if (sel_change) |sc| sc.option else 0,
         .documents = surface.ctx.access.documents,
-        .misspellings = if (surface.ctx.focused_text) |f|
-            (if (surface.ctx.focused_password) &.{} else f.misspellings)
-        else
-            &.{},
+        .misspellings = @import("../ui/text_spell.zig").published(&surface.ctx),
     });
 }
 
@@ -175,6 +172,7 @@ fn freePaste() void {
 pub fn finishApply(surface: *Surface) void {
     surface.ctx.input.a11y_press = 0;
     surface.ctx.input.a11y_step = null;
+    surface.ctx.input.a11y_select = null;
     surface.ctx.input.ops = &.{};
     surface.ctx.input.ops_field = 0;
     freePaste();
@@ -201,7 +199,10 @@ pub fn apply(surface: *Surface) bool {
             .decrement => surface.ctx.a11yStep(element.id, -1),
             .set_selection, .copy, .cut, .paste, .select_all => {
                 if (queued.action == .set_selection and queued.action.set_selection.paragraph != 0) {
-                    return access_text.applyDocumentSelect(&surface.ctx, element.id, queued.action.set_selection);
+                    if (!access_text.applyDocumentSelect(&surface.ctx, element.id, queued.action.set_selection)) return false;
+                    // As below: what was being composed would land on the new selection.
+                    @import("keys.zig").cancelComposition(surface);
+                    return true;
                 }
                 const focused = surface.ctx.focused_text orelse return false;
                 if (focused.id != element.id) return false;

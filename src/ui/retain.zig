@@ -83,6 +83,9 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
     const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
     if (quiet or c.input.a11y_press != 0 or c.input.a11y_step != null or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
+    // A reader's request is the view's to answer, and a published document's
+    // rectangles are the view's too: shifting the scene would leave them behind.
+    if (c.input.a11y_select != null or c.input.a11y_reveal != null or c.access.documents.len > 0) return false;
     const moved = changedOffset(c) orelse return false;
     // Past the end, or past the pre-shaped skirt, build a fresh frame.
     if (@abs(moved.next - moved.base) > skirt) return false;

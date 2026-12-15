@@ -43,10 +43,14 @@ pub fn focusedId(c: *const Context) u64 {
 
 /// Gives the keyboard to the box with `id`, or to none with 0, as a click
 /// would: the focus ring shows as it did (`focus_indicated` is left as it
-/// is). A box not built this frame doesn't keep it.
+/// is). A box not built this frame doesn't keep it. The key or text that
+/// led to it is spent, as in `focusCycle`: the box doesn't take it too.
 pub fn focusId(c: *Context, id: u64) void {
     if (c.focus == id) return;
     c.focus = id;
+    c.input.key = null;
+    c.input.chars = "";
+    c.input.ops = &.{};
     c.focus_select_all = false;
     c.caret_moved_at = c.time;
     c.changed = true;
@@ -114,7 +118,8 @@ pub fn dropAt(c: *Context, index: u32) ?input.Drop {
 }
 
 /// Whether this press moves the window: a single click on a box with
-/// `window_drag` (a second one comes to it as a double click).
+/// `window_drag` (a second one comes to it as a double click, except in a
+/// title bar the app draws on Windows and GTK, where it zooms the window).
 pub fn startsWindowDrag(c: *const Context) bool {
     if (c.input.click_count != 1 or c.hot_index >= c.nodes.items.len) return false;
     const n = c.nodes.items[c.hot_index];
@@ -500,6 +505,7 @@ pub fn rebuild(c: *Context) void {
 
 pub fn finish(c: *Context) void {
     c.building = false;
+    @import("access_document.zig").seal(c);
     if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
     c.focus_is_text = c.focus != 0 and c.focused_text != null;
     std.mem.swap(std.ArrayList(u64), &c.last_focusable_ids, &c.focusable_ids);

@@ -28,6 +28,8 @@ publishes it with `ui.access.document(c, index, spec)`:
 
 - **Paragraphs** carry a stable `id` (survives inserts and reorders), UTF-8
   `text`, and a view-point `rect`. Document order is the slice order.
+  All of them are published, and their text is copied each build: of a very
+  long document, give the part around the view and the caret.
 - **Selection** is an anchor and a caret, each a `(paragraph id, UTF-8 offset)`,
   and may span paragraphs.
 - **`services`** is the existing `text_services.Callbacks` (`rect_for_range`,
@@ -45,7 +47,18 @@ by hosts:
   can reuse range geometry once #519 lands.
 
 Traversal (`character`, `word`, `line`, `paragraph`) is platform-free in
-`src/ui/access_document.zig`. A password field publishes no paragraph text.
+`src/ui/access_document.zig`.
+
+A password editor's document is published empty: no paragraphs, no selection,
+no geometry. Say it is one with `services.capabilities.password` (the
+document's or the focused text's), `describe(.password = true)` on the box or
+one around it, or `c.focused_password`; before or after `document`, as it is
+settled once the view is built. `c.focused_password` is only known of the box
+with the keyboard: an editor that publishes while unfocused needs one of the
+others.
+
+A scroll that would only shift the last scene builds the view while a document
+is published, so its rectangles follow.
 
 ## Picker selection announcements and semantics
 

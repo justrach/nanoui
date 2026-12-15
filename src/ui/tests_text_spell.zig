@@ -11,14 +11,16 @@ const Field = struct {
     buf: ui.TextBuffer = .{},
     words: []const []const u8 = &.{ "teh", "speling" },
     password: bool = false,
+    spelling: bool = true,
+    hook: bool = true,
     fn deinit(s: *@This()) void {
         s.buf.deinit();
     }
     fn view(s: *@This(), c: *ui.Context) void {
-        c.spell_check = spell.wordList(&s.words);
+        c.spell_check = if (s.hook) spell.wordList(&s.words) else .{};
         ui.column(c, .{ .padding = .all(8) });
         defer ui.end(c);
-        _ = ui.textField(c, &s.buf, .{ .password = s.password });
+        _ = ui.textField(c, &s.buf, .{ .password = s.password, .spelling = s.spelling });
     }
 };
 
@@ -87,6 +89,7 @@ test "spell: a text area publishes misspellings on each wrapped line" {
     const Area = struct {
         buf: ui.TextBuffer = .{},
         words: []const []const u8 = &.{"teh"},
+        spelling: bool = true,
         fn deinit(s: *@This()) void {
             s.buf.deinit();
         }
@@ -94,7 +97,7 @@ test "spell: a text area publishes misspellings on each wrapped line" {
             c.spell_check = spell.wordList(&s.words);
             ui.column(c, .{ .padding = .all(8) });
             defer ui.end(c);
-            _ = ui.textArea(c, &s.buf, .{ .min_lines = 2, .max_lines = 4 });
+            _ = ui.textArea(c, &s.buf, .{ .min_lines = 2, .max_lines = 4, .spelling = s.spelling });
         }
     };
     var st: Area = .{};
@@ -108,6 +111,13 @@ test "spell: a text area publishes misspellings on each wrapped line" {
     try testing.expectEqual(@as(usize, 1), f.misspellings.len);
     try testing.expectEqualStrings("teh", f.text[f.misspellings[0].start..f.misspellings[0].end]);
     try testing.expect(hasDanger(&t.ctx));
+    try testing.expect(f.services.capabilities.marksSpelling());
+
+    st.spelling = false;
+    t.frame();
+    try testing.expectEqual(@as(usize, 0), t.ctx.focused_text.?.misspellings.len);
+    try testing.expect(!t.ctx.focused_text.?.services.capabilities.marksSpelling());
+    try testing.expect(!hasDanger(&t.ctx));
 }
 
 test "spell: a custom editor publishes its own list; the hook does not replace it" {
@@ -167,6 +177,101 @@ test "spell: attach fills from the hook when the editor left the list empty" {
     const f = t.ctx.focused_text.?;
     try testing.expectEqual(@as(usize, 1), f.misspellings.len);
     try testing.expectEqualStrings("teh", f.text[f.misspellings[0].start..f.misspellings[0].end]);
+    // Attaching asks the host to check the text; an editor that doesn't isn't checked.
+    try testing.expect(f.services.capabilities.marksSpelling());
+    try testing.expect(!(ts.Capabilities{}).marksSpelling());
+}
+
+test "spell: a field that doesn't ask has no squiggles and isn't checked, though its menu offers guesses" {
+    var st: Field = .{ .spelling = false };
+    defer st.deinit();
+    st.buf.set("teh cat");
+    st.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&st, Field.view), .{ .width = 280, .height = 80 });
+    defer t.deinit();
+    const f = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 0), f.misspellings.len);
+    try testing.expect(!hasDanger(&t.ctx));
+    try testing.expect(!f.services.capabilities.marksSpelling());
+    try testing.expect(f.services.capabilities.allowsSpelling());
+    try testing.expect(!(ui.TextFieldOptions{}).spelling and !(ui.AreaOptions{}).spelling);
+}
+
+test "spell: squiggles stay on the words an edit leaves alone, and a check that finds others asks for a frame" {
+    var st: Field = .{ .hook = false };
+    defer st.deinit();
+    st.buf.set("teh cat speling");
+    st.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&st, Field.view), .{ .width = 280, .height = 80 });
+    defer t.deinit();
+    try testing.expect(!hasDanger(&t.ctx));
+
+    // The host's check, after the frame.
+    const found = [_]ts.ByteRange{ .{ .start = 0, .end = 3 }, .{ .start = 8, .end = 15 } };
+    t.ctx.frame_in = null;
+    spell.checked(&t.ctx, t.ctx.focused_text.?, &found);
+    try testing.expectEqual(@as(?f32, 0), t.ctx.frame_in);
+    t.frame();
+    try testing.expectEqual(@as(usize, 2), t.ctx.focused_text.?.misspellings.len);
+    try testing.expect(hasDanger(&t.ctx));
+    // The same again: nothing to draw.
+    t.ctx.frame_in = null;
+    spell.checked(&t.ctx, t.ctx.focused_text.?, &found);
+    try testing.expectEqual(@as(?f32, null), t.ctx.frame_in);
+
+    // An edit between them: both stay, the second where it is now.
+    st.buf.set("teh big cat speling");
+    t.frame();
+    var f = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 2), f.misspellings.len);
+    try testing.expectEqualStrings("teh", f.text[f.misspellings[0].start..f.misspellings[0].end]);
+    try testing.expectEqualStrings("speling", f.text[f.misspellings[1].start..f.misspellings[1].end]);
+
+    // The word being typed loses its own until it is checked.
+    st.buf.set("teh big cat spelings");
+    t.frame();
+    f = t.ctx.focused_text.?;
+    try testing.expectEqual(@as(usize, 1), f.misspellings.len);
+    try testing.expectEqual(@as(usize, 0), f.misspellings[0].start);
+}
+
+test "spell: a long text is checked near the caret, between words" {
+    const short = "teh cat";
+    try testing.expectEqual(ts.ByteRange{ .start = 0, .end = short.len }, spell.scanWindow(short, 3));
+
+    const gpa = testing.allocator;
+    const long = try gpa.alloc(u8, spell.max_scan * 4);
+    defer gpa.free(long);
+    for (long, 0..) |*b, i| b.* = if (i % 7 == 6) ' ' else 'a';
+    for ([_]usize{ 0, long.len / 2, long.len, long.len + 9 }) |caret| {
+        const w = spell.scanWindow(long, caret);
+        try testing.expect(w.len() <= spell.max_scan and w.len() > spell.max_scan - 16);
+        try testing.expect(w.start <= caret and @min(caret, long.len) <= w.end);
+        try testing.expect(w.start == 0 or long[w.start - 1] == ' ');
+        try testing.expect(w.end == long.len or long[w.end - 1] == ' ');
+    }
+    // One endless word, of characters of three bytes: cut at a character.
+    for (long, 0..) |*b, i| b.* = "\u{4e00}"[i % 3];
+    const w = spell.scanWindow(long[0 .. long.len - long.len % 3], long.len / 2);
+    try testing.expect(w.len() > 0 and w.validIn(long));
+}
+
+test "spell: a host is given none of a password's, however the editor says it is one" {
+    var ts_: ui.Tester = undefined;
+    var st: Field = .{};
+    defer st.deinit();
+    try ts_.init(testing.allocator, .init(&st, Field.view), .{});
+    defer ts_.deinit();
+    const c = &ts_.ctx;
+    c.focused_text = .{ .id = 1, .text = "teh", .caret = 0, .anchor = 0, .marked = null, .caret_rect = .{}, .misspellings = &.{.{ .start = 0, .end = 3 }} };
+    try testing.expectEqual(@as(usize, 1), spell.published(c).len);
+    c.focused_text.?.services.capabilities.password = true;
+    try testing.expectEqual(@as(usize, 0), spell.published(c).len);
+    c.focused_text.?.services.capabilities.password = false;
+    c.focused_password = true;
+    try testing.expectEqual(@as(usize, 0), spell.published(c).len);
 }
 
 test "spell: host cache is dropped when the text changes" {

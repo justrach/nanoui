@@ -5,6 +5,7 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const text_services = @import("text_services.zig");
+const text_spell = @import("text_spell.zig");
 const textinput = @import("textinput.zig");
 const wt_mac = @import("text_services_wt_mac.zig");
 const Surface = @import("surface.zig").Surface;
@@ -93,28 +94,53 @@ pub fn checkSpelling(s: *Surface, f: @import("input.zig").FocusedText, start_byt
     return .{ .start = bytes[0], .end = bytes[1] };
 }
 
+/// After a frame: checks the focused text if it asks (`mark_spelling`) and
+/// has changed since the last check.
 fn scanSpelling(s: *Surface) void {
-    const f = focusedOf(s) orelse {
-        s.ctx.spellings.clear();
-        return;
-    };
-    if (text_services.isPassword(f, s.ctx.focused_password) or !f.services.capabilities.allowsSpelling()) {
-        s.ctx.spellings.clear();
-        return;
-    }
-    if (s.ctx.spellings.has(f.id, f.text)) return;
-    const spell = @import("text_spell.zig");
-    var ranges: [spell.max_matches]text_services.ByteRange = undefined;
+    const c = &s.ctx;
+    const f = focusedOf(s) orelse return c.spellings.clear();
+    if (text_services.isPassword(f, c.focused_password) or !f.services.capabilities.marksSpelling()) return c.spellings.clear();
+    // A composition isn't words yet: checked when it is committed.
+    if (f.marked != null or c.spellings.has(f.id, f.text)) return;
+    var found: [text_spell.max_matches]text_services.ByteRange = undefined;
+    text_spell.checked(c, f, found[0..misspelled(s, f, null, &found)]);
+}
+
+/// The misspelled words of `f`'s text, into `out`: of a long text, those
+/// near the caret (`text_spell.scanWindow`). One NSString for them all.
+pub fn misspelled(s: *Surface, f: @import("input.zig").FocusedText, language_opt: ?[]const u8, out: []text_services.ByteRange) usize {
+    if (text_services.isPassword(f, s.ctx.focused_password) or !f.services.capabilities.allowsSpelling()) return 0;
+    const w = text_spell.scanWindow(f.text, f.caret);
+    const part = f.text[w.start..w.end];
+    // Offsets are counted in UTF-8: text that isn't has none to give.
+    if (part.len == 0 or !std.unicode.utf8ValidateSlice(part)) return 0;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const checker = spellChecker();
+    const tag = s.text_services.tagOf();
+    const lang = languageObj(checker, language_opt);
+    const str = objc.nsString(part);
+    const word_count: ?*objc.NSInteger = null;
     var n: usize = 0;
     var at: usize = 0;
-    while (n < ranges.len and at < f.text.len) {
-        const miss = checkSpelling(s, f, at, null) orelse break;
-        if (miss.end <= at) break;
-        ranges[n] = miss;
+    var at16: usize = 0;
+    while (n < out.len and at < part.len) {
+        const r = objc.msg(
+            NSRange,
+            checker,
+            "checkSpellingOfString:startingAt:language:wrap:inSpellDocumentWithTag:wordCount:",
+            .{ str, @as(objc.NSInteger, @intCast(at16)), lang, objc.NO, tag, word_count },
+        );
+        if (r.location == not_found or r.length == 0 or r.location < at16) break;
+        const start = at + cf.byteOffset(part[at..], @intCast(r.location - at16));
+        const end = start + cf.byteOffset(part[start..], @intCast(r.length));
+        if (end <= at) break;
+        out[n] = .{ .start = w.start + start, .end = w.start + end };
         n += 1;
-        at = miss.end;
+        at = end;
+        at16 = r.location + r.length;
     }
-    s.ctx.spellings.put(f.id, f.text, ranges[0..n]);
+    return n;
 }
 
 /// Returns up to `max` AppKit spell-check guesses for `range` in `f`.

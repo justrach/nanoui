@@ -10,14 +10,21 @@ const Two = struct {
     b: ui.TextBuffer = .{},
     show_a: bool = true,
     give: ?u64 = null,
+    /// Given at the top of the view, before the fields are built, on a key.
+    give_on_key: ?u64 = null,
+    submitted: bool = false,
 
     fn view(s: *Two, c: *ui.Context) void {
+        if (s.give_on_key) |id| if (c.input.key != null or c.input.chars.len > 0) {
+            c.focusId(id);
+            s.give_on_key = null;
+        };
         ui.column(c, .{ .gap = 8, .padding = .all(8) });
         defer ui.end(c);
         // Keyed, so the second keeps its id when the first goes.
         if (s.show_a) {
             ui.key(c, "first");
-            _ = ui.textField(c, &s.a, .{ .placeholder = "First" });
+            if (ui.textField(c, &s.a, .{ .placeholder = "First" }).submitted) s.submitted = true;
         }
         ui.key(c, "second");
         _ = ui.textField(c, &s.b, .{ .placeholder = "Second" });
@@ -108,4 +115,31 @@ test "giving the keyboard by id leaves the focus ring as it was: shown after Tab
     t.frame();
     try testing.expectEqual(s.b.last_id, t.ctx.focusedId());
     try testing.expect(!t.ctx.focus_indicated);
+}
+
+test "the key that gives the keyboard to a field isn't the field's too" {
+    var s: Two = .{};
+    defer s.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Two.view), .{});
+    defer t.deinit();
+    t.frame();
+    // Escape would make the field give the keyboard up, Return submit it.
+    for ([_]@import("context.zig").Key{ .escape, .enter }) |k| {
+        try t.clickText("Second");
+        s.give_on_key = s.a.last_id;
+        t.key(k);
+        try testing.expectEqual(s.a.last_id, t.ctx.focusedId());
+        try testing.expect(!s.submitted);
+    }
+    // A letter that goes to a field isn't typed in it.
+    try t.clickText("Second");
+    s.give_on_key = s.a.last_id;
+    t.ctx.input.chars = "/";
+    t.frame();
+    try testing.expectEqual(s.a.last_id, t.ctx.focusedId());
+    try testing.expectEqualStrings("", s.a.text());
+    // The next key is its own.
+    t.key(.enter);
+    try testing.expect(s.submitted);
 }

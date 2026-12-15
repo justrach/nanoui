@@ -25,7 +25,12 @@ pub const WritingToolsBehavior = enum(i8) {
 pub const Capabilities = struct {
     editable: bool = true,
     password: bool = false,
+    /// Guesses for the word under a context menu.
     spelling: bool = true,
+    /// The whole text is checked after it changes, for squiggles and screen
+    /// readers (`FocusedText.misspellings`). Off unless asked for: a
+    /// command line or a code view is not prose.
+    mark_spelling: bool = false,
     autocorrect: bool = false,
     lookup: bool = true,
     services: bool = true,
@@ -33,6 +38,10 @@ pub const Capabilities = struct {
 
     pub fn allowsSpelling(c: Capabilities) bool {
         return !c.password and c.editable and c.spelling;
+    }
+
+    pub fn marksSpelling(c: Capabilities) bool {
+        return c.mark_spelling and c.allowsSpelling();
     }
 
     pub fn allowsAutocorrect(c: Capabilities) bool {

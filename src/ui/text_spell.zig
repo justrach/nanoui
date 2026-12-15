@@ -3,7 +3,8 @@
 //!
 //! Built-in fields fill the list from `Context.spell_check` (a test hook)
 //! or from `Context.spellings` (a host's last check, tagged by element and
-//! text). Custom editors publish their own on `FocusedText.misspellings`.
+//! text), when their `spelling` option asks. Custom editors publish their
+//! own on `FocusedText.misspellings`, or call `attach`.
 const std = @import("std");
 const types = @import("types.zig");
 const utf8 = @import("utf8.zig");
@@ -14,6 +15,8 @@ const Context = ctx_mod.Context;
 
 pub const ByteRange = text_services.ByteRange;
 pub const max_matches: usize = 32;
+/// The most text a host checks after a change (`scanWindow`).
+pub const max_scan: usize = 16 * 1024;
 
 pub const Checker = struct {
     ctx: ?*anyopaque = null,
@@ -23,7 +26,10 @@ pub const Checker = struct {
 pub const Cache = struct {
     id: u64 = 0,
     hash: u64 = 0,
+    len: usize = 0,
     ranges: [max_matches]ByteRange = undefined,
+    /// The hash of each range's word, to find it again after an edit.
+    words: [max_matches]u64 = undefined,
     count: usize = 0,
     set: bool = false,
 
@@ -39,16 +45,67 @@ pub const Cache = struct {
     pub fn put(self: *Cache, id: u64, text: []const u8, src: []const ByteRange) void {
         self.id = id;
         self.hash = hashOf(text);
+        self.len = text.len;
         self.set = true;
         const n = @min(src.len, max_matches);
-        for (src[0..n], self.ranges[0..n]) |r, *dst| dst.* = r;
+        for (src[0..n], self.ranges[0..n], self.words[0..n]) |r, *dst, *word| {
+            dst.* = r.clampIn(text);
+            word.* = hashOf(text[dst.start..dst.end]);
+        }
         self.count = n;
+    }
+
+    /// The ranges as they are in `text`, into `out`: those checked, or after
+    /// an edit the words it left alone, where they are now, so squiggles
+    /// stay while a person types and the host has yet to check again.
+    pub fn carry(self: *const Cache, id: u64, text: []const u8, out: *[max_matches]ByteRange) usize {
+        if (!self.set or self.id != id) return 0;
+        if (self.has(id, text)) {
+            @memcpy(out[0..self.count], self.ranges[0..self.count]);
+            return self.count;
+        }
+        var n: usize = 0;
+        for (self.ranges[0..self.count], self.words[0..self.count]) |r, word| {
+            // Before the edit a word is where it was; after it, as far from the end.
+            const moved: ByteRange = .{ .start = (r.start + text.len) -| self.len, .end = (r.end + text.len) -| self.len };
+            const at = if (isWord(text, r, word)) r else if (isWord(text, moved, word)) moved else continue;
+            out[n] = at;
+            n += 1;
+        }
+        return n;
     }
 
     pub fn clear(self: *Cache) void {
         self.* = .{};
     }
 };
+
+/// Whether `r` is the whole word of this hash, not a part of a longer one.
+fn isWord(text: []const u8, r: ByteRange, word: u64) bool {
+    if (r.len() == 0 or !r.validIn(text) or hashOf(text[r.start..r.end]) != word) return false;
+    return !(r.start > 0 and letter(text[r.start - 1])) and !(r.end < text.len and letter(text[r.end]));
+}
+
+fn letter(b: u8) bool {
+    return std.ascii.isAlphanumeric(b) or b == '\'' or b >= 0x80;
+}
+
+/// What a host checks of `text` after a change: all of it, or of a long
+/// text the `max_scan` bytes around the caret, cut between words.
+pub fn scanWindow(text: []const u8, caret: usize) ByteRange {
+    if (text.len <= max_scan) return .{ .start = 0, .end = text.len };
+    const from = @min(@min(caret, text.len) -| max_scan / 2, text.len - max_scan);
+    const to = from + max_scan;
+    const start = if (from == 0) 0 else for (text[from..to], from..) |b, i| {
+        if (std.ascii.isWhitespace(b)) break i + 1;
+    } else utf8.floorBoundary(text, from);
+    var end = to;
+    if (to < text.len) {
+        while (end > start and !std.ascii.isWhitespace(text[end - 1])) end -= 1;
+        if (end == start) end = @max(start, utf8.floorBoundary(text, to));
+    }
+    return .{ .start = start, .end = end };
+}
 
 pub const Presence = enum { none, all, mixed };
 
@@ -116,8 +173,8 @@ pub fn pack(text: []const u8, src: []const ByteRange, out: []ByteRange) usize {
     return m;
 }
 
-/// Ranges for the focused field: the test hook if set, else the host cache
-/// when it still matches this text. Empty for password or spelling-off.
+/// Ranges for the focused field: the test hook if set, else the host's
+/// last check, less the words edited since. Empty for password or spelling-off.
 pub fn forField(c: *Context, id: u64, text: []const u8, allow: bool) []const ByteRange {
     if (!allow or text.len == 0) return &.{};
     if (c.spell_check.check) |check| {
@@ -127,18 +184,38 @@ pub fn forField(c: *Context, id: u64, text: []const u8, allow: bool) []const Byt
         c.spellings.put(id, text, out);
         return out;
     }
-    const cached = c.spellings.get(id, text);
-    if (cached.len == 0) return &.{};
-    return normalize(c, text, cached);
+    var buf: [max_matches]ByteRange = undefined;
+    return normalize(c, text, buf[0..c.spellings.carry(id, text, &buf)]);
 }
 
-/// Fills `f.misspellings` from the hook or cache unless the editor already
-/// published its own, or spelling is excluded.
+/// A custom editor's misspellings, each frame it is focused: asks the host
+/// to check its text (`mark_spelling`) and fills `f.misspellings` from the
+/// hook or the host's last check, unless the editor already published its
+/// own, or spelling is excluded.
 pub fn attach(c: *Context, f: *ctx_mod.FocusedText) void {
     if (f.misspellings.len > 0) return;
     if (text_services.isPassword(f.*, c.focused_password)) return;
     if (!f.services.capabilities.allowsSpelling()) return;
+    f.services.capabilities.mark_spelling = true;
     f.misspellings = forField(c, f.id, f.text, true);
+}
+
+/// A host's check of the focused text `f`, kept for the next frame, which
+/// is asked for when it would draw other squiggles than this one did.
+pub fn checked(c: *Context, f: ctx_mod.FocusedText, found: []const ByteRange) void {
+    c.spellings.put(f.id, f.text, found);
+    var buf: [max_matches]ByteRange = undefined;
+    const now = buf[0..pack(f.text, found, &buf)];
+    const same = now.len == f.misspellings.len and for (now, f.misspellings) |a, b| {
+        if (a.start != b.start or a.end != b.end) break false;
+    } else true;
+    if (!same) c.frameIn(0);
+}
+
+/// The focused text's misspellings for a host to hand on: none of a password's.
+pub fn published(c: *const Context) []const ByteRange {
+    const f = c.focused_text orelse return &.{};
+    return if (text_services.isPassword(f, c.focused_password)) &.{} else f.misspellings;
 }
 
 pub fn presence(miss: []const ByteRange, range: ByteRange) Presence {

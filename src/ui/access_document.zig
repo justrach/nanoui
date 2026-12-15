@@ -13,8 +13,6 @@ const text_selection = @import("text_selection.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 
-pub const max_paragraphs: usize = 256;
-
 pub const Paragraph = struct {
     id: u64,
     text: []const u8,
@@ -55,22 +53,19 @@ pub const Span = struct {
     range: text_services.ByteRange,
 };
 
-/// Box `index` as a published document. Paragraph text is copied into the
-/// frame's memory. A password field publishes no paragraphs.
+/// Box `index` as a published document: every paragraph, its text copied
+/// into the frame's memory. A password editor's is published empty, however
+/// it says so and in whatever order (`seal`).
 pub fn publish(c: *Context, index: u32, spec: Spec) void {
     if (index >= c.nodes.items.len) return;
     const id = c.nodes.items[index].id;
-    if (isPassword(c, index)) {
-        append(c, .{ .element_id = id, .paragraphs = &.{}, .selection = spec.selection, .services = spec.services });
-        return;
-    }
-    if (!described(c, id)) c.addA11y(index, .text_field, "", "", false, true);
-    const n = @min(spec.paragraphs.len, max_paragraphs);
-    const paras = c.alloc().alloc(Paragraph, n) catch return;
-    for (spec.paragraphs[0..n], paras) |src, *dst| {
+    // Known secret already: not even copied.
+    if (isSecret(c, id, index, spec.services)) return append(c, redacted(id));
+    const paras = c.alloc().alloc(Paragraph, spec.paragraphs.len) catch return;
+    for (spec.paragraphs, paras) |src, *dst| {
         dst.* = .{
             .id = src.id,
-            .text = c.alloc().dupe(u8, src.text) catch src.text,
+            .text = c.alloc().dupe(u8, src.text) catch return,
             .rect = src.rect,
         };
     }
@@ -82,6 +77,31 @@ pub fn publish(c: *Context, index: u32, spec: Spec) void {
     };
     doc.selection = .{ .anchor = clamp(doc, spec.selection.anchor), .caret = clamp(doc, spec.selection.caret) };
     append(c, doc);
+}
+
+/// The frame's documents once its view is built (`Context.finish`), when
+/// every box is described and the focused text is known: a password
+/// editor's is emptied and its element marked, and an editor the view
+/// described nowhere gets an element of its own. Before that, a later
+/// `describe` could still name the box or call it a password.
+pub fn seal(c: *Context) void {
+    if (c.access.documents.len == 0) return;
+    const docs = c.alloc().dupe(Document, c.access.documents) catch {
+        c.access.documents = &.{};
+        return;
+    };
+    for (docs) |*doc| {
+        const id = doc.element_id;
+        const index = nodeOf(c, id) orelse continue;
+        const secret = isSecret(c, id, index, doc.services);
+        if (secret) doc.* = redacted(id);
+        if (!described(c, id)) c.addA11y(index, .text_field, "", "", false, true);
+        if (secret) for (c.a11y_items.items) |*it| if (it.id == id) {
+            it.password = true;
+            it.value = "";
+        };
+    }
+    c.access.documents = docs;
 }
 
 pub fn of(c: *const Context, element_id: u64) ?Document {
@@ -118,24 +138,21 @@ pub fn ordered(doc: Document, sel: Selection) struct { start: Position, end: Pos
 }
 
 /// Writes the UTF-8 spans `sel` covers, in document order. Returns how many
-/// were written (at most `out.len`); the total may be larger.
+/// were written: when that is `out.len`, there may be more.
 pub fn spans(doc: Document, sel: Selection, out: []Span) usize {
     if (doc.paragraphs.len == 0 or out.len == 0) return 0;
     const o = ordered(doc, sel);
     const ia = indexOf(doc, o.start.paragraph) orelse return 0;
     const ib = indexOf(doc, o.end.paragraph) orelse return 0;
     var n: usize = 0;
-    var total: usize = 0;
     for (doc.paragraphs[ia .. ib + 1], ia..) |p, i| {
+        if (n == out.len) break;
         const start: usize = if (i == ia) o.start.offset else 0;
         const end: usize = if (i == ib) o.end.offset else p.text.len;
-        total += 1;
-        if (n < out.len) {
-            out[n] = .{ .id = p.id, .range = .{ .start = start, .end = @max(start, end) } };
-            n += 1;
-        }
+        out[n] = .{ .id = p.id, .range = .{ .start = start, .end = @max(start, end) } };
+        n += 1;
     }
-    return total;
+    return n;
 }
 
 /// The range of `unit` that contains `pos`.
@@ -145,7 +162,7 @@ pub fn unitRange(doc: Document, pos: Position, unit: Unit) struct { start: Posit
     return switch (unit) {
         .character => blk: {
             if (at.offset >= p.text.len) break :blk .{ .start = at, .end = at };
-            break :blk .{ .start = at, .end = .{ .paragraph = p.id, .offset = at.offset + utf8.seqLen(p.text[at.offset]) } };
+            break :blk .{ .start = at, .end = .{ .paragraph = p.id, .offset = charEnd(p.text, at.offset) } };
         },
         .word => blk: {
             if (p.text.len == 0) break :blk .{ .start = at, .end = at };
@@ -233,9 +250,14 @@ fn step(doc: Document, pos: Position, unit: Unit, dir: i2) Position {
     };
 }
 
+/// Where the character at `offset` ends: the text's end for one cut short.
+fn charEnd(text: []const u8, offset: usize) usize {
+    return @min(text.len, offset + utf8.seqLen(text[offset]));
+}
+
 fn stepChar(doc: Document, p: Paragraph, i: usize, offset: usize, dir: i2) Position {
     if (dir > 0) {
-        if (offset < p.text.len) return .{ .paragraph = p.id, .offset = offset + utf8.seqLen(p.text[offset]) };
+        if (offset < p.text.len) return .{ .paragraph = p.id, .offset = charEnd(p.text, offset) };
         if (i + 1 < doc.paragraphs.len) return .{ .paragraph = doc.paragraphs[i + 1].id, .offset = 0 };
         return .{ .paragraph = p.id, .offset = p.text.len };
     }
@@ -297,11 +319,40 @@ fn described(c: *const Context, id: u64) bool {
     return false;
 }
 
-fn isPassword(c: *const Context, index: u32) bool {
-    for (c.a11y_items.items) |it| {
-        if (it.node_index == index and it.password) return true;
-    }
+/// Whether box `index` holds a secret, by any of the ways a view says so:
+/// the document's own capabilities, the focused text's, `focused_password`
+/// while it has the keyboard, or a password element on it or around it.
+fn isSecret(c: *const Context, id: u64, index: u32, services: text_services.Callbacks) bool {
+    if (services.capabilities.password) return true;
+    if (c.focused_text) |f| {
+        if (f.id == id and text_services.isPassword(f, c.focused_password)) return true;
+    } else if (c.focused_password and c.focus == id) return true;
+    for (c.a11y_items.items) |it| if (it.password and within(c, index, it.node_index)) return true;
     return false;
+}
+
+/// Whether box `index` is box `outer` or inside it.
+fn within(c: *const Context, index: u32, outer: u32) bool {
+    var at = index;
+    while (at != ctx_mod.none and at < c.nodes.items.len) : (at = c.nodes.items[at].parent) if (at == outer) return true;
+    return false;
+}
+
+fn nodeOf(c: *const Context, id: u64) ?u32 {
+    for (c.nodes.items, 0..) |n, i| if (n.id == id) return @intCast(i);
+    return null;
+}
+
+/// A password editor's document: that it is there, and nothing of its text,
+/// selection or geometry.
+fn redacted(id: u64) Document {
+    const start: Position = .{ .paragraph = 0, .offset = 0 };
+    return .{
+        .element_id = id,
+        .paragraphs = &.{},
+        .selection = .{ .anchor = start, .caret = start },
+        .services = .{ .capabilities = .{ .password = true } },
+    };
 }
 
 fn append(c: *Context, doc: Document) void {

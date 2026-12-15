@@ -385,6 +385,7 @@ test {
     _ = @import("tests_scroll_x.zig");
     _ = @import("tests_a11y_adjust.zig");
     _ = @import("tests_access.zig");
+    _ = @import("tests_access_announce.zig");
     _ = @import("tests_access_modal.zig");
     _ = @import("tests_access_range.zig");
     _ = @import("tests_access_attrs.zig");
