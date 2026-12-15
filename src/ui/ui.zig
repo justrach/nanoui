@@ -246,6 +246,11 @@ pub const badge = widgets.badge;
 pub const kbd = widgets.kbd;
 pub const textField = textfield.textField;
 pub const TextFieldOptions = textfield.Options;
+/// The box a text or a symbol takes, as layout sizes it, before the frame
+/// is laid out (`measure_text.zig`).
+pub const measureText = @import("measure_text.zig").measureText;
+pub const measureIcon = @import("measure_text.zig").measureIcon;
+pub const TextSize = @import("measure_text.zig").TextSize;
 pub const TextBuffer = textfield.TextBuffer;
 pub const TextFieldResult = textfield.Result;
 pub const TextFieldCaret = textfield.Caret;
@@ -469,6 +474,7 @@ test {
     _ = @import("svg.zig");
     _ = @import("tests_svg.zig");
     _ = @import("tests_truncate.zig");
+    _ = @import("tests_measure_text.zig");
     if (@import("dwrite.zig").enabled) _ = @import("tests_dwrite.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_texture.zig");
