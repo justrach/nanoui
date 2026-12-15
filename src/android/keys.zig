@@ -33,6 +33,9 @@ pub const State = struct {
     /// as the field's text may be long.
     mirror: std.ArrayList(u8) = .empty,
     have_mirror: bool = false,
+    /// A tap while the first write is still waiting: treat the window as
+    /// focused so `nextWriteKind` can open the keyboard.
+    tap_opens: bool = false,
     write_in_flight: ?ime.WriteId = null,
     /// A read asked of the EditText but not yet taken, and the epoch it was
     /// asked at (a write bumps the epoch, so a read that ran before it is
@@ -342,7 +345,9 @@ pub fn syncText(s: *Surface) void {
 
     // A field edit or composition cancel takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
-    if (st.sync.nextWriteKind(st.show_on_sync, st.have_mirror, !std.mem.eql(u8, f.text, st.mirror.items))) |kind| {
+    const changed = !std.mem.eql(u8, f.text, st.mirror.items);
+    if (st.sync.nextWriteKind(st.show_on_sync, s.app.focused() or st.tap_opens, st.have_mirror, changed)) |kind| {
+        st.tap_opens = false;
         st.sync_field = 0;
         st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
         st.write_in_flight = ime.postWrite(f.text, f.caret, kind, st.keyboard_multiline) orelse return;
@@ -353,6 +358,9 @@ pub fn syncText(s: *Surface) void {
         st.key_ready = false;
         return;
     }
+    // Until the field's first write, the EditText holds no text of its own:
+    // nothing to read (the keyboard waits for the window's focus).
+    if (!st.have_mirror) return;
 
     // A key must wait for a fresh read, even if a background read was queued.
     // UI-thread jobs run in order, and only the newest ID is accepted.
@@ -407,15 +415,24 @@ fn stageRead(st: *State, field: u64, text: []const u8) bool {
 }
 
 /// A tap: on a focused field whose keyboard went (Back took it down), the
-/// keyboard comes back, as Android's own fields do.
+/// keyboard comes back, as Android's own fields do. If the first write is
+/// still waiting because focus never arrived, the tap runs that write.
 pub fn tapped(s: *Surface) void {
-    if (s.ctx.focused_text == null or !s.keys.have_mirror or activity.insets.keyboard > 0) return;
-    _ = activity.onUiThread(null, ime.show);
+    switch (ime_sync_model.tapKind(s.ctx.focused_text != null, s.keys.have_mirror, activity.insets.keyboard > 0)) {
+        .none => {},
+        .show => _ = activity.onUiThread(null, ime.show),
+        .write_and_show => {
+            s.keys.show_on_sync = true;
+            s.keys.tap_opens = true;
+            s.app.wantFrame();
+        },
+    }
 }
 
 fn discardFieldSync(st: *State) void {
     // Completions from the old field can still arrive on the UI thread.
     st.have_mirror = false;
+    st.tap_opens = false;
     st.write_in_flight = null;
     st.read_in_flight = null;
     st.sync_field = 0;
