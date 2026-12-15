@@ -1,5 +1,5 @@
-//! Scaffold a cross-host App feature: a host_contract row, optional stubs
-//! on every App, a headless test, and an import. Default is dry-run.
+//! Scaffold a cross-host App feature: a host_contract row, stubs on every
+//! App (not with --issue), a headless test, and an import. Default is dry-run.
 //!
 //!   zig build new-feature -- --name foo --kind app-fn
 //!   zig build new-feature -- --name foo --kind app-fn --write
@@ -14,6 +14,7 @@ const usage =
     \\Without --write, prints the patches. --write applies them.
     \\Without --issue, every host is `.yes` and the next compile fails until
     \\each App (or Options) has the ident, or you mark it `.unsupported`.
+    \\With --issue, every host is `.unsupported` and no stubs are written.
     \\
 ;
 
@@ -87,15 +88,20 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("would write {s}\n", .{test_path});
     }
 
-    for (hosts) |h| {
-        const stub = try hostStub(gpa, k, feat, issue);
+    // A host marked `.unsupported` must not have the ident (`host_contract`
+    // fails the compile), so with an issue there is nothing to stub.
+    if (issue == null) for (hosts) |h| {
+        const stub = try hostStub(gpa, k, feat);
         defer gpa.free(stub);
         const marker = if (k == .app_fn) "pub const App = struct {\n" else "pub const Options = struct {\n";
         try patch(io, gpa, h.path, marker, stub, .after, write);
-    }
+    };
 
     std.debug.print("\nnext:\n", .{});
-    std.debug.print("  replace stubs with a real implementation, or mark a host `.unsupported = ISSUE`\n", .{});
+    if (issue == null)
+        std.debug.print("  replace stubs with a real implementation, or remove a host's stub and mark it `.unsupported = ISSUE`\n", .{})
+    else
+        std.debug.print("  as each host implements it, flip its cell in {s} to .yes\n", .{contract_path});
     std.debug.print("  fill in {s} (role, name, focus) once the feature has UI\n", .{test_path});
     std.debug.print("  zig build platform && zig build test -Dtest-filter={s}\n", .{feat});
     if (!write) std.debug.print("  re-run with --write to apply\n", .{});
@@ -125,25 +131,15 @@ fn featureRow(gpa: std.mem.Allocator, name: []const u8, kind: Kind, issue: ?u32)
     , .{ name, @tagName(kind) });
 }
 
-fn hostStub(gpa: std.mem.Allocator, kind: Kind, name: []const u8, issue: ?u32) ![]u8 {
+fn hostStub(gpa: std.mem.Allocator, kind: Kind, name: []const u8) ![]u8 {
     return switch (kind) {
-        .app_fn => if (issue) |n|
-            std.fmt.allocPrint(gpa,
-                \\    /// Scaffolded by zig build new-feature. #{d}: implement or keep unsupported.
-                \\    pub fn {s}(self: *App) error{{Unsupported}}!void {{
-                \\        _ = self;
-                \\        return error.Unsupported;
-                \\    }}
-                \\
-            , .{ n, name })
-        else
-            std.fmt.allocPrint(gpa,
-                \\    /// Scaffolded by zig build new-feature. Replace this stub.
-                \\    pub fn {s}(self: *App) void {{
-                \\        _ = self;
-                \\    }}
-                \\
-            , .{name}),
+        .app_fn => std.fmt.allocPrint(gpa,
+            \\    /// Scaffolded by zig build new-feature. Replace this stub.
+            \\    pub fn {s}(self: *App) void {{
+            \\        _ = self;
+            \\    }}
+            \\
+        , .{name}),
         .options_field => std.fmt.allocPrint(gpa, "    {s}: bool = false,\n", .{name}),
     };
 }

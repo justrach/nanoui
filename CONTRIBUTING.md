@@ -11,7 +11,7 @@ fails the next compile.
 ```sh
 zig build new-feature -- --name foo --kind app-fn
 zig build new-feature -- --name foo --kind app-fn --write
-# known gap on every host until you implement:
+# known gap on every host until you implement (a row and a test, no stubs):
 zig build new-feature -- --name foo --kind app-fn --issue 123 --write
 ```
 
@@ -20,10 +20,12 @@ That writes:
 1. A row in `src/host_contract.zig`. Default cells are `.yes`. The next
    `zig test` / `zig build` greps every `**/app.zig` (via `@embedFile`, so
    a Mac checkout still fails if Linux is missing the ident).
-2. Stubs on each host App (or Options). Window stacking lives in
+2. Stubs on each host App (or Options), unless `--issue` marks them all
+   `.unsupported`: a host with the ident must be `.yes`. Window stacking lives in
    `src/ios/app_stack.zig` so `src/ios/app.zig` has headroom for a stub.
    If a host file would exceed 600 lines, the scaffold skips it and you
-   put the method in a sibling file.
+   put the method in a sibling file, and alias it on `App`
+   (`pub const foo = sibling.foo;`): the contract counts that too.
 3. `src/ui/tests_<name>.zig` and an import from `src/ui/ui.zig`. Expand
    it with role / name / focus once the feature has UI.
 

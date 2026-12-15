@@ -74,11 +74,6 @@ jobs:
       - run: zig build -Dtarget=aarch64-windows-gnu --prefix zig-out/windows-arm64
       - run: zig build test-bin -Dtarget=aarch64-windows-gnu --prefix zig-out/windows-arm64
       - run: zig build test-nui
-      # test-bin for Windows on Arm: today an expected failure (#515, task_dialog @alignCast).
-      # Sits after test-nui so #516 can insert the direct test-bin line next to
-      # the app build without an add/add conflict. Drop this wrapper when that
-      # compile succeeds.
-      - run: sh tools/check-cross.sh windows-arm64
       - name: nui makes an app that builds, passes its test and renders
         run: |
           zig build nui

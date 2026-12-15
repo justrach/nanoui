@@ -1,8 +1,10 @@
-//! Source lints for platform parity: the feature matrix, App.Options field
-//! gaps, undeclared `*_stub.zig` files, and GetProcAddress casts that skip
-//! `@alignCast` (aarch64 function pointers, #515).
+//! Source lints for platform parity: the feature matrix, undeclared
+//! `*_stub.zig` files, and GetProcAddress casts that skip `@alignCast`
+//! (aarch64 function pointers are aligned). Building this also checks every
+//! host's App methods and Options fields: `host_contract` does it at comptime.
 const std = @import("std");
 const matrix = @import("platform_matrix.zig");
+const host_contract = @import("host_contract");
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -11,7 +13,6 @@ pub fn main(init: std.process.Init) !void {
 
     var fail: usize = 0;
     fail += try checkEvidence(io, gpa);
-    fail += try checkOptionGaps(io, gpa);
     fail += try checkStubFiles(io, gpa);
     fail += try checkAlignCast(io, gpa);
 
@@ -19,7 +20,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{d} platform-matrix check(s) failed\n", .{fail});
         std.process.exit(1);
     }
-    std.debug.print("platform: matrix, Options gaps, stubs, and GetProcAddress alignCast ok\n", .{});
+    std.debug.print("platform: matrix, {d} App/Options rows, stubs, and GetProcAddress alignCast ok\n", .{host_contract.features.len});
 }
 
 fn readSrc(io: std.Io, gpa: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -81,133 +82,6 @@ fn isIdentLike(s: []const u8) bool {
     return true;
 }
 
-fn checkOptionGaps(io: std.Io, gpa: std.mem.Allocator) !usize {
-    var fail: usize = 0;
-    var fields_by_host: [matrix.option_hosts.len]std.ArrayList([]const u8) = undefined;
-    for (&fields_by_host, 0..) |*list, i| {
-        list.* = .empty;
-        const src = try readSrc(io, gpa, matrix.option_hosts[i].path);
-        defer gpa.free(src);
-        try collectOptionsFields(src, list, gpa);
-    }
-    defer {
-        for (&fields_by_host) |*list| {
-            for (list.items) |name| gpa.free(name);
-            list.deinit(gpa);
-        }
-    }
-
-    var all: std.StringHashMapUnmanaged(void) = .empty;
-    defer all.deinit(gpa);
-    for (fields_by_host) |list| {
-        for (list.items) |name| try all.put(gpa, name, {});
-    }
-
-    var it = all.keyIterator();
-    while (it.next()) |key| {
-        const field = key.*;
-        var actual_absent: std.ArrayList(matrix.Host) = .empty;
-        defer actual_absent.deinit(gpa);
-        for (matrix.option_hosts, 0..) |h, i| {
-            if (!hasName(fields_by_host[i].items, field))
-                try actual_absent.append(gpa, h.host);
-        }
-        if (actual_absent.items.len == 0) {
-            if (findOptionGap(field)) |g| {
-                if (g.absent.len > 0) {
-                    std.debug.print("platform: App.Options.{s} is now on every host", .{field});
-                    if (g.issue) |n| std.debug.print("; close #{d} and drop the option_gaps row", .{n});
-                    std.debug.print("\n", .{});
-                    fail += 1;
-                }
-            }
-            continue;
-        }
-        if (actual_absent.items.len == matrix.option_hosts.len) continue;
-        const gap = findOptionGap(field);
-        if (gap == null) {
-            std.debug.print("platform: App.Options.{s} is missing on", .{field});
-            for (actual_absent.items) |h| std.debug.print(" {s}", .{@tagName(h)});
-            std.debug.print(" — add it to option_gaps with an issue or a why\n", .{});
-            fail += 1;
-            continue;
-        }
-        if (!sameHosts(gap.?.absent, actual_absent.items)) {
-            std.debug.print("platform: App.Options.{s} absence does not match option_gaps", .{field});
-            if (gap.?.issue) |n| std.debug.print(" (#{d})", .{n});
-            std.debug.print("\n", .{});
-            fail += 1;
-        }
-    }
-
-    for (matrix.option_gaps) |g| {
-        if (all.get(g.field) == null) {
-            std.debug.print("platform: option_gaps lists {s}, which no Options struct has\n", .{g.field});
-            fail += 1;
-        }
-    }
-    return fail;
-}
-
-fn findOptionGap(field: []const u8) ?matrix.OptionGap {
-    for (matrix.option_gaps) |g| {
-        if (std.mem.eql(u8, g.field, field)) return g;
-    }
-    return null;
-}
-
-fn sameHosts(a: []const matrix.Host, b: []const matrix.Host) bool {
-    if (a.len != b.len) return false;
-    for (a) |h| {
-        var found = false;
-        for (b) |o| if (h == o) {
-            found = true;
-            break;
-        };
-        if (!found) return false;
-    }
-    return true;
-}
-
-fn hasName(names: []const []const u8, field: []const u8) bool {
-    for (names) |n| if (std.mem.eql(u8, n, field)) return true;
-    return false;
-}
-
-fn collectOptionsFields(src: []const u8, out: *std.ArrayList([]const u8), gpa: std.mem.Allocator) !void {
-    const start_pat = "pub const Options = struct {";
-    const start = std.mem.indexOf(u8, src, start_pat) orelse return;
-    var rest = src[start + start_pat.len ..];
-    var depth: u32 = 1;
-    while (rest.len > 0) {
-        const line_end = std.mem.indexOfScalar(u8, rest, '\n') orelse rest.len;
-        const line = rest[0..line_end];
-        const trimmed = std.mem.trim(u8, line, " \t");
-        if (!std.mem.startsWith(u8, trimmed, "//")) {
-            for (line) |ch| {
-                if (ch == '{') depth += 1;
-                if (ch == '}') {
-                    if (depth == 1) return;
-                    depth -= 1;
-                }
-            }
-            if (depth == 1) if (fieldName(trimmed)) |name| {
-                try out.append(gpa, try gpa.dupe(u8, name));
-            };
-        }
-        rest = if (line_end < rest.len) rest[line_end + 1 ..] else "";
-    }
-}
-
-fn fieldName(trimmed: []const u8) ?[]const u8 {
-    if (trimmed.len == 0) return null;
-    if (!std.ascii.isAlphabetic(trimmed[0]) and trimmed[0] != '_') return null;
-    var i: usize = 1;
-    while (i < trimmed.len and (std.ascii.isAlphanumeric(trimmed[i]) or trimmed[i] == '_')) i += 1;
-    if (i >= trimmed.len or trimmed[i] != ':') return null;
-    return trimmed[0..i];
-}
-
 fn checkStubFiles(io: std.Io, gpa: std.mem.Allocator) !usize {
     var fail: usize = 0;
     var found: std.ArrayList([]const u8) = .empty;
@@ -235,7 +109,7 @@ fn checkStubFiles(io: std.Io, gpa: std.mem.Allocator) !usize {
             if (std.mem.eql(u8, s.path, path)) listed = true;
         }
         if (!listed) {
-            std.debug.print("platform: undeclared stub {s} — add it to stub_files with an issue\n", .{path});
+            std.debug.print("platform: undeclared stub {s} — add it to stub_files with an issue or a why\n", .{path});
             fail += 1;
         }
     }
@@ -254,47 +128,61 @@ fn checkStubFiles(io: std.Io, gpa: std.mem.Allocator) !usize {
     return fail;
 }
 
+/// Every file under src/ that calls GetProcAddress.
 fn checkAlignCast(io: std.Io, gpa: std.mem.Allocator) !usize {
     var fail: usize = 0;
-    const paths = [_][]const u8{
-        "src/windows/task_dialog.zig",
-        "src/windows/webview2.zig",
-        "src/ui/d3d11_glue.zig",
-    };
-    var allowed_hit: [matrix.aligncast_allow.len]bool = @splat(false);
-    for (paths) |path| {
-        const src = readSrc(io, gpa, path) catch continue;
+    var dir = try std.Io.Dir.cwd().openDir(io, "src", .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(gpa);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+        const src = try dir.readFileAlloc(io, entry.path, gpa, .limited(16 << 20));
         defer gpa.free(src);
         if (std.mem.indexOf(u8, src, "GetProcAddress") == null) continue;
-        var idents: std.ArrayList([]const u8) = .empty;
-        defer idents.deinit(gpa);
-        try collectGetProcIdents(src, &idents, gpa);
-        for (idents.items) |ident| {
-            if (rawPtrCast(src, ident)) |at| {
-                const line = lineNo(src, at);
-                var allowed = false;
-                for (matrix.aligncast_allow, 0..) |a, i| {
-                    if (std.mem.eql(u8, a.path, path) and std.mem.eql(u8, a.ident, ident)) {
-                        allowed = true;
-                        allowed_hit[i] = true;
-                    }
-                }
-                if (allowed) {
-                    std.debug.print("platform: expected failure #515: {s}:{d} @ptrCast({s}) without @alignCast\n", .{ path, line, ident });
-                    continue;
-                }
-                std.debug.print("platform: {s}:{d} @ptrCast({s}) after GetProcAddress needs @alignCast (aarch64 fn ptrs)\n", .{ path, line, ident });
-                fail += 1;
-            }
-        }
-    }
-    for (matrix.aligncast_allow, 0..) |a, i| {
-        if (!allowed_hit[i]) {
-            std.debug.print("platform: #{d} alignCast allowance for {s} ({s}) is unused; drop it\n", .{ a.issue, a.path, a.ident });
+        var at: std.ArrayList(usize) = .empty;
+        defer at.deinit(gpa);
+        try rawProcCasts(src, &at, gpa);
+        for (at.items) |pos| {
+            std.debug.print("platform: src/{s}:{d} @ptrCast after GetProcAddress needs @alignCast (aarch64 fn ptrs)\n", .{ entry.path, lineNo(src, pos) });
             fail += 1;
         }
     }
     return fail;
+}
+
+/// Where `src` casts what GetProcAddress returned without `@alignCast`: the
+/// call itself inside the cast, or a name it was assigned to.
+fn rawProcCasts(src: []const u8, out: *std.ArrayList(usize), gpa: std.mem.Allocator) !void {
+    var idents: std.ArrayList([]const u8) = .empty;
+    defer idents.deinit(gpa);
+    try collectGetProcIdents(src, &idents, gpa);
+    for (idents.items) |ident| {
+        if (rawPtrCast(src, ident)) |at| try out.append(gpa, at);
+    }
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, src, pos, "@ptrCast(")) |at| {
+        pos = at + "@ptrCast(".len;
+        var end = pos;
+        while (end < src.len and (isIdentChar(src[end]) or src[end] == '.')) end += 1;
+        if (std.mem.endsWith(u8, src[pos..end], "GetProcAddress")) try out.append(gpa, at);
+    }
+}
+
+test "a raw cast of GetProcAddress's result is found by name and inline" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { src: []const u8, n: usize }{
+        .{ .src = "const p = GetProcAddress(m, \"F\");\nconst f: F = @ptrCast(p.?);\n", .n = 1 },
+        .{ .src = "const p = GetProcAddress(m, \"F\");\nconst f: F = @ptrCast(@alignCast(p.?));\n", .n = 0 },
+        .{ .src = "return @ptrCast(w.GetProcAddress(m, \"F\") orelse return null);\n", .n = 1 },
+        .{ .src = "return @ptrCast(@alignCast(w.GetProcAddress(m, \"F\") orelse return null));\n", .n = 0 },
+    };
+    for (cases) |case| {
+        var at: std.ArrayList(usize) = .empty;
+        defer at.deinit(gpa);
+        try rawProcCasts(case.src, &at, gpa);
+        try std.testing.expectEqual(case.n, at.items.len);
+    }
 }
 
 fn collectGetProcIdents(src: []const u8, out: *std.ArrayList([]const u8), gpa: std.mem.Allocator) !void {

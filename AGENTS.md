@@ -190,9 +190,9 @@ zig build test            # unit and widget tests (renders offscreen with Metal)
 zig build test -Dportable=true   # the same with nanoui's own text and CPU renderer
 zig build test-bin -Dtarget=aarch64-linux-gnu --prefix zig-out/linux   # Linux tests, run in the container
 zig build lines           # enforce the 600-line limit
-zig build platform        # feature matrix, Options gaps, stub files, GetProcAddress @alignCast
+zig build platform        # feature matrix, App/Options parity, stub files, GetProcAddress @alignCast
 zig build new-feature -- --name foo --kind app-fn   # scaffold a cross-host App feature (add --write)
-sh tools/check-cross.sh   # compile test-bin for windows-arm64 (expected #515) and android
+sh tools/check-cross.sh   # compile test-bin for android (skips, saying so, without an SDK; fails in CI)
 zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets

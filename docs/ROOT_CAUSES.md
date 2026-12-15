@@ -1,5 +1,10 @@
 # Why this batch of issues happened
 
+> A snapshot of December 2026, when the guardrails were added (#533), kept as
+> it was written. Many of the issues below have since been fixed, and lines and
+> checks it names have changed: for what is open now, see
+> [platform-matrix.md](platform-matrix.md) and `src/host_contract.zig`.
+
 Open issues #489–#504, #512, #515, and #524–#527 look like a mixed bag
 (parity, accessibility, a Windows arm64 compile break, missing APIs). They
 are not independent accidents. They come from a few missing contracts in

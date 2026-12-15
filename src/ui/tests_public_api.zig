@@ -1,30 +1,28 @@
-//! Public API that apps currently reach around. Expected-missing until the
-//! matching issue lands; `@hasDecl` becoming true without dropping the
-//! allowance fails the test.
+//! Public API apps used to reach around: each name stays exported. What
+//! each does is tested beside it (`tests_image_decode`, `tests_icon_set`,
+//! `tests_measure_text`, `tests_focus_id`, `kit/picker_view_tests`). One not
+//! there yet goes through `expect_issue.missingDecl` with its issue's number.
+const std = @import("std");
 const ui = @import("ui.zig");
 const picker = @import("../kit/picker.zig");
-const expect_issue = @import("expect_issue.zig");
 
-test "ui.decodeImage is public" {
-    try expect_issue.missingDecl(ui, "decodeImage", 498);
+fn expectPublic(comptime T: type, comptime names: []const []const u8) !void {
+    inline for (names) |name| {
+        if (!@hasDecl(T, name)) {
+            std.debug.print("{s}.{s} is no longer public\n", .{ @typeName(T), name });
+            return error.PublicApiMissing;
+        }
+    }
 }
 
-test "ui.registerIcons is public" {
-    try expect_issue.missingDecl(ui, "registerIcons", 504);
-}
-
-test "ui.measureText and ui.measureIcon are public" {
-    try expect_issue.missingDecl(ui, "measureText", 527);
-    try expect_issue.missingDecl(ui, "measureIcon", 527);
+test "ui exports decoding, icons and measuring" {
+    try expectPublic(ui, &.{ "decodeImage", "registerIcons", "measureText", "measureIcon" });
 }
 
 test "Context.focusedId, focusId and wasFocusable are public" {
-    try expect_issue.missingDecl(ui.Context, "focusedId", 526);
-    try expect_issue.missingDecl(ui.Context, "focusId", 526);
-    try expect_issue.missingDecl(ui.Context, "wasFocusable", 526);
+    try expectPublic(ui.Context, &.{ "focusedId", "focusId", "wasFocusable" });
 }
 
 test "kit.picker ships a drawn Session and draw" {
-    try expect_issue.missingDecl(picker, "Session", 503);
-    try expect_issue.missingDecl(picker, "draw", 503);
+    try expectPublic(picker, &.{ "Session", "draw" });
 }

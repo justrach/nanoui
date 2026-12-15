@@ -1,7 +1,8 @@
 //! Current host support for public features. `zig build platform` greps the
-//! evidence. A `no` or `stub` cell needs an issue number (or `why` for an
-//! intentional absence). Closing the issue means flipping the cell to `yes`
-//! in the same PR, or this check fails.
+//! evidence. A `no` or `stub` cell needs an open issue's number, or a `why`.
+//! Closing the gap means flipping the cell to `yes` in the same PR, or this
+//! check fails. Which `App.Options` fields each host has is in
+//! `src/host_contract.zig` alone.
 const std = @import("std");
 
 pub const Host = enum { macos, ios, linux, windows, android, web };
@@ -38,57 +39,14 @@ pub const Feature = struct {
     evidence: []const Ev = &.{},
 };
 
-pub const OptionGap = struct {
-    field: []const u8,
-    /// Hosts whose `Options` struct must not contain `field`.
-    absent: []const Host,
-    issue: ?u32 = null,
-    why: []const u8 = "",
-};
-
 pub const StubFile = struct {
     path: []const u8,
     issue: ?u32 = null,
     why: []const u8 = "",
 };
 
-pub const AlignCastAllow = struct {
-    path: []const u8,
-    ident: []const u8,
-    issue: u32,
-};
-
-/// Hosts that expose `App.Options` (web's App is opaque).
-pub const option_hosts = [_]struct { host: Host, path: []const u8 }{
-    .{ .host = .macos, .path = "src/app.zig" },
-    .{ .host = .ios, .path = "src/ios/app.zig" },
-    .{ .host = .linux, .path = "src/linux/app.zig" },
-    .{ .host = .windows, .path = "src/windows/app.zig" },
-    .{ .host = .android, .path = "src/android/app.zig" },
-};
-
-pub const option_gaps = [_]OptionGap{
-    .{ .field = "runtime_segfault_handler", .absent = &.{ .ios, .linux, .windows, .android }, .why = "Mac runtime debug handlers" },
-    .{ .field = "about", .absent = &.{ .ios, .linux, .windows, .android }, .why = "AppKit About panel" },
-    .{ .field = "on_activity", .absent = &.{ .macos, .linux, .windows }, .why = "mobile foreground" },
-    .{ .field = "ctx", .absent = &.{.android}, .issue = 490 },
-    .{ .field = "on_open_urls", .absent = &.{.android}, .issue = 490 },
-    .{ .field = "on_reopen", .absent = &.{ .ios, .android }, .why = "Dock reopen" },
-    .{ .field = "dock_menu", .absent = &.{ .ios, .android }, .why = "Dock menu" },
-    .{ .field = "should_terminate", .absent = &.{ .ios, .android }, .why = "desktop quit veto" },
-    .{ .field = "on_terminate", .absent = &.{ .ios, .android }, .why = "desktop quit" },
-    .{ .field = "on_continue_activity", .absent = &.{ .ios, .android }, .why = "Handoff; mobile is a separate API" },
-    .{ .field = "on_active", .absent = &.{ .ios, .android }, .why = "desktop active; mobile uses on_activity" },
-    .{ .field = "on_settings", .absent = &.{ .ios, .android }, .why = "desktop Settings menu role" },
-    .{ .field = "activation", .absent = &.{ .ios, .android }, .why = "Dock vs accessory" },
-};
-
 pub const stub_files = [_]StubFile{
     .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "Linux; iOS/Android share the file because they have no OS global shortcut API" },
-};
-
-pub const aligncast_allow = [_]AlignCastAllow{
-    .{ .path = "src/windows/task_dialog.zig", .ident = "proc", .issue = 515 },
 };
 
 pub const features = [_]Feature{
@@ -152,11 +110,11 @@ pub const features = [_]Feature{
     },
     .{
         .name = "ui.access.announce reaches the OS",
-        .issue = 491,
+        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it",
         .macos = .yes,
         .ios = .yes,
         .linux = .no,
-        .windows = .no,
+        .windows = .yes,
         .android = .yes,
         .web = .yes,
         .evidence = &.{
@@ -164,29 +122,44 @@ pub const features = [_]Feature{
             .{ .path = "src/ios/access.zig", .needle = "UIAccessibilityAnnouncementNotification", .want = .present },
             .{ .path = "src/android/access.zig", .needle = "announcement", .want = .present },
             .{ .path = "src/web/interaction.zig", .needle = "announcement", .want = .present },
-            .{ .path = "src/windows/automation.zig", .needle = "UiaRaiseNotificationEvent", .want = .absent },
+            // Quoted: the name looked up at run time, not a comment's.
+            .{ .path = "src/windows/automation_dispatch.zig", .needle = "\"UiaRaiseNotificationEvent\"", .want = .present },
         },
     },
     .{
         .name = "UIA text range line rectangles",
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/windows/automation_text.zig", .needle = "rangeRects", .want = .present },
+        },
+    },
+    .{
+        .name = "UIA spelling annotations on text ranges",
         .issue = 492,
         .windows = .no,
         .evidence = &.{
             .{ .path = "src/windows/automation_text.zig", .needle = "fn trGetAttributeValue", .want = .present },
-            .{ .path = "src/windows/automation_text.zig", .needle = "rangeRects", .want = .absent },
+            // Beside the other ids in `TextAttributeId`.
+            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation", .want = .absent },
         },
     },
     .{
-        .name = "access.document for custom editors",
-        .issue = 493,
+        .name = "access.document reaches the host",
+        .why = "only Android's Snapshot carries published documents; the other hosts' screen reader bridges do not read them yet",
         .macos = .no,
         .ios = .no,
         .linux = .no,
         .windows = .no,
-        .android = .no,
+        .android = .yes,
         .web = .no,
         .evidence = &.{
-            .{ .path = "src/ui/access.zig", .needle = "pub fn document", .want = .absent },
+            .{ .path = "src/ui/access.zig", .needle = "pub const document ", .want = .present },
+            .{ .path = "src/android/access.zig", .needle = "access.documents", .want = .present },
+            .{ .path = "src/ui/a11y.zig", .needle = "access.documents", .want = .absent },
+            .{ .path = "src/ios/access.zig", .needle = "access.documents", .want = .absent },
+            .{ .path = "src/windows/automation.zig", .needle = "access.documents", .want = .absent },
+            .{ .path = "src/windows/automation_text.zig", .needle = "access.documents", .want = .absent },
+            .{ .path = "src/web/interaction.zig", .needle = "access.documents", .want = .absent },
         },
     },
     .{
@@ -200,52 +173,51 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Android keyboard after window focus",
-        .issue = 495,
-        .android = .no,
+        .android = .yes,
         .evidence = &.{
-            .{ .path = "src/android/ime_sync_model.zig", .needle = "window_focused", .want = .absent },
+            .{ .path = "src/android/ime_sync_model.zig", .needle = "window_focused", .want = .present },
         },
     },
     .{
         .name = "Android glyph_fallback hooks",
-        .issue = 499,
-        .android = .no,
+        .android = .yes,
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/web/web.zig", .needle = "glyph_fallback.Hooks", .want = .present },
-            .{ .path = "src/android/surface.zig", .needle = "fallback_glyphs", .want = .absent },
-            .{ .path = "src/android/glyphs.zig", .needle = "glyph_fallback.Hooks", .want = .absent },
+            .{ .path = "src/android/surface.zig", .needle = "fallback_glyphs", .want = .present },
+            .{ .path = "src/android/glyphs_model.zig", .needle = ") glyph_fallback.Hooks", .want = .present },
         },
     },
     .{
-        .name = "PageOptions.ipc origin policy",
-        .issue = 500,
-        .macos = .no,
-        .ios = .no,
-        .linux = .no,
-        .windows = .no,
-        .web = .na,
+        .name = "PageOptions.ipc_policy",
+        .macos = .yes,
+        .ios = .yes,
+        .linux = .yes,
+        .windows = .yes,
         .evidence = &.{
-            .{ .path = "src/window_types.zig", .needle = "ipc_policy", .want = .absent },
-            .{ .path = "src/window_types.zig", .needle = "PageIpcPolicy", .want = .absent },
-            .{ .path = "src/page_ipc.zig", .needle = "PageIpcPolicy", .want = .absent },
+            .{ .path = "src/window_types.zig", .needle = "ipc_policy", .want = .present },
+            .{ .path = "src/page_ipc.zig", .needle = "PageIpcPolicy", .want = .present },
+            .{ .path = "src/ipc.zig", .needle = "ipc_policy", .want = .present },
         },
     },
     .{
         .name = "Page.startFileDrag",
-        .issue = 501,
+        .why = "iOS has no prepared-file drag session; startPageFileDrag returns FileDragUnsupported",
         .macos = .yes,
-        .linux = .no,
-        .windows = .no,
+        .ios = .stub,
+        .linux = .yes,
+        .windows = .yes,
         .evidence = &.{
             .{ .path = "src/page_webkit.zig", .needle = "pub fn startFileDrag", .want = .present },
-            .{ .path = "src/page_webview2.zig", .needle = "startFileDrag", .want = .absent },
-            .{ .path = "src/page_webkitgtk.zig", .needle = "startFileDrag", .want = .absent },
+            .{ .path = "src/page_webview2.zig", .needle = "startFileDrag", .want = .present },
+            .{ .path = "src/page_webkitgtk.zig", .needle = "startFileDrag", .want = .present },
+            .{ .path = "src/ios/window.zig", .needle = "FileDragUnsupported", .want = .present },
         },
     },
     .{
         .name = "App.registerGlobalShortcut",
         .issue = 502,
+        .why = "Linux is to do; iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,
         .ios = .stub,
         .linux = .stub,
@@ -260,17 +232,17 @@ pub const features = [_]Feature{
         },
     },
     .{
-        .name = "text_services.SpellMatch stored",
-        .issue = 524,
-        .macos = .no,
+        .name = "the host's spell checker marks focused text",
+        .why = "only macOS's checker is wired; elsewhere FocusedText.misspellings holds only what the app supplies",
+        .macos = .yes,
         .ios = .no,
         .linux = .no,
         .windows = .no,
         .android = .no,
         .web = .no,
         .evidence = &.{
-            .{ .path = "src/ui/text_services.zig", .needle = "pub const SpellMatch", .want = .present },
-            .{ .path = "src/ui/context.zig", .needle = "SpellMatch", .want = .absent },
+            .{ .path = "src/ui/input.zig", .needle = "misspellings", .want = .present },
+            .{ .path = "src/ui/text_services_mac.zig", .needle = "spellings", .want = .present },
         },
     },
 };
@@ -293,9 +265,6 @@ pub fn hasGap(f: Feature) bool {
 }
 
 pub fn validate() !void {
-    for (option_gaps) |g| {
-        if (g.issue == null and g.why.len == 0) return error.OptionGapUnexplained;
-    }
     for (stub_files) |s| {
         if (s.issue == null and s.why.len == 0) return error.StubUnexplained;
     }

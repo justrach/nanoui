@@ -365,11 +365,14 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/check-platform.zig"),
             .target = b.graph.host,
+            .imports = &.{.{ .name = "host_contract", .module = b.createModule(.{ .root_source_file = b.path("src/host_contract.zig"), .target = b.graph.host }) }},
         }),
     });
     const check_platform = b.addRunArtifact(platform);
     check_platform.setCwd(b.path("."));
-    b.step("platform", "Check the platform feature matrix, Options gaps, stubs, and GetProcAddress alignCast").dependOn(&check_platform.step);
+    const platform_step = b.step("platform", "Check the platform feature matrix, App/Options parity, stubs, and GetProcAddress alignCast");
+    platform_step.dependOn(&check_platform.step);
+    platform_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = platform.root_module })).step);
 
     const new_feature = b.addExecutable(.{
         .name = "new-feature",

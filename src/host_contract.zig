@@ -191,7 +191,10 @@ pub fn checkSources() void {
                     "host_contract: {s} {s}.{s} is listed .unsupported (#{d}) but is present; flip the cell to .yes and close the issue",
                     .{ @tagName(h.host), if (f.kind == .app_fn) "App" else "Options", f.name, n },
                 )),
-                .na => {},
+                .na => if (has) @compileError(std.fmt.comptimePrint(
+                    "host_contract: {s} {s}.{s} is listed .na but is present; flip the cell to .yes",
+                    .{ @tagName(h.host), if (f.kind == .app_fn) "App" else "Options", f.name },
+                )),
             }
         }
         inline for (parsed.fns) |name| {
@@ -221,13 +224,10 @@ fn parseHost(comptime src: []const u8) Parsed {
     while (app.len > 0) {
         const nl = std.mem.indexOfScalar(u8, app, '\n') orelse app.len;
         const line = skipWs(app[0..nl]);
-        if (std.mem.startsWith(u8, line, "pub fn ")) {
-            const name = identAfter(line, 7);
-            if (name.len > 0) {
-                if (out.n_fns >= out.fns.len) @compileError("host_contract: too many App methods; raise Parsed.fns");
-                out.fns[out.n_fns] = name;
-                out.n_fns += 1;
-            }
+        if (methodIdent(line)) |name| {
+            if (out.n_fns >= out.fns.len) @compileError("host_contract: too many App methods; raise Parsed.fns");
+            out.fns[out.n_fns] = name;
+            out.n_fns += 1;
         }
         if (nl >= app.len) break;
         app = app[nl + 1 ..];
@@ -261,7 +261,10 @@ pub fn checkHost(comptime App: type, comptime Options: type, comptime host: Host
                 "host_contract: {s} {s}.{s} is listed .unsupported (#{d}) but is present (@hasDecl); flip the cell to .yes and close the issue",
                 .{ @tagName(host), if (f.kind == .app_fn) "App" else "Options", f.name, n },
             )),
-            .na => {},
+            .na => if (has) @compileError(std.fmt.comptimePrint(
+                "host_contract: {s} {s}.{s} is listed .na but is present (@hasDecl); flip the cell to .yes",
+                .{ @tagName(host), if (f.kind == .app_fn) "App" else "Options", f.name },
+            )),
         }
     }
 }
@@ -328,6 +331,28 @@ fn skipWs(s: []const u8) []const u8 {
     return s[i..];
 }
 
+/// The method a line of `App` declares: `pub fn foo(`, or an alias to one in
+/// a sibling file, `pub const foo = sibling.foo;`. By Zig's naming, an
+/// alias in camelCase is a function; TitleCase is a type, snake_case a value.
+fn methodIdent(line: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, line, "pub fn ")) {
+        const name = identAfter(line, "pub fn ".len);
+        return if (name.len > 0) name else null;
+    }
+    const start = "pub const ";
+    if (!std.mem.startsWith(u8, line, start)) return null;
+    const name = identAfter(line, start.len);
+    if (name.len == 0 or !std.ascii.isLower(name[0])) return null;
+    for (name) |ch| if (ch == '_') return null;
+    // `= a.b;` or `= @import("a.zig").b;`, not a literal or a typed value.
+    const rest = line[start.len + name.len ..];
+    if (!std.mem.startsWith(u8, rest, " = ") or rest[rest.len - 1] != ';') return null;
+    var i = rest.len - 1;
+    while (i > 0 and (std.ascii.isAlphanumeric(rest[i - 1]) or rest[i - 1] == '_')) i -= 1;
+    if (i == rest.len - 1 or rest[i - 1] != '.') return null;
+    return if (std.ascii.isAlphabetic(rest[i])) name else null;
+}
+
 fn fieldIdent(trimmed: []const u8) ?[]const u8 {
     if (trimmed.len == 0) return null;
     if (trimmed[0] == '/' or trimmed[0] == '}') return null;
@@ -358,6 +383,21 @@ test "every gap names an issue or a why" {
             }
         }
     }
+}
+
+test "a method aliased from a sibling file counts; types and values do not" {
+    const parsed = comptime parseHost(
+        \\pub const App = struct {
+        \\    pub const Kind = sibling.Kind;
+        \\    pub const default_menu = sibling.default_menu;
+        \\    pub const limit = 1.5;
+        \\    pub const aliased = sibling.aliased;
+        \\    pub const imported = @import("sibling.zig").imported;
+        \\    pub fn plain(self: *App) void {}
+        \\};
+    );
+    try std.testing.expectEqual(@as(usize, 3), parsed.n_fns);
+    for ([_][]const u8{ "aliased", "imported", "plain" }) |name| try std.testing.expect(parsed.hasFn(name));
 }
 
 test "known App methods are present on Linux source" {

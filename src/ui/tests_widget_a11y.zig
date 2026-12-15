@@ -1,12 +1,10 @@
 //! Built-in widgets: a name, a role, keyboard focus, and Reduce Motion.
-//! Gaps that already have issues pass through `expect_issue.open` until those
-//! issues land; a fix without dropping the allowance fails the test.
+//! A known gap goes through `expect_issue.open` with its issue's number.
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");
 const access = ui.access;
 const kit = @import("../kit/kit.zig");
-const expect_issue = @import("expect_issue.zig");
 
 const Form = struct {
     wifi: bool = false,
@@ -76,12 +74,12 @@ test "toggle and checkbox join the Tab order like a focusable button" {
 
     try testing.expect(inFocusOrder(&t, btn.id));
     try testing.expect(inFocusOrder(&t, field.id));
-    try expect_issue.open(497, !inFocusOrder(&t, tog.id), "toggle is not focusable");
-    try expect_issue.open(497, !inFocusOrder(&t, box.id), "checkbox is not focusable");
+    try testing.expect(inFocusOrder(&t, tog.id));
+    try testing.expect(inFocusOrder(&t, box.id));
 }
 
 test "textField Options has a label apart from the placeholder" {
-    try expect_issue.missingField(ui.TextFieldOptions, "label", 525);
+    try testing.expect(@hasField(ui.TextFieldOptions, "label"));
 }
 
 test "Context.animate jumps to its target under Reduce Motion" {
@@ -100,7 +98,7 @@ test "Context.animate jumps to its target under Reduce Motion" {
     try testing.expectEqual(@as(f32, 0), s.last);
     s.on = true;
     t.frame();
-    try expect_issue.open(496, s.last != 1, "animate still eases under Reduce Motion");
+    try testing.expectEqual(@as(f32, 1), s.last);
 }
 
 test "kit.spinner requests no frames under Reduce Motion" {
@@ -114,5 +112,5 @@ test "kit.spinner requests no frames under Reduce Motion" {
     var t: ui.Tester = undefined;
     try t.init(testing.allocator, .init(&s, Spin.view), .{ .width = 64, .height = 64 });
     defer t.deinit();
-    try expect_issue.open(496, t.ctx.animating, "kit.spinner still calls animationFrame under Reduce Motion");
+    try testing.expect(!t.ctx.animating);
 }
