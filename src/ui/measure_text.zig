@@ -4,6 +4,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const Context = @import("context.zig").Context;
+const icon_set = @import("icon_set.zig");
 const text = @import("text.zig");
 const rich = text.rich;
 
@@ -47,7 +48,7 @@ pub fn laid(c: *Context, str: []const u8, style: types.TextStyle, spans: []const
 /// The symbol `name` as layout sizes its box: its bounds and their
 /// padding, or a square of `size` when there is no such symbol.
 pub fn icon(c: *Context, name: []const u8, size: f32, weight: types.Weight) types.Size {
-    const sp = c.text.atlas.symbol(name, size, @backingInt(weight)) orelse return .{ .w = size, .h = size };
+    const sp = icon_set.sprite(&c.text.atlas, name, size, @backingInt(weight)) orelse return .{ .w = size, .h = size };
     return .{ .w = sp.w + 2 * sp.x, .h = sp.h + 2 * sp.y };
 }
 
