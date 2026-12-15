@@ -138,11 +138,16 @@ pub fn State(comptime PageType: type) type {
         fn onLeave3(widget: *Widget, _: Obj, _: u32, data: ?*anyopaque) callconv(.c) void {
             const page: *PageType = @ptrCast(@alignCast(data));
             if (page.queue.dead or !page.drop_session.active) return;
-            const was_webview = page.drop_session.decision == .webview;
+            if (page.drop_session.decision != .webview) dnd.common.g_signal_stop_emission_by_name(widget, "drag-leave");
+            // GTK 3 also emits drag-leave just before drag-drop. Keep the
+            // chosen route until onDrop3 handles that same event.
+            if (gtk.v3.gtk_get_current_event()) |event| {
+                defer gtk.v3.gdk_event_free(event);
+                if (gtk.api.gdk_event_get_event_type(event) == gtk.drop_start) return;
+            }
             page.enterDrop();
             defer page.leaveDrop();
             page.drop_session.onExit();
-            if (!was_webview and !page.queue.dead) dnd.common.g_signal_stop_emission_by_name(widget, "drag-leave");
         }
 
         fn onDrop3(widget: *Widget, ctx: Obj, x: c_int, y: c_int, time: u32, data: ?*anyopaque) callconv(.c) c_int {
@@ -158,7 +163,8 @@ pub fn State(comptime PageType: type) type {
                 page.drop_session.finishWebviewDrop();
                 return 0;
             }
-            if (page.drop_session.decision == .reject) {
+            const target = dnd.v3_api.gtk_drag_dest_find_target(widget, ctx, null);
+            if (page.drop_session.decision == .reject or target == null) {
                 page.enterDrop();
                 defer page.leaveDrop();
                 page.drop_session.onExit();
@@ -174,14 +180,8 @@ pub fn State(comptime PageType: type) type {
             page.drop_gtk.pending_epoch = tok;
             page.drop_gtk.pending_x = @floatFromInt(x);
             page.drop_gtk.pending_y = @floatFromInt(y);
-            const target = dnd.v3_api.gtk_drag_dest_find_target(widget, ctx, null) orelse {
-                page.drop_gtk.pending_epoch = null;
-                dnd.v3_api.gtk_drag_finish(ctx, 0, 0, time);
-                dnd.common.g_signal_stop_emission_by_name(widget, "drag-drop");
-                return 1;
-            };
-            dnd.v3_api.gtk_drag_get_data(widget, ctx, target, time);
             dnd.common.g_signal_stop_emission_by_name(widget, "drag-drop");
+            dnd.v3_api.gtk_drag_get_data(widget, ctx, target, time);
             return 1;
         }
 

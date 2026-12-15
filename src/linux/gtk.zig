@@ -174,6 +174,8 @@ pub const Api3 = struct {
     gtk_file_chooser_set_current_folder: *const fn (chooser: *anyopaque, folder: [*:0]const u8) callconv(.c) c_int,
     gtk_file_chooser_get_filenames: *const fn (chooser: *anyopaque) callconv(.c) ?*SList,
     gtk_file_chooser_get_filename: *const fn (chooser: *anyopaque) callconv(.c) ?[*:0]u8,
+    gtk_get_current_event: *const fn () callconv(.c) ?*Event,
+    gdk_event_free: *const fn (e: *Event) callconv(.c) void,
     gdk_event_get_coords: *const fn (e: *Event, x: *f64, y: *f64) callconv(.c) c_int,
     gdk_event_get_button: *const fn (e: *Event, button: *c_uint) callconv(.c) c_int,
     gdk_event_get_click_count: *const fn (e: *Event, count: *c_uint) callconv(.c) c_int,
@@ -400,3 +402,4 @@ pub const super_mask = 1 << 26;
 // Event types.
 pub const double_press = 5;
 pub const triple_press = 6;
+pub const drop_start = 26; // GTK 3: GDK_DROP_START

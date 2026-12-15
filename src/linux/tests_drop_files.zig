@@ -1,10 +1,10 @@
-//! File drops on a hidden GTK drawing area, with no pointer or clipboard.
+//! File drops on hidden GTK views, with no pointer or clipboard.
 const std = @import("std");
 const testing = std.testing;
 const gtk = @import("gtk.zig");
 const dnd = @import("drop_gtk.zig");
 const files = @import("drop_files.zig");
-const App = @import("app.zig").App;
+const makeApp = @import("tests_window.zig").makeApp;
 const Surface = @import("surface.zig").Surface;
 const ui = @import("../ui/ui.zig");
 const Obj = *anyopaque;
@@ -35,16 +35,7 @@ const Capture = struct {
 };
 
 fn make(capture: *Capture) !*Surface {
-    if (!gtk.ready()) return error.SkipZigTest;
-    const app = try testing.allocator.create(App);
-    app.* = .{
-        .gpa = testing.allocator,
-        .io = testing.io,
-        .options = .{ .quit_on_last_window_closed = false },
-        .flags = .{ .hidden = true },
-        .gui = true,
-        .cpu_only = true,
-    };
+    const app = try makeApp(testing.allocator);
     errdefer app.destroy();
     const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(capture, Capture.view) } });
     const s = win.surface.?;
@@ -285,4 +276,60 @@ test "GTK 3 native file drop matches the async reply, finishes once and cancels 
     try testing.expectEqual(3, Source.finished);
     try testing.expectEqual(0, Source.success);
     try testing.expectEqual(0, Source.deleted);
+}
+
+test "GTK 3 page drag-leave cancels an exit but keeps a drop for the host" {
+    if (!gtk.ready() or gtk.v4) return error.SkipZigTest;
+    if (!@import("webkit.zig").load()) return error.SkipZigTest;
+    const PageDrop = struct {
+        var cancels: usize = 0;
+        var event_type: c_int = 23; // GDK_DRAG_LEAVE
+        var newEvent: *const fn (c_int) callconv(.c) *gtk.Event = undefined;
+
+        fn current() callconv(.c) ?*gtk.Event {
+            return newEvent(event_type);
+        }
+        fn cancel(_: ?Obj) void {
+            cancels += 1;
+        }
+        fn drop(_: ?Obj, _: @import("../page_drop.zig").Event) bool {
+            return true;
+        }
+    };
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .page = .{
+        .url = "/",
+        .defer_initial_load = true,
+        .file_drop = .{ .on_drop = PageDrop.drop, .on_cancel = PageDrop.cancel },
+    } } });
+    const page = win.page.?;
+    const contextType = try sym("gdk_drag_context_get_type", fn () callconv(.c) usize);
+    const ctx = gtk.api.g_object_new(contextType(), null) orelse return error.NoDragContext;
+    defer gtk.api.g_object_unref(ctx);
+    const emit = try sym("g_signal_emit_by_name", fn (Obj, [*:0]const u8, ...) callconv(.c) void);
+    const saved = dnd.v3_api;
+    defer dnd.v3_api = saved;
+    const current = gtk.v3.gtk_get_current_event;
+    defer gtk.v3.gtk_get_current_event = current;
+    PageDrop.newEvent = try sym("gdk_event_new", fn (c_int) callconv(.c) *gtk.Event);
+    gtk.v3.gtk_get_current_event = PageDrop.current;
+    dnd.v3_api.gdk_drag_status = Source.status;
+    dnd.v3_api.gtk_drag_dest_find_target = Source.find;
+    dnd.v3_api.gtk_drag_get_data = Source.get;
+    dnd.v3_api.gtk_drag_finish = Source.finish;
+    Source.reads = 0;
+    var ok: c_int = 0;
+    emit(page.view, "drag-motion", ctx, @as(c_int, 70), @as(c_int, 30), @as(u32, 1), &ok);
+    emit(page.view, "drag-leave", ctx, @as(u32, 1));
+    try testing.expectEqual(1, PageDrop.cancels);
+    try testing.expect(!page.drop_session.active);
+
+    emit(page.view, "drag-motion", ctx, @as(c_int, 70), @as(c_int, 30), @as(u32, 2), &ok);
+    PageDrop.event_type = gtk.drop_start;
+    emit(page.view, "drag-leave", ctx, @as(u32, 2));
+    emit(page.view, "drag-drop", ctx, @as(c_int, 70), @as(c_int, 30), @as(u32, 2), &ok);
+    try testing.expectEqual(1, PageDrop.cancels);
+    try testing.expectEqual(1, Source.reads);
+    try testing.expect(page.drop_gtk.pending_epoch != null);
 }
