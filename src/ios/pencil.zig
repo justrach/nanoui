@@ -126,7 +126,7 @@ pub fn record(s: *Surface, t: objc.Object, event: ?objc.Object) types.Point {
 }
 
 /// The user's "Only Draw with Apple Pencil" (iPadOS 14).
-fn onlyDrawing() bool {
+pub fn onlyDrawing() bool {
     const cls = objc_getClass("UIPencilInteraction") orelse return false;
     if (!responds(cls, "prefersPencilOnlyDrawing")) return false;
     return objc.msg(objc.BOOL, cls, "prefersPencilOnlyDrawing", .{});
@@ -155,6 +155,7 @@ fn estimatesUpdated(obj: objc.Object, _: objc.SEL, touches: objc.Object) callcon
 /// Adds the hover recognizer and the Pencil's interaction to the view.
 pub fn attach(s: *Surface) Attached {
     var a: Attached = .{};
+    s.ctx.input.pen_only_drawing = onlyDrawing();
     if (objc_getClass("UIHoverGestureRecognizer")) |cls| {
         const r = objc.msg(objc.Object, objc.msg(objc.Object, cls, "alloc", .{}), "initWithTarget:action:", .{ s.uiview, objc.sel("nanouiPencilHover:") });
         // Only the Pencil's hover: a trackpad's pointer is the touch code's.

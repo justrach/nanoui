@@ -79,8 +79,9 @@ const Pad = struct {
         ui.penDraws(c, area.index);
         const origin: ui.Point = if (it.rect) |r| .{ .x = r.x, .y = r.y } else .{};
         const pen_ok = in.pen != null or !in.pen_only_drawing;
-        if (it.pressed and pen_ok) {
-            if (!s.drawing and !s.eraser) s.begin();
+        // The release frame still carries the stroke's last samples.
+        if ((it.pressed or s.drawing) and pen_ok) {
+            if (it.pressed and !s.drawing and !s.eraser) s.begin();
             if (in.pen == null) {
                 const at: ui.Point = .{ .x = in.mouse.x - origin.x, .y = in.mouse.y - origin.y };
                 if (s.eraser) s.erase(at, 12) else s.add(at, width(null));
@@ -89,7 +90,8 @@ const Pad = struct {
                 const at: ui.Point = .{ .x = p.at.x - origin.x, .y = p.at.y - origin.y };
                 if (s.eraser) s.erase(at, 12) else if (p.pen.contact) s.add(at, width(p.pen));
             }
-        } else s.drawing = false;
+        }
+        if (!it.pressed) s.drawing = false;
 
         const cv = ui.canvas(c, .{ .width = .fill, .height = .fill });
         const ink = ui.Color.hex(0x1d1d1f);

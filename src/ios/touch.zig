@@ -156,7 +156,11 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     const all = objc.msg(objc.Object, touches, "allObjects", .{});
     const t = pen_touch orelse objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
     const p = if (pen_touch != null) pencil.record(s, t, event) else location(s, t);
-    if (pen_touch == null) s.ctx.input.pen = null;
+    if (pen_touch == null) {
+        s.ctx.input.pen = null;
+        // A finger reads the setting too: it may change while the app runs.
+        s.ctx.input.pen_only_drawing = pencil.onlyDrawing();
+    }
     const was_flinging = st.flinging();
     st.* = .{ .finger = t, .pencil = pen_touch != null, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
     // A touch on a fling stops it, as on iOS, and presses nothing.
