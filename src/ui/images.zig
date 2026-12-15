@@ -16,7 +16,7 @@ const gpu = @import("gpu.zig");
 const decode = @import("images_decode.zig");
 const room = @import("images_room.zig");
 
-const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
+const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos);
 const AppleGlyph = if (portable) void else @import("color_glyph_mac.zig").Raster;
 
 /// The atlas's side when nothing asks for more.
