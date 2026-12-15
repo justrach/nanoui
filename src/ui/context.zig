@@ -28,6 +28,8 @@ pub const Node = struct {
     /// scrolls itself, a finger scrolls it and holds to select.
     text_input: bool = false,
     swipe_input: bool = false,
+    /// A pen draws on it (`ui.penDraws`): a pen pressed on it never scrolls.
+    pen_input: bool = false,
     /// Holds wrapping text: may shrink below its measured width in a row.
     flexible: bool = false,
     /// Built using the preceding size; a size change needs another frame.

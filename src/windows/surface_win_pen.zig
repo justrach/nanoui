@@ -89,6 +89,12 @@ pub fn pointerMessage(self: *Surface, msg: u32, wp: w.WPARAM) ?w.LRESULT {
     if (GetPointerPenInfo(id, &info) == 0) return null;
     const before = in.pen;
     in.pen = penOf(info);
+    if (self.window.hwnd) |h| {
+        var p = info.pointerInfo.ptPixelLocation;
+        _ = w.ScreenToClient(h, &p);
+        const at: @import("../ui/types.zig").Point = .{ .x = @as(f32, @floatFromInt(p.x)) / self.scale, .y = @as(f32, @floatFromInt(p.y)) / self.scale };
+        in.pen_samples.push(.{ .at = at, .pen = in.pen.?, .time = @as(f64, @floatFromInt(info.pointerInfo.dwTime)) / 1000 });
+    }
     // Pressure or tilt changed with the pen still: no mouse move follows,
     // so the stroke's frame is asked for here.
     if (msg == WM_POINTERUPDATE and in.down) {

@@ -6,7 +6,11 @@
 //! touch stops it or it meets an end. Held past an end, it rubber-bands
 //! and springs back when let go. A second finger makes a pinch: the press
 //! is canceled, and the fingers' spread and movement come as `input.zoom`
-//! and `input.pan`.
+//! and `input.pan`. An Apple Pencil is followed the same way (`pencil.zig`
+//! reads its force, tilt and samples), with two differences: pressed on a
+//! box that takes the pen (`ui.penDraws`) it drags there and never scrolls,
+//! and it rejects the palm: a finger down when it lands is cancelled, and
+//! fingers that land while it is down are ignored.
 const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("../ui/cf.zig");
@@ -19,6 +23,7 @@ const selecting = @import("selecting.zig");
 const tap_menu = @import("../ui/tap_menu.zig");
 const drag_payload = @import("../ui/drag_payload.zig");
 const SelectionChange = @import("textinput.zig").SelectionChange;
+const pencil = @import("pencil.zig");
 
 const Axis = scroll_x.Axis;
 const min_speed = scroll_x.min_fling_speed;
@@ -27,8 +32,12 @@ const min_speed = scroll_x.min_fling_speed;
 const away: types.Point = .{ .x = -1e6, .y = -1e6 };
 
 pub const State = struct {
-    /// The finger followed (the first down).
+    /// The finger followed (the first down), or the Pencil.
     finger: ?objc.Object = null,
+    /// `finger` is the Pencil.
+    pencil: bool = false,
+    /// The Pencil pressed a box that takes the pen: it drags, never scrolls.
+    pen_drag: bool = false,
     /// The second finger down, pinching with the first; a third is ignored.
     second: ?objc.Object = null,
     /// The pinch's last spread and middle.
@@ -113,6 +122,7 @@ fn modifiers(s: *Surface, event: ?objc.Object) void {
 /// The finger is up: no hover stays where it was.
 fn lift(s: *Surface) void {
     s.ctx.input.mouse = away;
+    s.ctx.input.pen = null;
     s.ctx.updateHot();
     s.frame();
 }
@@ -131,18 +141,27 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     @import("scenes.zig").noteActive(s.window);
     modifiers(s, event);
     const st = &s.touch;
+    const pen_touch = pencil.find(touches);
     if (st.finger) |first| {
-        if (st.second == null) pinchStart(s, first, other(touches, first) orelse return);
-        return;
+        // Fingers while the Pencil is down are a palm; the Pencil coming
+        // after a finger takes over from it.
+        if (st.pencil) return;
+        if (pen_touch == null) {
+            if (st.second == null) pinchStart(s, first, other(touches, first) orelse return);
+            return;
+        }
+        dropFinger(s);
+        if (s.dead) return;
     }
     const all = objc.msg(objc.Object, touches, "allObjects", .{});
-    const t = objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
-    const p = location(s, t);
+    const t = pen_touch orelse objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
+    const p = if (pen_touch != null) pencil.record(s, t, event) else location(s, t);
+    if (pen_touch == null) s.ctx.input.pen = null;
     const was_flinging = st.flinging();
-    st.* = .{ .finger = t, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
+    st.* = .{ .finger = t, .pencil = pen_touch != null, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
     // A touch on a fling stops it, as on iOS, and presses nothing.
     if (st.stopper) return;
-    if (objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
+    if (pen_touch == null and objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
         return pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
     // On the selection a finger presses nothing, so the selection stays: its
     // tap shows the menu, and holding still selects a word as anywhere.
@@ -155,7 +174,8 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
-    if (scroll_x.wheelOnTop(&s.ctx, p) and objc.msg(objc.NSUInteger, all, "count", .{}) == 1) {
+    st.pen_drag = st.pencil and onCanvas(s);
+    if (!st.pen_drag and scroll_x.wheelOnTop(&s.ctx, p) and objc.msg(objc.NSUInteger, all, "count", .{}) == 1) {
         st.deferred = true;
         st.swipe_owner = swipe.ownerAt(&s.ctx, p);
         return;
@@ -165,6 +185,12 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     if (s.dead) return;
     s.ctx.pointerDown();
     s.frame();
+}
+
+/// The pointer is over a box that takes the pen (`ui.penDraws`).
+fn onCanvas(s: *Surface) bool {
+    const c = &s.ctx;
+    return c.hot != 0 and c.hot_index < c.nodes.items.len and c.nodes.items[c.hot_index].pen_input;
 }
 
 /// The press a finger on a text page held back (`State.deferred`), made now:
@@ -259,7 +285,7 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     const st = &s.touch;
     if (st.second) |second| return pinchMove(s, st.finger.?, second);
     const t = followed(s, touches) orelse return;
-    const p = location(s, t);
+    const p = if (st.pencil) pencil.record(s, t, event) else location(s, t);
     const now = cf.CACurrentMediaTime();
     const dt: f32 = @floatCast(now - st.last_time);
     st.tap_distance = @max(st.tap_distance, tap_menu.distance(st.start, p));
@@ -269,10 +295,10 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     st.last_time = now;
     if (selecting.moved(s, p)) return;
     var delta: f32 = if (st.axis == .x) step_x else step_y;
-    const over_wheel = !st.scrolling and !st.stopper and
+    const over_wheel = !st.scrolling and !st.stopper and !st.pen_drag and
         scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner);
     const on_handle = drag_payload.touchGripActive(&s.ctx);
-    if (!st.scrolling and !s.selecting.held and !on_handle) {
+    if (!st.scrolling and !s.selecting.held and !on_handle and !st.pen_drag) {
         const ty = p.y - st.start.y;
         const tx = p.x - st.start.x;
         const wheel_axis: ?Axis = if (over_wheel and @abs(ty) > scroll_x.touch_slop and @abs(ty) >= @abs(tx)) .y else null;
@@ -336,7 +362,7 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     }
     const t = followed(s, touches) orelse return;
     st.finger = null;
-    const point = location(s, t);
+    const point = if (st.pencil) pencil.record(s, t, event) else location(s, t);
     const went = @max(st.tap_distance, tap_menu.distance(st.start, point));
     const carried = s.selecting.carry;
     if (carried) {
@@ -419,6 +445,13 @@ fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Objec
     const st = &s.touch;
     const second = st.second != null and objc.msg(objc.BOOL, touches, "containsObject:", .{st.second.?});
     if (followed(s, touches) == null and !second) return;
+    dropFinger(s);
+}
+
+/// The followed touch is let go of with nothing clicked: the system took
+/// it, or the Pencil came and the finger was a palm.
+fn dropFinger(s: *Surface) void {
+    const st = &s.touch;
     drag_payload.cancelTouchGrip(&s.ctx);
     const pressing = !st.scrolling and !st.stopper and !st.deferred;
     st.* = .{};
@@ -427,6 +460,7 @@ fn cancelled(obj: objc.Object, _: objc.SEL, touches: objc.Object, _: ?objc.Objec
     s.ctx.scroll_holding = false;
     // The system took the touch (a gesture, a call): nothing is clicked.
     s.ctx.input.mouse = away;
+    s.ctx.input.pen = null;
     s.ctx.updateHot();
     if (carried) s.ctx.input.down = false else if (pressing) s.ctx.pointerUp();
     s.frame();

@@ -89,6 +89,7 @@ fn setMouse(s: *Surface, event: objc.Object) void {
     s.ctx.input.mouse = s.toView(p);
     setMods(&s.ctx.input, objc.msg(objc.NSUInteger, event, "modifierFlags", .{}));
     surface_pen.read(&s.ctx.input, event);
+    surface_pen.sample(&s.ctx.input, event);
 }
 
 fn hitTest(obj: objc.Object, _: objc.SEL, point: objc.CGPoint) callconv(.c) ?objc.Object {

@@ -151,6 +151,7 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
                       fdwatch, loop, tests_*
 src/ios/              UIKit backend: app and scenes, windows as stacked screens,
                       surface (Metal view), touch (pointer, scrolling, flings),
+                      pencil (Apple Pencil: force, tilt, samples, hover, double-tap, squeeze),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,
                       main, launch, calls), JNI, windows as stacked screens, surface

@@ -19,6 +19,7 @@ const Context = ctx_mod.Context;
 const ui = @import("../ui/ui.zig");
 const Window = @import("window.zig").Window;
 const touch = @import("touch.zig");
+const pencil = @import("pencil.zig");
 const keys = @import("keys.zig");
 const selecting = @import("selecting.zig");
 const handles = @import("../ui/handles.zig");
@@ -67,6 +68,8 @@ pub const Surface = struct {
     insets: types.Edges = .{},
     keyboard: f32 = 0,
     touch: touch.State = .{},
+    /// The Pencil's hover recognizer and double-tap/squeeze interaction.
+    pencil: pencil.Attached = .{},
     selecting: selecting.State = .{},
     keys: keys.State,
     /// VoiceOver's elements, and the system's text size (`access.zig`).
@@ -112,7 +115,8 @@ pub const Surface = struct {
         const view_class = objc.defineClass(.{
             .name = "NanoUIView",
             .superclass = "UIView",
-            .methods = &(view_methods ++ touch.methods ++ keys.view_methods ++ ios_access.view_methods ++ map.view_methods ++ selecting.view_methods),
+            .protocols = &.{"UIPencilInteractionDelegate"},
+            .methods = &(view_methods ++ touch.methods ++ pencil.methods ++ keys.view_methods ++ ios_access.view_methods ++ map.view_methods ++ selecting.view_methods),
         });
         const uiview = objc.msg(objc.Object, objc.msg(objc.Object, view_class, "alloc", .{}), "initWithFrame:", .{objc.CGRect{}});
         self.* = .{
@@ -137,6 +141,7 @@ pub const Surface = struct {
         objc.msg(void, layer, "addSublayer:", .{renderer.layer});
         keys.attach(self);
         self.hinge = fold.attach(self);
+        self.pencil = pencil.attach(self);
 
         const link = objc.retain(objc.msg(objc.Object, objc.class("CADisplayLink"), "displayLinkWithTarget:selector:", .{ uiview, objc.sel("displayLinkFired:") }));
         objc.msg(void, link, "setPaused:", .{objc.YES});
@@ -155,6 +160,7 @@ pub const Surface = struct {
         keys.detach(self);
         if (self.hinge) |h| fold.detach(self, h);
         self.hinge = null;
+        pencil.detach(self, &self.pencil);
         if (self.display_link) |link| {
             // The link retains its target, the view: break the cycle.
             objc.msg(void, link, "invalidate", .{});
