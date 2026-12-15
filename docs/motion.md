@@ -18,10 +18,10 @@ frames are requested only while something is moving.
 or `Context.reduce_motion` is set. An active layout transition also
 settles at its destination on the next frame.
 
-`Context.animate` is a low-level scalar interpolator. It continues easing
-regardless of the system setting, so callers choose the policy. To make
-a drawer's position respect Reduce Motion automatically, animate its
-`x` target with a declarative frame:
+`Context.animate`, the low-level scalar interpolator, also returns its
+target at once under either flag, and `kit.spinner` holds still. A
+declarative frame chooses its own transition as well, so a drawer can
+animate its `x` target with one:
 
 ```zig
 const drawer = ui.motion.frame(c, .{
@@ -32,9 +32,8 @@ const panel = ui.div(c).motion(drawer);
 defer panel.end();
 ```
 
-Choose separately whether an opacity change eases or takes effect
-immediately. For an opacity animation owned by the drawer, add an
-`opacity` target to the same frame and it will follow the same policy.
+For an opacity animation owned by the drawer, add an `opacity` target to
+the same frame and it follows the same policy.
 
 ## Targets
 
