@@ -534,4 +534,8 @@ test {
 test {
     _ = @import("swipe.zig");
     _ = @import("scroll_x.zig");
+    _ = @import("tests_widget_a11y.zig");
+    _ = @import("tests_public_api.zig");
+    _ = @import("tests_wrap_end_click.zig");
+    _ = @import("../host_contract.zig");
 }

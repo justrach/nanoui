@@ -359,6 +359,29 @@ pub fn build(b: *std.Build) void {
     const check = b.addRunArtifact(lines);
     check.setCwd(b.path("."));
     b.step("lines", "Check that every file is at most 600 lines").dependOn(&check.step);
+
+    const platform = b.addExecutable(.{
+        .name = "check-platform",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/check-platform.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    const check_platform = b.addRunArtifact(platform);
+    check_platform.setCwd(b.path("."));
+    b.step("platform", "Check the platform feature matrix, Options gaps, stubs, and GetProcAddress alignCast").dependOn(&check_platform.step);
+
+    const new_feature = b.addExecutable(.{
+        .name = "new-feature",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/new_feature.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    const run_new_feature = b.addRunArtifact(new_feature);
+    run_new_feature.setCwd(b.path("."));
+    run_new_feature.addPassthruArgs();
+    b.step("new-feature", "Scaffold a cross-host App feature (contract, stubs, headless test)").dependOn(&run_new_feature.step);
 }
 
 /// An example as an iOS app: `zig-out/ios/<Name>.app`, and `run-<name>`

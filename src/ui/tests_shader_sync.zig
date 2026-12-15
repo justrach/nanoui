@@ -61,6 +61,46 @@ fn hasNumber(code: []const u8, wanted: []const u8) bool {
     return false;
 }
 
+test "renderers that paint spin apply it from time" {
+    try checkTimeTokens("spin-from-time", &.{
+        .{ .name = "Metal", .code = @embedFile("shader.metal"), .token = "xf.y * time" },
+        .{ .name = "OpenGL", .code = @embedFile("shader.glsl"), .token = "a_xf.y * time" },
+        .{ .name = "WebGPU", .code = @embedFile("shader.wgsl"), .token = "xf.y * params.time" },
+        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "xf.y * time", .issue = 489 },
+        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "xf[1]", .issue = 489 },
+    });
+}
+
+test "renderers that paint pulse apply it from time" {
+    try checkTimeTokens("pulse-from-time", &.{
+        .{ .name = "Metal", .code = @embedFile("shader.metal"), .token = "time / i.pulse.x" },
+        .{ .name = "OpenGL", .code = @embedFile("shader.glsl"), .token = "time / a_pulse.x" },
+        .{ .name = "WebGPU", .code = @embedFile("shader.wgsl"), .token = "params.time / i.pulse.x" },
+        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "time / a.pulse.x", .issue = 489 },
+        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "i.pulse[0]", .issue = 489 },
+    });
+}
+
+const TimeToken = struct {
+    name: []const u8,
+    code: []const u8,
+    token: []const u8,
+    issue: ?u32 = null,
+};
+
+fn checkTimeTokens(kind: []const u8, cases: []const TimeToken) !void {
+    const expect_issue = @import("expect_issue.zig");
+    for (cases) |case| {
+        const found = std.mem.indexOf(u8, case.code, case.token) != null;
+        if (case.issue) |n| {
+            try expect_issue.open(n, !found, case.name);
+        } else if (!found) {
+            std.debug.print("{s}: missing {s} token {s}\n", .{ case.name, kind, case.token });
+            return error.ShaderSpinDrift;
+        }
+    }
+}
+
 test "shader coefficient checks ignore comments and match whole numbers" {
     try testing.expect(hasNumber("uint h = x * 1664525u;", "1664525"));
     try testing.expect(hasNumber("float c = 0.950248f;", "0.950248"));

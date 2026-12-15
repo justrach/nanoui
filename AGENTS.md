@@ -136,6 +136,7 @@ src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas;
                       images_decode: from their sources; images_room: shelves, room made in place
 src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portable)
 src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
+src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches;
                       webkit: WebKitGTK, loaded with dlopen
@@ -149,7 +150,8 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
                       NCCALCSIZE, NCHITTEST, snap layouts), window_place
                       (geometry, frame_autosave), cursor (makeCursor),
                       fdwatch, loop, tests_*
-src/ios/              UIKit backend: app and scenes, windows as stacked screens,
+src/ios/              UIKit backend: app and scenes, windows as stacked screens
+                      (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,
@@ -188,6 +190,9 @@ zig build test            # unit and widget tests (renders offscreen with Metal)
 zig build test -Dportable=true   # the same with nanoui's own text and CPU renderer
 zig build test-bin -Dtarget=aarch64-linux-gnu --prefix zig-out/linux   # Linux tests, run in the container
 zig build lines           # enforce the 600-line limit
+zig build platform        # feature matrix, Options gaps, stub files, GetProcAddress @alignCast
+zig build new-feature -- --name foo --kind app-fn   # scaffold a cross-host App feature (add --write)
+sh tools/check-cross.sh   # compile test-bin for windows-arm64 (expected #515) and android
 zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets

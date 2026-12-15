@@ -19,6 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sh tools/check-security.sh
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - run: zig build lines
+      - run: zig build platform
 
   web:
     runs-on: ubuntu-24.04
@@ -69,6 +74,11 @@ jobs:
       - run: zig build -Dtarget=aarch64-windows-gnu --prefix zig-out/windows-arm64
       - run: zig build test-bin -Dtarget=aarch64-windows-gnu --prefix zig-out/windows-arm64
       - run: zig build test-nui
+      # test-bin for Windows on Arm: today an expected failure (#515, task_dialog @alignCast).
+      # Sits after test-nui so #516 can insert the direct test-bin line next to
+      # the app build without an add/add conflict. Drop this wrapper when that
+      # compile succeeds.
+      - run: sh tools/check-cross.sh windows-arm64
       - name: nui makes an app that builds, passes its test and renders
         run: |
           zig build nui
@@ -160,6 +170,7 @@ jobs:
           )
       # Android: the runner has its SDK, NDK and Java (ANDROID_HOME, ANDROID_NDK_HOME).
       - run: zig build -Dtarget=aarch64-linux-android
+      - run: sh tools/check-cross.sh android
       - run: zig build test-tools
 
   windows:
