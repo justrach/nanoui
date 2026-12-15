@@ -8,6 +8,7 @@ const types = @import("types.zig");
 const tf = @import("textfield.zig");
 const textedit = @import("textedit.zig");
 const drag = @import("textarea_drag.zig");
+const access_range = @import("access_range.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const EditState = ctx_mod.EditState;
@@ -29,8 +30,14 @@ pub const AreaOptions = struct {
     color: ?types.Color = null,
 };
 
-/// A visual line: bytes [start, end) of the text, without its newline.
-const Line = struct { start: usize, end: usize };
+const lines_mod = @import("textfield_lines.zig");
+/// A visual line: bytes [start, end) of the text, without its newline
+/// (`stop` is `end`: a wrapped line keeps its spaces).
+const Line = lines_mod.Line;
+/// The line the caret at a byte is on, and its x there: as the multiline
+/// field and `access_range` measure them.
+const lineAt = lines_mod.lineOf;
+const caretX = lines_mod.caretX;
 
 /// The visual lines of `s` in `w` points: each paragraph wrapped.
 fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const Line {
@@ -42,9 +49,9 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
         const wrapped = c.text.wrap(s[start..nl], style, w);
         for (wrapped, 0..) |l, i| {
             const end = if (i + 1 < wrapped.len) start + wrapped[i + 1].start else nl;
-            out.append(c.alloc(), .{ .start = start + l.start, .end = end }) catch break;
+            out.append(c.alloc(), .{ .start = start + l.start, .end = end, .stop = end }) catch break;
         }
-        if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl }) catch {};
+        if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl, .stop = nl }) catch {};
         if (nl == s.len) break;
         start = nl + 1;
     }
@@ -54,17 +61,6 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
 fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
     const l = lines[@min(i, lines.len - 1)];
     return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
-}
-
-/// The line the caret at `pos` is on.
-fn lineAt(lines: []const Line, pos: usize) usize {
-    var i: usize = 0;
-    while (i + 1 < lines.len and lines[i + 1].start <= pos) i += 1;
-    return i;
-}
-
-fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, pos: usize) f32 {
-    return c.text.caretX(s[l.start..l.end], style, @min(pos, l.end) -| l.start);
 }
 
 /// The byte under `x` on line `i`.
@@ -411,6 +407,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         if (caret_y < e.scroll_y) e.scroll_y = caret_y;
         if (caret_y + lh > e.scroll_y + view_h) e.scroll_y = caret_y + lh - view_h;
     }
+    e.scroll_y = access_range.revealScroll(c, it.id, s, lines, lh, e.scroll_y, view_h);
     e.scroll_y = std.math.clamp(e.scroll_y, 0, @max(0, total - view_h));
     if (scrollable) c.scroll.put(c.gpa, it.id, e.scroll_y) catch {} else _ = c.scroll.remove(it.id);
 
@@ -453,6 +450,8 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             .caret_rect = .{ .x = origin.x + caret_x, .y = origin.y + caret_y, .w = 1.5, .h = lh },
             .ends = if (hi > lo and it.rect != null) selectionEnds(c, s, style, lines, lo, hi, origin, lh) else null,
             .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
+            .style = @import("textfield_lines.zig").drawn(style, opts.color orelse th.text),
+            .lines = .{ .lines = lines, .origin = origin, .line_height = lh, .caret_line = cl },
         };
     }
     return result;

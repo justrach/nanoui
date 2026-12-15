@@ -328,6 +328,7 @@ test {
             _ = @import("windows/tests_task_dialog.zig");
             _ = @import("windows/automation.zig");
             _ = @import("windows/tests_automation.zig");
+            _ = @import("windows/tests_automation_caret.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");

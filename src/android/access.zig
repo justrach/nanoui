@@ -115,15 +115,8 @@ pub fn publish(surface: *Surface) void {
         }
     }
     const sel_change = state.selection.update(elements.items);
-    var ann: []const u8 = "";
-    if (surface.ctx.access.announcement_len > 0) {
-        ann = a.dupe(u8, surface.ctx.access.announcement[0..surface.ctx.access.announcement_len]) catch "";
-        surface.ctx.access.announcement_len = 0;
-    } else if (sel_change) |sc| {
-        var msg_buf: [256]u8 = undefined;
-        const formatted = access_selection.formatAnnouncement(&msg_buf, sc);
-        ann = a.dupe(u8, formatted) catch "";
-    }
+    var msg_buf: [256]u8 = undefined;
+    const ann = access_selection.takeAnnouncement(&surface.ctx.access, sel_change, &msg_buf);
     host.publish(host.context, .{
         .window = state.window,
         .scale = surface.scale,
