@@ -409,6 +409,7 @@ pub const Context = struct {
         c.stack.clearRetainingCapacity();
         c.next_hits.clearRetainingCapacity();
         c.a11y_items.clearRetainingCapacity();
+        c.access.documents = &.{};
         c.focusable_ids.clearRetainingCapacity();
         c.stage_count = 0;
         c.cursor_hand = false;

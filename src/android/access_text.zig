@@ -3,6 +3,8 @@
 //! checks, and service enable/disable window tracking.
 const std = @import("std");
 const ui_access = @import("../ui/access.zig");
+const document_mod = @import("../ui/access_document.zig");
+const Context = @import("../ui/context.zig").Context;
 
 pub const Selection = struct {
     element: u64,
@@ -14,6 +16,9 @@ pub const Selection = struct {
 pub const TextRange = struct {
     start: u32,
     end: u32,
+    /// 0: offsets are in the focused field's buffer. Nonzero: a published
+    /// paragraph id (`ui.access.document`).
+    paragraph: u64 = 0,
 };
 
 pub const Action = union(enum) {
@@ -84,6 +89,31 @@ pub fn selectionFor(element_id: u64, text: []const u8, anchor: usize, caret: usi
         .end_utf16 = @max(a, b),
         .text_len_utf16 = utf8ToUtf16(text, text.len),
     };
+}
+
+/// Maps a UTF-16 set-selection action onto a published document or the
+/// focused field's buffer (`paragraph` 0).
+pub fn applyDocumentSelect(c: *Context, element_id: u64, range: TextRange) bool {
+    if (range.paragraph == 0) {
+        const focused = c.focused_text orelse return false;
+        if (focused.id != element_id) return false;
+        return document_mod.applySelect(
+            c,
+            element_id,
+            0,
+            utf16ToUtf8(focused.text, range.start),
+            utf16ToUtf8(focused.text, range.end),
+        );
+    }
+    const doc = document_mod.of(c, element_id) orelse return false;
+    const p = document_mod.paragraph(doc, range.paragraph) orelse return false;
+    return document_mod.applySelect(
+        c,
+        element_id,
+        p.id,
+        utf16ToUtf8(p.text, range.start),
+        utf16ToUtf8(p.text, range.end),
+    );
 }
 
 pub fn supports(element: ui_access.Element, action: Action) bool {
@@ -163,6 +193,7 @@ test "Android access selection redacts passwords and supports editable text acti
     var field: ui_access.Element = .{ .id = 5, .role = .text_field, .label = "Notes", .rect = .{} };
     try testing.expect(supports(field, .activate));
     try testing.expect(supports(field, .{ .set_selection = .{ .start = 1, .end = 3 } }));
+    try testing.expectEqual(@as(u64, 0), (Action{ .set_selection = .{ .start = 1, .end = 3 } }).set_selection.paragraph);
     try testing.expect(supports(field, .copy));
     try testing.expect(supports(field, .cut));
     try testing.expect(supports(field, .paste));

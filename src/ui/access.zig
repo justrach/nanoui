@@ -15,6 +15,10 @@ const types = @import("types.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const Theme = @import("theme.zig").Theme;
+const document_mod = @import("access_document.zig");
+pub const Document = document_mod.Document;
+pub const Paragraph = document_mod.Paragraph;
+pub const document = document_mod.publish;
 
 /// `listbox` holds a picker's results and `option` is one of them. Like a
 /// `list`, a listbox does not swallow what is inside it (`holdsElements`): its
@@ -78,6 +82,8 @@ pub const Access = struct {
     announcement_len: usize = 0,
     /// The screen changed (`screenChanged`): VoiceOver starts again at its top.
     screen_changed: bool = false,
+    /// Documents custom editors published this frame (`document`).
+    documents: []const document_mod.Document = &.{},
 };
 
 /// The zoom text is drawn at: the view's, times Dynamic Type's.

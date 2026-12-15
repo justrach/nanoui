@@ -102,6 +102,15 @@ pub const Replacement = struct {
     source: Source = .edit,
 };
 
+/// A screen reader set the selection in a published document.
+pub const A11ySelect = struct {
+    id: u64,
+    anchor_paragraph: u64,
+    anchor: usize,
+    caret_paragraph: u64,
+    caret: usize,
+};
+
 /// What text input does to the focused text, in AppKit's terms: typed or
 /// pasted text, an input method's composition, and editing commands.
 pub const TextOp = union(enum) {
@@ -354,6 +363,8 @@ pub const Input = struct {
     a11y_press: u64 = 0,
     /// An assistive client asked to show a range of a text (`TextReveal`).
     a11y_reveal: ?TextReveal = null,
+    /// A screen reader set the selection in a published document (`access.document`).
+    a11y_select: ?A11ySelect = null,
     /// A pinch in this event (two fingers on a touch screen, a trackpad's
     /// magnify): how much it scaled by (1: none), about `mouse`.
     zoom: f32 = 1,
@@ -450,6 +461,7 @@ pub const Input = struct {
         i.a11y_step = null;
         i.a11y_press = 0;
         i.a11y_reveal = null;
+        i.a11y_select = null;
         i.zoom = 1;
         i.pan = .{};
         i.swipe = null;
