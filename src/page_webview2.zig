@@ -16,6 +16,7 @@ const drop = @import("page_webview2_drop.zig");
 const file_drag = @import("page_webview2_file_drag.zig");
 const nav = @import("page_webview2_nav.zig");
 const download = @import("page_webview2_download.zig");
+const frames = @import("page_webview2_frames.zig");
 const page = @import("page.zig");
 const page_request = @import("page_request.zig");
 const window_mod = @import("windows/window.zig");
@@ -63,6 +64,7 @@ pub const Page = struct {
     token_frame_nav: ?i64 = null,
     token_new_window: ?i64 = null,
     downloads: download.Tracker = .{},
+    frames: frames.Tracker = .{},
     drop_host: ?*drop.DropHost = null,
     file_drag: file_drag.Host = .{},
     pending_req: page_request.PendingState = .{},
@@ -181,6 +183,7 @@ pub const Page = struct {
         if (window.page == self) window.page = null;
         self.endHiddenShow();
         self.downloads.close(self.queue.gpa);
+        self.frames.close(self);
         if (self.drop_host) |d| d.onClose();
         // The Window may disappear now. Only on-stack operations keep the
         // page and its COM references until they unwind; they check dead
@@ -198,6 +201,7 @@ pub const Page = struct {
         const gpa = self.queue.gpa;
         self.pending_req.close(gpa);
         self.scope.clear(gpa);
+        self.frames.close(self);
         self.queue.deinit();
         if (self.webview) |v| {
             if (self.token_resource != 0) _ = wv.WebView.removeWebResourceRequested(v, self.token_resource);
@@ -484,6 +488,8 @@ pub const Page = struct {
             if (wv.WebView.addWebMessageReceived(v, h, &self.token_message) < 0) self.token_message = 0;
             _ = wv.Com.release(h);
         } else |_| {}
+        if (self.queue.dead) return;
+        self.frames.attach(self, v);
         if (self.queue.dead) return;
         // The page is there once its navigation completes: `--nanoui-eval`
         // runs then, when there is a document to run it in.

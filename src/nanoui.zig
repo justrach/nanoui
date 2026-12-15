@@ -134,6 +134,7 @@ pub const PageDownload = @import("window_types.zig").PageDownload;
 pub const PageNavigationDecision = @import("window_types.zig").PageNavigationDecision;
 pub const PageNavigationRequest = @import("window_types.zig").PageNavigationRequest;
 pub const PageNavigationPolicy = @import("window_types.zig").PageNavigationPolicy;
+pub const PageIpcPolicy = @import("window_types.zig").PageIpcPolicy;
 /// How high a window stacks (`WindowOptions.level`, `Window.setLevel`).
 pub const WindowLevel = @import("window_types.zig").Level;
 /// A connected screen (`App.screens`), the About panel's options
@@ -313,6 +314,7 @@ test {
             _ = @import("page_file_drag.zig");
             _ = @import("page_webview2_file_drag.zig");
             _ = @import("page_webview2_file_drag_ole.zig");
+            _ = @import("windows/tests_webview2_frame.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);

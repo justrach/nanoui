@@ -40,6 +40,10 @@ pub const Page = struct {
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
+    /// Hex token the top-frame wrap prepends to `postMessage`. WebKitGTK's
+    /// script-message signal has no frame: a message without this came from
+    /// a subframe (or a hand-rolled post) and is not the main document.
+    ipc_token: [32]u8 = undefined,
 
     pub fn enterDrop(self: *Page) void {
         self.drop_busy += 1;
@@ -95,12 +99,15 @@ pub const Page = struct {
             .view = view,
             .manager = manager,
             .drop_session = page_drop.Session.init(options.file_drop),
+            .ipc_token = randomToken(app.io),
         };
         self.queue.send = &sendJs;
         self.queue.ctx = self;
 
         wk.api.webkit_settings_set_enable_developer_extras(wk.api.webkit_web_view_get_settings(view), @intFromBool(options.inspectable));
-        const script = wk.api.webkit_user_script_new(page.bridge_js, wk.top_frame, wk.document_start, null, null);
+        const src = try std.fmt.allocPrintSentinel(gpa, "{s}{s}{s}{s}", .{ ipc_wrap_pre, &self.ipc_token, ipc_wrap_post, page.bridge_js }, 0);
+        defer gpa.free(src);
+        const script = wk.api.webkit_user_script_new(src, wk.top_frame, wk.document_start, null, null);
         defer wk.api.webkit_user_script_unref(script);
         wk.api.webkit_user_content_manager_add_script(manager, script);
         _ = wk.api.webkit_user_content_manager_register_script_message_handler(manager, "nanoui", null);
@@ -326,8 +333,30 @@ fn onMessage(_: *anyopaque, value: *anyopaque, data: ?*anyopaque) callconv(.c) v
     const js_value = if (wk.six) value else wk.v4x.webkit_javascript_result_get_js_value(value);
     const text = wk.api.jsc_value_to_string(js_value) orelse return;
     defer gtk.api.g_free(text);
+    const tagged = taggedMessage(&self.ipc_token, std.mem.span(text));
+    const uri = wk.api.webkit_web_view_get_uri(self.view);
+    const origin: []const u8 = if (tagged.main) (if (uri) |u| std.mem.span(u) else "") else "";
     // The page may close its window here: `self` is not used after this.
-    ipc.handleMessage(self.queue.window, std.mem.span(text));
+    ipc.handlePageMessage(self.queue.window, self, tagged.body, origin, tagged.main);
+}
+
+/// Top-frame wrap: script-message-received has no FrameInfo (the JSCValue is
+/// deserialized in a dummy context). Subframes cannot read this closure.
+const ipc_wrap_pre =
+    \\(function(t){try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.nanoui;if(!h||h.__nanouiTok)return;var s=h.postMessage.bind(h);h.postMessage=function(m){s(t+"\n"+(typeof m==="string"?m:JSON.stringify(m)));};h.__nanouiTok=1;}catch(e){}})("
+;
+const ipc_wrap_post = "\");";
+
+fn randomToken(io: std.Io) [32]u8 {
+    var raw: [16]u8 = undefined;
+    io.random(&raw);
+    return std.fmt.bytesToHex(raw, .lower);
+}
+
+fn taggedMessage(token: []const u8, span: []const u8) struct { body: []const u8, main: bool } {
+    if (span.len >= token.len + 1 and std.mem.eql(u8, span[0..token.len], token) and span[token.len] == '\n')
+        return .{ .body = span[token.len + 1 ..], .main = true };
+    return .{ .body = span, .main = false };
 }
 
 /// The web process died, by a crash (0) or out of memory (1), and the window
@@ -461,4 +490,23 @@ fn respond(request: *anyopaque, served: page.Served) void {
     wk.api.webkit_uri_scheme_response_set_content_type(response, mime);
     wk.api.webkit_uri_scheme_response_set_status(response, served.status, null);
     wk.api.webkit_uri_scheme_request_finish_with_response(request, response);
+}
+
+const testing = std.testing;
+
+test "a tagged WebKitGTK message is the main frame" {
+    const tok = "0123456789abcdef0123456789abcdef";
+    const t = taggedMessage(tok, tok ++ "\n{\"t\":\"call\"}");
+    try testing.expect(t.main);
+    try testing.expectEqualStrings("{\"t\":\"call\"}", t.body);
+}
+
+test "an untagged WebKitGTK message is a subframe" {
+    const tok = "0123456789abcdef0123456789abcdef";
+    try testing.expect(!taggedMessage(tok, "{\"t\":\"call\"}").main);
+    try testing.expect(!taggedMessage(tok, tok).main);
+    try testing.expect(!taggedMessage(tok, "").main);
+    const empty = taggedMessage(tok, tok ++ "\n");
+    try testing.expect(empty.main);
+    try testing.expectEqualStrings("", empty.body);
 }

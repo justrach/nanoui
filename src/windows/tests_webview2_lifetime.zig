@@ -269,7 +269,7 @@ const Closing = struct {
         const p: *Page = @ptrCast(@alignCast(call.page.?));
         // Nested IPC resets its boolean dispatch flag before the outer call
         // finishes. The handler's stack pin must still protect this page.
-        ipc.handlePageMessage(call.window, p, "{\"t\":\"log\"}", "");
+        ipc.handlePageMessage(call.window, p, "{\"t\":\"log\"}", "", true);
         call.window.app.destroy();
         // The App and Window are gone, even though the outer call is live.
         _ = event(self.handler, @ptrFromInt(0x10));

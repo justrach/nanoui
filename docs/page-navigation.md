@@ -21,9 +21,11 @@ For WKWebView, use `navigation_policy` (and `configure` content rules) rather th
 
 `Call.page` and `Call.label` identify the NanoUI page instance, while `Call.url`
 and `Call.origin()` carry the sending document's URL/origin on backends that
-report frame URLs (WKWebView `frameInfo.request.URL`, WebView2 `Source`, falling
-back to `Page.queue.current_url` when none is reported). Gate sensitive methods
-using both `call.label` and `call.origin()`:
+report frame URLs (WKWebView `frameInfo.request.URL`, WebView2 `Source`,
+WebKitGTK the view URI of a tagged main-frame post). A subframe the backend
+cannot name has no origin. A main-frame call with none reported falls back to
+`Page.queue.current_url`. Gate sensitive methods using both `call.label` and
+`call.origin()`:
 
 ```zig
 const AuthService = struct {
@@ -39,3 +41,29 @@ const AuthService = struct {
     }
 };
 ```
+
+A page that loads remote or mixed content can refuse callers before any
+service sees them, instead of checking in every method, with
+`PageOptions.ipc_policy`:
+
+```zig
+.content = .{ .page = .{
+    .url = "/",
+    .assets = &assets,
+    .ipc_policy = .{ .origins = &.{ "nanoui://localhost", "https://app.example.com" }, .main_frame_only = true },
+} },
+```
+
+A refused call gets the usual error reply (`"Auth.getToken: CallerNotAllowed"`)
+and never reaches the service. `origins` are compared with `call.origin()` as
+scoped headers compare origins (`page_request.sameOrigin`): scheme, host
+without regard to case, and port, `https://a.com` being `https://a.com:443`.
+An unknown origin matches none. Empty `origins` allows any origin, and without
+a policy every call is served, as before. The policy covers calls to bound
+services, not the bridge's window messages (drag, close, title).
+
+| Backend | Origin | Frame |
+| --- | --- | --- |
+| WKWebView (macOS, iOS) | `frameInfo.request.URL`, or `securityOrigin` when the request has no URL | `frameInfo.isMainFrame` |
+| WebView2 | the message's `Source` | The core view's `WebMessageReceived` is the main frame; an iframe's `chrome.webview.postMessage` is `ICoreWebView2Frame2.WebMessageReceived` (`is_main_frame` false). |
+| WebKitGTK | a tagged main-frame post uses the view's URI; an untagged post has no origin | a top-frame wrap of `webkit.messageHandlers.nanoui.postMessage` prefixes a per-page token (`script-message-received` has no FrameInfo); untagged messages are subframes |

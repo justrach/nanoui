@@ -102,7 +102,7 @@ test "a call carries its page, label and the sending document's origin" {
     var r: Rig = undefined;
     try r.init("motion-code", "/code.html");
     defer r.deinit();
-    I.handlePageMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/code.html?x=1");
+    I.handlePageMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/code.html?x=1", true);
     try testing.expectEqual(@as(?*anyopaque, @ptrCast(&r.page)), r.code.seen.page);
     try testing.expectEqualStrings("motion-code", r.code.seen.label[0..r.code.seen.label_len]);
     try testing.expectEqualStrings(page_mod.origin ++ "/code.html?x=1", r.code.seen.url[0..r.code.seen.url_len]);
@@ -114,7 +114,7 @@ test "a page that navigated itself is seen where it went" {
     var r: Rig = undefined;
     try r.init("motion-code", "/code.html");
     defer r.deinit();
-    I.handlePageMessage(&r.window, &r.page, call_body, "https://evil.example/x");
+    I.handlePageMessage(&r.window, &r.page, call_body, "https://evil.example/x", true);
     try testing.expectEqualStrings("https://evil.example", r.code.seen.origin[0..r.code.seen.origin_len]);
 }
 
@@ -130,6 +130,42 @@ test "without a source the app's path resolves onto its origin" {
     r.page.queue.current_url = "http://localhost:5173/";
     I.handleMessage(&r.window, call_body);
     try testing.expectEqualStrings("http://localhost:5173", r.code.seen.origin[0..r.code.seen.origin_len]);
+}
+
+test "a page's IPC policy refuses a foreign origin before the service" {
+    var r: Rig = undefined;
+    try r.init("", "/");
+    defer r.deinit();
+    r.page.queue.options.ipc_policy = .{ .origins = &.{page_mod.origin} };
+    I.handlePageMessage(&r.window, &r.page, call_body, "https://evil.example/x", true);
+    try testing.expectEqual(@as(?*anyopaque, null), r.code.seen.page);
+    try testing.expectEqualStrings("{\"t\":\"reply\",\"id\":7,\"ok\":false,\"e\":\"Code.who: CallerNotAllowed\"}", r.page.sent.items);
+    // Its own origin is served.
+    r.page.sent.clearRetainingCapacity();
+    I.handlePageMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/index.html", true);
+    try testing.expectEqualStrings(page_mod.origin, r.code.seen.origin[0..r.code.seen.origin_len]);
+}
+
+test "a page's IPC policy refuses a subframe when main_frame_only" {
+    var r: Rig = undefined;
+    try r.init("", "/");
+    defer r.deinit();
+    r.page.queue.options.ipc_policy = .{ .origins = &.{page_mod.origin}, .main_frame_only = true };
+    I.handlePageMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/frame.html", false);
+    try testing.expectEqual(@as(?*anyopaque, null), r.code.seen.page);
+    try testing.expect(std.mem.indexOf(u8, r.page.sent.items, "\"ok\":false") != null);
+    I.handlePageMessage(&r.window, &r.page, call_body, page_mod.origin ++ "/index.html", true);
+    try testing.expectEqual(@as(?*anyopaque, @ptrCast(&r.page)), r.code.seen.page);
+}
+
+test "a subframe with no source is not the host document" {
+    var r: Rig = undefined;
+    try r.init("", "/code.html");
+    defer r.deinit();
+    r.page.queue.options.ipc_policy = .{ .origins = &.{page_mod.origin} };
+    I.handlePageMessage(&r.window, &r.page, call_body, "", false);
+    try testing.expectEqual(@as(?*anyopaque, null), r.code.seen.page);
+    try testing.expect(std.mem.indexOf(u8, r.page.sent.items, "CallerNotAllowed") != null);
 }
 
 test "a URL too long to keep clears the current one" {

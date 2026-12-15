@@ -416,7 +416,9 @@ test "WebView2 downloads require a navigation handler and accept its zero token"
         p.queue.options.download = .{ .decide_destination = Fixture.decide };
         p.controllerReady(&ctl.com);
         try testing.expectEqual(token, p.token_nav_start);
-        try testing.expectEqual(@as(usize, if (token == null) 0 else 1), view.downloads_queries);
+        // ICoreWebView2_4: FrameCreated always, DownloadStarting only when a nav token exists.
+        const webview4_queries: usize = if (token == null) 1 else 2;
+        try testing.expectEqual(webview4_queries, view.downloads_queries);
         try testing.expect(p.filter_blocked);
         try testing.expectEqual(@as(usize, 1), host.errors);
         try testing.expectEqual(@as(usize, 0), view.navigates);
