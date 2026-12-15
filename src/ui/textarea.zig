@@ -79,6 +79,13 @@ fn caretLine(lines: []const Line, e: *const EditState) usize {
     return row;
 }
 
+/// A caret placed on row `row` stays on that row: at the end of a
+/// soft-wrapped row it is that row's end, not the next row's start.
+fn keepOnRow(lines: []const Line, row: usize, e: *EditState) void {
+    const i = @min(row, lines.len - 1);
+    if (e.caret == lines[i].end and i + 1 < lines.len and lines[i + 1].start == e.caret) e.wrap_end = e.caret;
+}
+
 fn resetNavigation(e: *EditState) void {
     e.vertical_goal = null;
     e.wrap_end = null;
@@ -101,7 +108,7 @@ fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *Edit
     } else {
         const row: usize = @intCast(target);
         e.caret = indexOn(c, s, style, lines, row, x);
-        if (row + 1 < lines.len and e.caret == lines[row + 1].start) e.wrap_end = e.caret;
+        keepOnRow(lines, row, e);
     }
     if (!extend) e.anchor = e.caret;
 }
@@ -140,7 +147,7 @@ fn lineCommand(c: *Context, buffer: *tf.TextBuffer, e: *EditState, style: types.
     resetNavigation(e);
     const selecting = cmd == .select_line_start or cmd == .select_line_end;
     tf.apply(buffer, e, .{ .select = .{ .anchor = if (selecting) e.anchor else target, .caret = target } }, .{}, c.clipboard, result);
-    if (toward_end and wrapped and end == line.end) e.wrap_end = e.caret;
+    if (toward_end) keepOnRow(lines, row, e);
 }
 
 /// Apply an editing command whose target depends on the visual rows.
@@ -267,6 +274,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                 const hi = @max(e.caret, e.anchor);
                 const in_sel = pointInSelection(c, buffer.text(), style, lines, lo, hi, x, y_content, lh);
                 drag.armOrSelect(c, e, buffer.text(), press_at, in_sel);
+                keepOnRow(lines, row, e);
             } else if (secondary) {
                 drag.cancel(e);
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
@@ -281,6 +289,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             } else if (!drag.updateDrag(c, buffer, e, pointerIndexOn(c, buffer.text(), style, lines, row, x, false), &result) and e.selecting and c.input.down) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
+                keepOnRow(lines, row, e);
             }
             if (!c.input.down or c.input.pointer_cancelled) e.selecting = false;
         }
