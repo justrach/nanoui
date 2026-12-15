@@ -19,7 +19,10 @@ pub const Tracker = struct {
     token: i64 = 0,
     frames: std.ArrayList(Live) = .empty,
 
+    /// Only under an `ipc_policy`: without one a subframe's messages stay
+    /// unheard, as WebView2 leaves them, rather than reach every service.
     pub fn attach(self: *Tracker, p: *Page, view: *Com) void {
+        if (p.queue.options.ipc_policy == null) return;
         const view4 = wv.query(view, &api.iid_webview4) orelse return;
         if (p.queue.dead) {
             view4.release();

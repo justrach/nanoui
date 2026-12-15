@@ -8,6 +8,7 @@ const wk = @import("linux/webkit.zig");
 const page = @import("page.zig");
 const page_drop = @import("page_drop.zig");
 const page_request = @import("page_request.zig");
+const page_ipc = @import("page_ipc.zig");
 const linux_drop = @import("linux/page_drop.zig");
 const file_drag = @import("page_webkitgtk_file_drag.zig");
 const page_download = @import("linux/page_download.zig");
@@ -40,10 +41,9 @@ pub const Page = struct {
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
-    /// Hex token the top-frame wrap prepends to `postMessage`. WebKitGTK's
-    /// script-message signal has no frame: a message without this came from
-    /// a subframe (or a hand-rolled post) and is not the main document.
-    ipc_token: [32]u8 = undefined,
+    /// What marks the top frame's messages: the signal names no frame, and
+    /// one without this came from a subframe.
+    ipc_tag: page_ipc.Tag = undefined,
 
     pub fn enterDrop(self: *Page) void {
         self.drop_busy += 1;
@@ -99,13 +99,13 @@ pub const Page = struct {
             .view = view,
             .manager = manager,
             .drop_session = page_drop.Session.init(options.file_drop),
-            .ipc_token = randomToken(app.io),
+            .ipc_tag = .init(app.io),
         };
         self.queue.send = &sendJs;
         self.queue.ctx = self;
 
         wk.api.webkit_settings_set_enable_developer_extras(wk.api.webkit_web_view_get_settings(view), @intFromBool(options.inspectable));
-        const src = try std.fmt.allocPrintSentinel(gpa, "{s}{s}{s}{s}", .{ ipc_wrap_pre, &self.ipc_token, ipc_wrap_post, page.bridge_js }, 0);
+        const src = try self.ipc_tag.script(gpa, page.bridge_js);
         defer gpa.free(src);
         const script = wk.api.webkit_user_script_new(src, wk.top_frame, wk.document_start, null, null);
         defer wk.api.webkit_user_script_unref(script);
@@ -320,30 +320,11 @@ fn onMessage(_: *anyopaque, value: *anyopaque, data: ?*anyopaque) callconv(.c) v
     const js_value = if (wk.six) value else wk.v4x.webkit_javascript_result_get_js_value(value);
     const text = wk.api.jsc_value_to_string(js_value) orelse return;
     defer gtk.api.g_free(text);
-    const tagged = taggedMessage(&self.ipc_token, std.mem.span(text));
-    const uri = wk.api.webkit_web_view_get_uri(self.view);
-    const origin: []const u8 = if (tagged.main) (if (uri) |u| std.mem.span(u) else "") else "";
+    const message = self.ipc_tag.parse(std.mem.span(text));
+    const uri = if (wk.api.webkit_web_view_get_uri(self.view)) |u| std.mem.span(u) else "";
+    const source = if (message.main) page_ipc.documentUrl(message.origin, uri) else "";
     // The page may close its window here: `self` is not used after this.
-    ipc.handlePageMessage(self.queue.window, self, tagged.body, origin, tagged.main);
-}
-
-/// Top-frame wrap: script-message-received has no FrameInfo (the JSCValue is
-/// deserialized in a dummy context). Subframes cannot read this closure.
-const ipc_wrap_pre =
-    \\(function(t){try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.nanoui;if(!h||h.__nanouiTok)return;var s=h.postMessage.bind(h);h.postMessage=function(m){s(t+"\n"+(typeof m==="string"?m:JSON.stringify(m)));};h.__nanouiTok=1;}catch(e){}})("
-;
-const ipc_wrap_post = "\");";
-
-fn randomToken(io: std.Io) [32]u8 {
-    var raw: [16]u8 = undefined;
-    io.random(&raw);
-    return std.fmt.bytesToHex(raw, .lower);
-}
-
-fn taggedMessage(token: []const u8, span: []const u8) struct { body: []const u8, main: bool } {
-    if (span.len >= token.len + 1 and std.mem.eql(u8, span[0..token.len], token) and span[token.len] == '\n')
-        return .{ .body = span[token.len + 1 ..], .main = true };
-    return .{ .body = span, .main = false };
+    ipc.handlePageMessage(self.queue.window, self, message.body, source, message.main);
 }
 
 /// The web process died, by a crash (0) or out of memory (1), and the window
@@ -478,23 +459,4 @@ fn respond(request: *anyopaque, served: page.Served) void {
     wk.api.webkit_uri_scheme_response_set_content_type(response, mime);
     wk.api.webkit_uri_scheme_response_set_status(response, served.status, null);
     wk.api.webkit_uri_scheme_request_finish_with_response(request, response);
-}
-
-const testing = std.testing;
-
-test "a tagged WebKitGTK message is the main frame" {
-    const tok = "0123456789abcdef0123456789abcdef";
-    const t = taggedMessage(tok, tok ++ "\n{\"t\":\"call\"}");
-    try testing.expect(t.main);
-    try testing.expectEqualStrings("{\"t\":\"call\"}", t.body);
-}
-
-test "an untagged WebKitGTK message is a subframe" {
-    const tok = "0123456789abcdef0123456789abcdef";
-    try testing.expect(!taggedMessage(tok, "{\"t\":\"call\"}").main);
-    try testing.expect(!taggedMessage(tok, tok).main);
-    try testing.expect(!taggedMessage(tok, "").main);
-    const empty = taggedMessage(tok, tok ++ "\n");
-    try testing.expect(empty.main);
-    try testing.expectEqualStrings("", empty.body);
 }

@@ -103,7 +103,9 @@ pub const PageOptions = struct {
     /// and WebKitGTK while keeping NanoUI's scoped headers and downloads intact.
     navigation_policy: ?PageNavigationPolicy = null,
     /// Opt-in policy on which documents may call bound services: listed
-    /// origins only, and the main frame only. Without one every call is served.
+    /// origins only, and the main frame only. Without one every call that
+    /// reaches the app is served; WebView2 passes on a subframe's only with
+    /// one. A refused subframe cannot act on the window either.
     ipc_policy: ?PageIpcPolicy = null,
 };
 
@@ -407,6 +409,8 @@ pub fn Options(comptime Window: type) type {
         /// Whether to leave the buttons off a title bar the app draws
         /// (`title_bar = .hidden`). The frame and resize edges stay. The app
         /// can draw its own buttons with `kit.captionButtons` or have none.
+        /// An app that draws its own must set this, or it shows two sets;
+        /// one that doesn't keeps clear of `ui.Context.title_bar_insets`.
         hide_caption_buttons: bool = false,
         /// With `title_bar = .hidden`, macOS: where the close button's center
         /// goes, from the window's top left, the title bar grown to twice

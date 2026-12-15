@@ -180,3 +180,15 @@ test "WebView2 FrameCreated posts are not main-frame calls (PageIpcPolicy ipc_po
     try testing.expectEqual(@as(usize, 1), gate.hits);
     host.app.destroy();
 }
+
+test "WebView2 subframes are not listened to without a policy" {
+    const host = try Host.init();
+    defer host.app.destroy();
+    const p = try host.makePage();
+    p.queue.options.ipc_policy = null;
+    // Any COM call on this view, `QueryInterface` first, panics.
+    const vtable: [4]*const anyopaque = @splat(&unexpected);
+    var view: Com = .{ .vtable = &vtable };
+    p.frames.attach(p, &view);
+    try testing.expectEqual(@as(?*Com, null), p.frames.view4);
+}

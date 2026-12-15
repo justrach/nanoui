@@ -53,17 +53,31 @@ The call returns an error if the gesture has ended or changed, the offer is inva
 or a session cannot start. A live page receives one terminal result for a
 started drag. Closing the page detaches the callback while the host may
 continue its native session (AppKit items, a `DoDragDrop` data object, or a
-GTK `text/uri-list` source owned by the session). A copy result means the
+GTK 3 source owned by the session). With GTK 4 the drag belongs to the page's
+window, and a Wayland compositor cancels it when that window closes.
+If a drag never reports its end, the next press in the page ends it, so a
+later drag does not stay `FileDragBusy`. A copy result means the
 receiver accepted the offer. Keep a keyboard-accessible Save action for the
 same prepared files.
 
 | Host | Session | Notes |
 | --- | --- | --- |
 | macOS WKWebView | AppKit `beginDraggingSessionWithItems` | Copy only. |
-| Windows WebView2 | OLE `DoDragDrop` + `CF_HDROP` | Copy only. `startPageFileDrag` returns after the session is posted; `DoDragDrop` runs on the UI thread from a message-only window. |
-| Linux WebKitGTK | GTK 3 `gtk_drag_begin_with_coordinates` / GTK 4 `gdk_drag_begin` | Copy only, `text/uri-list`. |
+| Windows WebView2 | OLE `DoDragDrop` + `CF_HDROP` | Copy only. `startPageFileDrag` returns after the session is posted; `DoDragDrop` runs on the UI thread from a message-only window. Without `file_drop` the press is known from `WM_PARENTNOTIFY`, since WebView2's window is another process's. |
+| Linux WebKitGTK | GTK 3 `gtk_drag_begin_with_coordinates` / GTK 4 `gdk_drag_begin` | Copy only, `text/uri-list`. GTK 4 drags from the page window's surface, which Wayland requires. |
 | iOS | — | `FileDragUnsupported`. `UIDragInteraction` file promises are a follow-up, as inbound drops are. |
 | Android | — | No embedded page backend (`PagesUnsupported`). |
+
+**Not exercised on a real desktop yet:** every Windows setup (with and without
+`file_drop`, swapped mouse buttons, a drag onto Explorer), and on Linux GTK 4
+and GTK 3 under both Wayland and X11 with a real pointer and file manager. The
+gesture, session and data formats have unit tests; the native handoff was
+written from the toolkits' documentation and sources. Run the acceptance
+below on those before relying on them.
+
+An `ipc_policy` covers the calls that start drags. The gesture itself is the
+page's, not a frame's: a press in an iframe counts, so let a service that
+starts drags refuse callers it does not trust, and never take a path from one.
 
 Promised files (written after the drop) are not part of this API. They need a
 writer lifetime separate from the prepared paths (`NSFilePromiseProvider`,
@@ -71,7 +85,7 @@ writer lifetime separate from the prepared paths (`NSFilePromiseProvider`,
 
 ### Desktop acceptance (Finder, Explorer, Files)
 
-The same `page-drag` fixture works on macOS, Windows, and Linux. On Windows
+Use the same `page-drag` fixture on macOS, Windows, and Linux. On Windows
 drag onto Explorer; on Linux, onto Files/Nautilus or another `text/uri-list`
 receiver.
 

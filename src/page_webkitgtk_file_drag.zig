@@ -16,6 +16,7 @@ const action_copy3: c_uint = 2;
 const action_copy4: c_uint = 1;
 
 const Common = struct {
+    g_object_ref: *const fn (Obj) callconv(.c) Obj,
     g_object_ref_sink: *const fn (Obj) callconv(.c) Obj,
     g_object_unref: *const fn (Obj) callconv(.c) void,
     g_signal_connect_data: *const fn (Obj, [*:0]const u8, gtk.Callback, ?*anyopaque, ?*anyopaque, c_uint) callconv(.c) c_ulong,
@@ -24,6 +25,7 @@ const Common = struct {
 
 const Api3 = struct {
     gtk_drag_begin_with_coordinates: *const fn (*Widget, Obj, c_uint, c_int, ?*gtk.Event, c_int, c_int) callconv(.c) ?Obj,
+    gtk_drag_cancel: *const fn (Obj) callconv(.c) void,
     gtk_target_list_new: *const fn (?*anyopaque, c_uint) callconv(.c) ?Obj,
     gtk_target_list_add_uri_targets: *const fn (Obj, c_uint) callconv(.c) void,
     gtk_target_list_unref: *const fn (Obj) callconv(.c) void,
@@ -47,17 +49,13 @@ const Api4 = struct {
     gtk_event_controller_set_propagation_phase: *const fn (Obj, c_int) callconv(.c) void,
     gtk_widget_add_controller: *const fn (*Widget, Obj) callconv(.c) void,
     gtk_widget_remove_controller: *const fn (*Widget, Obj) callconv(.c) void,
-    gtk_window_new: *const fn () callconv(.c) *Widget,
-    gtk_window_set_decorated: *const fn (*Widget, c_int) callconv(.c) void,
-    gtk_widget_realize: *const fn (*Widget) callconv(.c) void,
-    gtk_window_destroy: *const fn (*Widget) callconv(.c) void,
-    gtk_native_get_surface: *const fn (*Widget) callconv(.c) ?Obj,
     gdk_surface_get_device_position: *const fn (Obj, Obj, *f64, *f64, ?*c_uint) callconv(.c) c_int,
     gdk_content_provider_new_for_bytes: *const fn ([*:0]const u8, Obj) callconv(.c) ?Obj,
     g_bytes_new: *const fn ([*]const u8, usize) callconv(.c) Obj,
     g_bytes_unref: *const fn (Obj) callconv(.c) void,
     gdk_drag_begin: *const fn (Obj, Obj, Obj, c_uint, f64, f64) callconv(.c) ?Obj,
     gdk_drag_get_selected_action: *const fn (Obj) callconv(.c) c_uint,
+    gdk_drag_drop_done: *const fn (Obj, c_int) callconv(.c) void,
 };
 
 var common: Common = undefined;
@@ -99,6 +97,20 @@ pub const Slot = struct {
         if (slot.active) |session| session.owner = null;
         slot.active = null;
     }
+
+    /// Another press says the last drag is over, whether or not the display
+    /// server said so (a compositor that refuses a drag says nothing): the
+    /// app hears its end and the next drag can start. Files already dropped
+    /// keep their source, which the receiver may still be reading.
+    pub fn retire(slot: *Slot) void {
+        const state = slot.active orelse return;
+        if (!state.dropped) {
+            state.abandoned = true;
+            return state.finish(false);
+        }
+        _ = state.complete();
+        state.on_end(state.ctx, state.token, if (state.accepted) .copied else .cancelled);
+    }
 };
 
 pub const Session = struct {
@@ -109,13 +121,20 @@ pub const Session = struct {
     gpa: std.mem.Allocator,
     uris: [][*:0]u8 = &.{},
     uri_list: []u8 = &.{},
+    /// GTK 3's hidden source widget. GTK 4 drags from the page's window.
     source: ?*Widget = null,
+    /// The `GdkDragContext` (GTK 3) or `GdkDrag` (GTK 4), a reference.
     native: ?Obj = null,
+    drop_signal: c_ulong = 0,
     data_signal: c_ulong = 0,
     end_signal: c_ulong = 0,
     cancel_signal: c_ulong = 0,
     finished: bool = false,
+    /// The files were let go over a receiver, which took the copy.
+    dropped: bool = false,
     accepted: bool = false,
+    /// The native drag never ended by itself (`Slot.retire`).
+    abandoned: bool = false,
 
     fn complete(state: *Session) bool {
         const owner = state.owner orelse return false;
@@ -128,8 +147,10 @@ pub const Session = struct {
         if (state.finished) return;
         state.finished = true;
         const gpa = state.gpa;
-        if (state.complete()) state.on_end(state.ctx, state.token, if (copied) .copied else .cancelled);
+        // The old drag is gone before the app hears: it may start another.
+        const report = state.complete();
         destroySource(state);
+        if (report) state.on_end(state.ctx, state.token, if (copied) .copied else .cancelled);
         for (state.uris) |u| gpa.free(std.mem.span(u));
         if (state.uris.len > 0) gpa.free(state.uris);
         if (state.uri_list.len > 0) gpa.free(state.uri_list);
@@ -177,7 +198,8 @@ pub fn detach(page: *Page) void {
     if (page.file_drag.click) |click| {
         if (page.file_drag.press_signal != 0) common.g_signal_handler_disconnect(click, page.file_drag.press_signal);
         if (page.file_drag.release_signal != 0) common.g_signal_handler_disconnect(click, page.file_drag.release_signal);
-        if (gtk.v4) v4_api.gtk_widget_remove_controller(view, click);
+        // GTK 4's view owns the gesture; GTK 3 left the reference with us.
+        if (gtk.v4) v4_api.gtk_widget_remove_controller(view, click) else common.g_object_unref(click);
     }
     page.file_drag.press_signal = 0;
     page.file_drag.release_signal = 0;
@@ -202,7 +224,7 @@ pub fn start(page: *Page, offer: drag) !void {
         page.file_drag.slot.active = null;
         destroyFresh(state);
     };
-    if (gtk.v4) try begin4(state) else try begin3(state, page.file_drag.press_event);
+    if (gtk.v4) try begin4(state, page) else try begin3(state, page.file_drag.press_event);
 }
 
 fn makeSession(gpa: std.mem.Allocator, offer: drag) !*Session {
@@ -247,19 +269,16 @@ fn begin3(state: *Session, event: ?*gtk.Event) !void {
     state.data_signal = common.g_signal_connect_data(@ptrCast(source), "drag-data-get", @ptrCast(&onData3), state, null, 0);
     state.end_signal = common.g_signal_connect_data(@ptrCast(source), "drag-end", @ptrCast(&onEnd3), state, null, 0);
     const ctx = v3_api.gtk_drag_begin_with_coordinates(source, list, action_copy3, 1, event, 0, 0);
-    if (ctx == null) return error.FileDragNotStarted;
+    state.native = common.g_object_ref(ctx orelse return error.FileDragNotStarted);
+    state.drop_signal = common.g_signal_connect_data(state.native.?, "drop-performed", @ptrCast(&onDrop3), state, null, 0);
 }
 
-fn begin4(state: *Session) !void {
-    const win = v4_api.gtk_window_new();
-    v4_api.gtk_window_set_decorated(win, 0);
-    gtk.api.gtk_window_set_default_size(win, 1, 1);
-    gtk.api.gtk_widget_set_opacity(win, 0);
-    gtk.api.gtk_widget_set_visible(win, 0);
-    const source: *Widget = @ptrCast(common.g_object_ref_sink(@ptrCast(win)));
-    state.source = source;
-    v4_api.gtk_widget_realize(source);
-    const surface = v4_api.gtk_native_get_surface(source) orelse return error.FileDragNotStarted;
+/// From the surface that has the press: a Wayland compositor ignores a drag
+/// from any other, without a word. Where the window closes under the drag,
+/// Wayland cancels it.
+fn begin4(state: *Session, page: *Page) !void {
+    const win = page.queue.window.gtkwindow orelse return error.FileDragNotStarted;
+    const surface = gtk.v4api.gtk_native_get_surface(win) orelse return error.FileDragNotStarted;
     const display = gtk.api.gdk_display_get_default() orelse return error.FileDragNotStarted;
     const pointer = gtk.api.gdk_seat_get_pointer(gtk.api.gdk_display_get_default_seat(display)) orelse return error.FileDragNotStarted;
     const bytes = v4_api.g_bytes_new(state.uri_list.ptr, state.uri_list.len);
@@ -270,32 +289,35 @@ fn begin4(state: *Session) !void {
     state.native = dnd;
     state.end_signal = common.g_signal_connect_data(dnd, "dnd-finished", @ptrCast(&onFinished4), state, null, 0);
     state.cancel_signal = common.g_signal_connect_data(dnd, "cancel", @ptrCast(&onCancel4), state, null, 0);
-    state.data_signal = common.g_signal_connect_data(dnd, "drop-performed", @ptrCast(&onDrop4), state, null, 0);
+    state.drop_signal = common.g_signal_connect_data(dnd, "drop-performed", @ptrCast(&onDrop4), state, null, 0);
 }
 
+/// Drops what the native drag holds of the session, so it calls back no
+/// more, and ends the drag if it never ended by itself.
 fn destroySource(state: *Session) void {
-    if (state.native) |native| {
-        if (state.data_signal != 0) common.g_signal_handler_disconnect(native, state.data_signal);
-        if (state.end_signal != 0) common.g_signal_handler_disconnect(native, state.end_signal);
-        if (state.cancel_signal != 0) common.g_signal_handler_disconnect(native, state.cancel_signal);
-        common.g_object_unref(native);
-        state.native = null;
-    } else if (state.source) |source| {
+    if (state.source) |source| {
         if (state.data_signal != 0) common.g_signal_handler_disconnect(@ptrCast(source), state.data_signal);
         if (state.end_signal != 0) common.g_signal_handler_disconnect(@ptrCast(source), state.end_signal);
+    } else if (state.native) |native| {
+        if (state.end_signal != 0) common.g_signal_handler_disconnect(native, state.end_signal);
+        if (state.cancel_signal != 0) common.g_signal_handler_disconnect(native, state.cancel_signal);
     }
     state.data_signal = 0;
     state.end_signal = 0;
     state.cancel_signal = 0;
+    if (state.native) |native| {
+        state.native = null;
+        if (state.drop_signal != 0) common.g_signal_handler_disconnect(native, state.drop_signal);
+        state.drop_signal = 0;
+        if (state.abandoned) {
+            if (gtk.v4) v4_api.gdk_drag_drop_done(native, 0) else v3_api.gtk_drag_cancel(native);
+        }
+        common.g_object_unref(native);
+    }
     const source = state.source orelse return;
     state.source = null;
-    if (gtk.v4) {
-        v4_api.gtk_window_destroy(source);
-        common.g_object_unref(@ptrCast(source));
-    } else {
-        v3_api.gtk_widget_destroy(source);
-        common.g_object_unref(@ptrCast(source));
-    }
+    v3_api.gtk_widget_destroy(source);
+    common.g_object_unref(@ptrCast(source));
 }
 
 fn pressIsLive(page: *Page) bool {
@@ -336,6 +358,8 @@ fn onPressed(_: Obj, _: c_int, _: f64, _: f64, data: ?*anyopaque) callconv(.c) v
         page.file_drag.press_event = v3_api.gtk_get_current_event();
     }
     armPress(page);
+    // The app may close the page here: `page` is not used after this.
+    page.file_drag.slot.retire();
 }
 
 fn onReleased(_: Obj, _: c_int, _: f64, _: f64, data: ?*anyopaque) callconv(.c) void {
@@ -358,8 +382,15 @@ fn onEnd3(_: *Widget, ctx: Obj, data: ?*anyopaque) callconv(.c) void {
     state.finish(v3_api.gdk_drag_context_get_selected_action(ctx) & action_copy3 != 0);
 }
 
+fn onDrop3(ctx: Obj, _: c_int, data: ?*anyopaque) callconv(.c) void {
+    const state: *Session = @ptrCast(@alignCast(data));
+    state.dropped = true;
+    state.accepted = v3_api.gdk_drag_context_get_selected_action(ctx) & action_copy3 != 0;
+}
+
 fn onDrop4(dnd: Obj, data: ?*anyopaque) callconv(.c) void {
     const state: *Session = @ptrCast(@alignCast(data));
+    state.dropped = true;
     state.accepted = v4_api.gdk_drag_get_selected_action(dnd) & action_copy4 != 0;
 }
 
@@ -406,6 +437,39 @@ test "outbound page file drag delivers the native result once while its owner li
         try std.testing.expectEqual(if (i == 0) @as(u64, 42) else 43, probe.token);
         try std.testing.expectEqual(if (i == 0) drag.Result.copied else .cancelled, probe.result);
     }
+}
+
+test "a drag that never ended ends with the next press, and is not busy after" {
+    const Probe = struct {
+        copied: usize = 0,
+        cancelled: usize = 0,
+
+        fn done(ctx: ?*anyopaque, _: u64, result: drag.Result) void {
+            const probe: *@This() = @ptrCast(@alignCast(ctx));
+            if (result == .copied) probe.copied += 1 else probe.cancelled += 1;
+        }
+    };
+    const gpa = std.testing.allocator;
+    var probe: Probe = .{};
+    var slot: Slot = .{};
+    slot.retire();
+    const refused = try gpa.create(Session);
+    refused.* = .{ .owner = &slot, .ctx = &probe, .token = 1, .on_end = Probe.done, .gpa = gpa };
+    slot.active = refused;
+    slot.retire();
+    try std.testing.expectEqual(null, slot.active);
+    try std.testing.expectEqual(@as(usize, 1), probe.cancelled);
+
+    // Dropped and still being read: reported now, freed at its own end.
+    const reading = try gpa.create(Session);
+    reading.* = .{ .owner = &slot, .ctx = &probe, .token = 2, .on_end = Probe.done, .gpa = gpa, .dropped = true, .accepted = true };
+    slot.active = reading;
+    slot.retire();
+    try std.testing.expectEqual(null, slot.active);
+    try std.testing.expectEqual(@as(usize, 1), probe.copied);
+    reading.finish(true);
+    try std.testing.expectEqual(@as(usize, 1), probe.copied);
+    try std.testing.expectEqual(@as(usize, 1), probe.cancelled);
 }
 
 test "outbound page file drag rejects a captured previous press" {

@@ -158,6 +158,10 @@ pub const DropSource = struct {
     com: Com = .{ .vtable = &vtable_storage },
     refs: u32 = 1,
     gpa: std.mem.Allocator,
+    /// Let go: the receiver has the files now, and answers in its own time.
+    dropped: bool = false,
+    /// Given up (another press came): the next question ends the drag.
+    abandoned: bool = false,
 
     const vtable_storage: [5]*const anyopaque = .{
         &queryInterface, &addRef, &release, &queryContinue, &giveFeedback,
@@ -199,9 +203,12 @@ pub const DropSource = struct {
     }
 
     pub fn queryContinue(this: *Com, escape: wv.BOOL, keys: u32) callconv(.winapi) HRESULT {
-        _ = this;
-        if (escape != 0) return DRAGDROP_S_CANCEL;
-        if (keys & MK_LBUTTON == 0) return DRAGDROP_S_DROP;
+        const self = from(this);
+        if (escape != 0 or self.abandoned) return DRAGDROP_S_CANCEL;
+        if (keys & MK_LBUTTON == 0) {
+            self.dropped = true;
+            return DRAGDROP_S_DROP;
+        }
         return wd.S_OK;
     }
 
@@ -232,6 +239,11 @@ pub fn helperWindow() !w.HWND {
     return helper.?;
 }
 
+/// Turns the drag's own message loop once, so it asks its source again.
+pub fn wake() void {
+    if (helper) |h| _ = w.PostMessageW(h, 0, 0, 0);
+}
+
 fn helperProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi) w.LRESULT {
     if (msg == WM_RUN) {
         const run: *const fn (*anyopaque) void = @ptrFromInt(wp);
@@ -248,6 +260,8 @@ test "IDropSource reports drop, cancel, and continue from the key state" {
     try std.testing.expectEqual(DRAGDROP_S_CANCEL, DropSource.queryContinue(&src.com, 1, MK_LBUTTON));
     try std.testing.expectEqual(DRAGDROP_S_DROP, DropSource.queryContinue(&src.com, 0, 0));
     try std.testing.expectEqual(wd.S_OK, DropSource.queryContinue(&src.com, 0, MK_LBUTTON));
+    src.abandoned = true;
+    try std.testing.expectEqual(DRAGDROP_S_CANCEL, DropSource.queryContinue(&src.com, 0, MK_LBUTTON));
 }
 
 test "CF_HDROP data object offers both Unicode paths in one DROPFILES" {

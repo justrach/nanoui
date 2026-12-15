@@ -3,6 +3,9 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
 
+/// Where the app's own assets are: WebView2 has no scheme of nanoui's.
+const own_origin = if (@import("builtin").os.tag == .windows) "https://nanoui.local" else "nanoui://localhost";
+
 const DragFixture = struct {
     paths: []const []const u8,
     window: ?*nanoui.Window = null,
@@ -15,7 +18,7 @@ const DragFixture = struct {
 
     pub fn prepare(self: *DragFixture, call: *nanoui.Call, close_after_start: bool, wait_for_release: bool) PrepareResult {
         const window = self.window orelse return .page_closed;
-        if (call.window != window or !std.mem.eql(u8, call.origin(), "nanoui://localhost")) return .untrusted_page;
+        if (call.window != window or !std.mem.eql(u8, call.origin(), own_origin)) return .untrusted_page;
         if (self.pending != null) return .busy;
         self.pending = window.pageFileDragGesture() orelse return .no_live_press;
         self.close_after_start = close_after_start;

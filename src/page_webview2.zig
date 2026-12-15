@@ -298,7 +298,7 @@ pub const Page = struct {
         _ = w.PostMessageW(self.owner_hwnd, w.WM_NCLBUTTONDOWN, @intCast(w.HTCAPTION), 0);
     }
 
-    pub const fileDragGesture = file_drag.gesture;
+    pub const fileDragGesture = file_drag.live;
     pub const startFileDrag = file_drag.start;
     pub const invalidateFileDragGesture = file_drag.invalidate;
 
