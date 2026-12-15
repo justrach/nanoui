@@ -231,7 +231,9 @@ fn stamped(b: *std.Build, exe: *std.Build.Step.Compile, bin: std.Build.LazyPath)
     });
     run.addFileArg(bin);
     const out = run.addOutputFileArg(exe.name);
-    run.addArgs(&.{ p.sdk, if (p.tv) "tvossim" else "iossim" });
+    // vtool has a name for the iOS Simulator but none for tvOS's: its
+    // number, PLATFORM_TVOSSIMULATOR (mach-o/loader.h), does.
+    run.addArgs(&.{ p.sdk, if (p.tv) "8" else "iossim" });
     return out;
 }
 

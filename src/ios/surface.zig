@@ -295,7 +295,7 @@ pub const Surface = struct {
         handles.paint(self.gpa, &self.instances, c);
         @import("../play.zig").paint(self.gpa, &self.instances);
         // Native views (maps) go where their holes are.
-        map.sync(self);
+        if (!tv.enabled) map.sync(self);
         c.device.rotated = false;
         c.device.posture_changed = false;
         if (self.dead) {
