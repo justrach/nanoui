@@ -77,6 +77,28 @@ Each app has its own profile, `$XDG_DATA_HOME/<app>/webkit` and
 would otherwise share its storage. A hidden run (`--nanoui-hidden`,
 `--nanoui-eval`) keeps nothing.
 
+## A custom title bar
+
+With `title_bar = .hidden`, the page reaches the top of the window. By
+default, GTK places its buttons over the page according to
+`gtk-decoration-layout`.
+Either side can be empty. Use `--app-region: drag` on the draggable strip
+and leave room for the buttons as in `examples/hello`. The bridge sets
+`--nanoui-titlebar-left`, `--nanoui-titlebar-right` and
+`--nanoui-titlebar-height` on the document root in CSS pixels.
+
+Use `--app-region: no-drag` on buttons inside the strip. Both pages and
+native views wait for the pointer to cross GTK's drag threshold before
+starting a window move, so a slight movement still allows a double click.
+
+Native views get the same measurements in `c.title_bar_insets` (left,
+right and top). To draw your own buttons and keep GTK's frame and resize
+edges, set `hide_caption_buttons = true`. GTK reserves no button space in
+this mode. In `examples/frameless`, set **Title bar** to **Hidden** and
+**Buttons** to **Custom** to try `kit.captionButtons`, or **None** to
+leave the bar empty. Turning **Frameless** on sets `decorations = false`,
+removing the frame and resize edges too.
+
 ## Downloads
 
 `PageOptions.download` works as it does on macOS: `should_download` may
@@ -110,8 +132,7 @@ preventing WebKitGTK from saving untracked files to the Downloads folder.
   window.
 - The app's menu accelerators while a page has the keyboard: they reach native
   UI only. The page's own keys, copy and paste work.
-- `title_bar = .hidden` and `.popover`, which native windows on Linux don't have
-  either.
+- `title_bar = .popover` is macOS-only.
 - A limit on who can call the app. A page from the web can call its bound
   services, as it can on macOS and Windows: show only pages you trust with them.
 

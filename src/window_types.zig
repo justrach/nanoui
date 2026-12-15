@@ -241,8 +241,11 @@ pub const Content = union(enum) {
 };
 
 pub const TitleBar = enum {
+    /// The system's title bar and window buttons.
     default,
-    /// Content under a transparent title bar; the traffic lights stay.
+    /// Content reaches the top of the window, under its buttons. macOS
+    /// keeps its traffic lights, GTK places its buttons where the desktop
+    /// wants them, and on Windows nanoui draws them. See `hide_caption_buttons`.
     hidden,
     /// No frame at all: a panel with rounded corners and a shadow, above
     /// other windows, that takes keys without bringing its app forward and
@@ -401,13 +404,17 @@ pub fn Options(comptime Window: type) type {
         min_height: f64 = 150,
         resizable: bool = true,
         title_bar: TitleBar = .default,
+        /// Whether to leave the buttons off a title bar the app draws
+        /// (`title_bar = .hidden`). The frame and resize edges stay. The app
+        /// can draw its own buttons with `kit.captionButtons` or have none.
+        hide_caption_buttons: bool = false,
         /// With `title_bar = .hidden`, macOS: where the close button's center
         /// goes, from the window's top left, the title bar grown to twice
         /// `y` to hold it; the other two follow at AppKit's spacing. Native
         /// views also center the lights automatically in `ui.Context.title_bar_height`
         /// (or place them explicitly with `ui.Context.traffic_lights`). When
         /// both are left default, AppKit keeps its standard placement; other
-        /// systems have none to move.
+        /// systems have none to move. Ignored with `hide_caption_buttons`.
         traffic_lights: ?ui.Point = null,
         /// Whether the window has a title bar and a resizable frame at all.
         /// `false` is a borderless window: no title bar, no border and no

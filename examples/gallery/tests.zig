@@ -305,12 +305,20 @@ test "the foundations list the theme's colors and filter the icons" {
     try testing.expect(!t.hasText("trash"));
 }
 
-test "Windows Gallery keeps the icon search hit target below the caption buttons" {
-    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+const Captioned = struct {
+    g: *Gallery,
+    fn view(self: *@This(), c: *ui.Context) void {
+        c.title_bar_insets = .{ .right = 3 * kit.caption.width, .top = kit.caption.height };
+        Gallery.view(self.g, c);
+    }
+};
+
+test "Gallery uses the full width below the caption buttons for icon search" {
     var g: Gallery = .{ .page = catalog.icons };
     defer g.deinit();
+    var host: Captioned = .{ .g = &g };
     var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 700 });
+    try t.init(testing.allocator, .init(&host, Captioned.view), .{ .width = 1040, .height = 700 });
     defer t.deinit();
     for ([_]f32{ 1040, 600 }) |width| {
         g.foundations.icon_search.clear();
@@ -323,7 +331,8 @@ test "Windows Gallery keeps the icon search hit target below the caption buttons
         const field = for (tree.items) |el| {
             if (el.role == .text_field and std.mem.eql(u8, el.label, "Search icons")) break el.rect;
         } else return error.MissingIconSearch;
-        try testing.expect(field.y >= kit.caption.height);
+        try testing.expect(field.y >= t.ctx.title_bar_height);
+        try testing.expect(field.x + field.w > width - t.ctx.title_bar_insets.right);
         t.click(field.x + field.w - 2, field.y + 1);
         t.typeText("chevron");
         try testing.expectEqualStrings("chevron", g.foundations.icon_search.text());

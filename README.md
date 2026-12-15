@@ -56,6 +56,7 @@ Apps are single binaries. Nothing polls, so an idle app uses no CPU.
 git clone --recursive https://github.com/justrach/nanoui
 cd nanoui
 zig build run-gallery    # the native UI tour
+zig build run-frameless  # choose a title bar and window buttons in the running example
 zig build run-hello      # the webview example
 zig build test           # unit and widget tests
 ```
@@ -573,27 +574,8 @@ notices; see [third-party notices](THIRD_PARTY_NOTICES.md). `apps/nanocua` keeps
 
 ## Credits
 
-nanoui stands on the shoulders of these projects:
+nanoui stands on [mygo](https://github.com/egoist/mygo), [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), [gpui-motion](https://github.com/1bye/gpui-motion) and [GPUI Kit](https://github.com/longbridge/gpui-component). Details are in [docs/credits.md](docs/credits.md).
 
-- **[mygo](https://github.com/egoist/mygo)** by [egoist](https://github.com/egoist):
-  nanoui began as a port of its core to Zig, and keeps its architecture. That
-  means:
-  - the Objective-C runtime called directly, with runtime classes for
-    delegates;
-  - a batched outbox (one evaluation per main-loop turn), held events;
-  - a generated, typed client, and native UI drawn by the framework;
-  - Liquid Glass drawn by its own renderers, ported from mygo's glass plugin.
-- **[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)** by
-  [Zed Industries](https://zed.dev). From GPUI, nanoui takes:
-  - elements styled by method chains, and the virtualized `uniform_list`;
-  - layouts cached across frames, with glyphs rasterized once into an atlas;
-  - Gaussian shadows;
-  - its general idea of a fast, GPU-drawn native UI.
-- **[gpui-motion](https://github.com/1bye/gpui-motion)** by
-  [1keep](https://github.com/1bye): `ui.motion` follows its model and API.
-  That covers interruptible targets, presence, keyframes, stagger, layout
-  animation, its exact springs and its easing curves.
-- **[GPUI Kit](https://github.com/longbridge/gpui-component)** by [Longbridge](https://github.com/longbridge): `nanoui.kit` follows its components, their variants and their names.
 <p align="center"><sub>Built in Zig 0.17 · <a href="https://discord.gg/EmTpv7rmTA">Discord</a> · <a href="AGENTS.md">AGENTS.md</a> · <a href="docs/benchmarks.md">benchmarks</a> · <a href="docs/roadmap.md">roadmap</a> · <a href="LICENSE">MIT</a> · <a href="THIRD_PARTY_NOTICES.md">third-party notices</a></sub></p>
 
 The experimental [WebGPU canvas target](tools/web/README.md) builds for wasm32-wasi.

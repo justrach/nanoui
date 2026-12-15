@@ -98,6 +98,31 @@ test "opacity is the window's alpha, at creation and after" {
     }
 }
 
+test "hide_caption_buttons hides only a hidden title bar's lights, keeping the frame" {
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var p: Page = .{};
+    const content = @import("window.zig").Content{ .view = .init(&p, Page.view) };
+    const normal = try app.newWindow(.{ .visible = false, .hide_caption_buttons = true, .content = content });
+    const lights = try app.newWindow(.{ .visible = false, .title_bar = .hidden, .content = content });
+    const custom = try app.newWindow(.{
+        .visible = false,
+        .title_bar = .hidden,
+        .hide_caption_buttons = true,
+        .traffic_lights = .{ .x = 24, .y = 24 },
+        .content = content,
+    });
+    try testing.expectEqual(styleMask(lights), styleMask(custom));
+    custom.setSize(640, 480);
+    try testing.expect(!custom.can_place_lights and custom.lights == null);
+    for ([_]*Window{ normal, lights, custom }) |win| {
+        for (0..3) |i| {
+            const b = objc.msg(objc.Object, win.nswindow, "standardWindowButton:", .{@as(objc.NSUInteger, i)});
+            try testing.expectEqual(win == custom, objc.msg(objc.BOOL, b, "isHidden", .{}) == objc.YES);
+        }
+    }
+}
+
 test "traffic_lights puts the buttons in a taller bar, and clicks beside them reach the view" {
     const app = try makeApp(testing.allocator);
     defer freeApp(app);
