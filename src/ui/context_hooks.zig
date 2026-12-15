@@ -36,6 +36,28 @@ pub fn focusCycle(c: *Context, reverse: bool) void {
     c.changed = true;
 }
 
+/// The id of the box with the keyboard, or 0.
+pub fn focusedId(c: *const Context) u64 {
+    return c.focus;
+}
+
+/// Gives the keyboard to the box with `id`, or to none with 0, as a click
+/// would: the focus ring shows as it did (`focus_indicated` is left as it
+/// is). A box not built this frame doesn't keep it.
+pub fn focusId(c: *Context, id: u64) void {
+    if (c.focus == id) return;
+    c.focus = id;
+    c.focus_select_all = false;
+    c.caret_moved_at = c.time;
+    c.changed = true;
+}
+
+/// Whether the box with `id` was a Tab stop in the last frame: to give
+/// the keyboard back to it, if it is still there.
+pub fn wasFocusable(c: *const Context, id: u64) bool {
+    return id != 0 and std.mem.indexOfScalar(u64, c.last_focusable_ids.items, id) != null;
+}
+
 pub fn startDrag(c: *Context, index: u32, text: []const u8) void {
     const id = c.node(index).id;
     const rect = c.rects.get(id) orelse types.Rect{ .x = c.input.mouse.x - 80, .y = c.input.mouse.y - 14, .w = 160, .h = 28 };

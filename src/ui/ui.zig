@@ -276,6 +276,12 @@ pub const textArea = @import("textarea.zig").textArea;
 pub const AreaOptions = @import("textarea.zig").AreaOptions;
 /// Focuses the field built next (`c.focusNext`), selecting all its text if asked.
 pub const focusNext = @import("context_hooks.zig").focusNext;
+/// The id of the box with the keyboard, or 0 (`c.focusedId`).
+pub const focusedId = @import("context_hooks.zig").focusedId;
+/// Gives the keyboard to the box with an id, or to none with 0, as a click would (`c.focusId`).
+pub const focusId = @import("context_hooks.zig").focusId;
+/// Whether the box with an id was a Tab stop in the last frame (`c.wasFocusable`).
+pub const wasFocusable = @import("context_hooks.zig").wasFocusable;
 /// A drag inside the window carrying the app's value from box to box,
 /// across panels (`drag_payload.zig`): `dragSource` on the box it starts
 /// from, `dragOver`/`dropTarget` on where it may land.
@@ -479,6 +485,7 @@ test {
     _ = @import("tests_svg.zig");
     _ = @import("tests_truncate.zig");
     _ = @import("tests_measure_text.zig");
+    _ = @import("tests_focus_id.zig");
     if (@import("dwrite.zig").enabled) _ = @import("tests_dwrite.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11.zig");
     if (@import("builtin").os.tag == .windows) _ = @import("tests_d3d11_texture.zig");
