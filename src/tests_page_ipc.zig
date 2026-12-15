@@ -108,7 +108,7 @@ test "PageIpcPolicy ipc_policy refuses a cross-origin iframe by origin" {
 
 /// Shows `body` from a server of its own under `origins`, until `done` says
 /// so, and returns how many calls got through.
-fn hitsFrom(body: []const u8, policy: nanoui.PageIpcPolicy, ctx: anytype, comptime done: fn (@TypeOf(ctx), *LoopbackServer) bool) !usize {
+fn hitsFrom(body: []const u8, policy: nanoui.PageIpcPolicy, ctx: anytype, comptime done: fn (@TypeOf(ctx), *LoopbackServer, *const IpcGate) bool) !usize {
     const pool = if (mac) @import("objc.zig").Pool.push() else {};
     defer if (mac) pool.pop();
     const gpa = testing.allocator;
@@ -126,7 +126,7 @@ fn hitsFrom(body: []const u8, policy: nanoui.PageIpcPolicy, ctx: anytype, compti
         .ipc_policy = policy,
     } } });
     const end = clock.now() + 15;
-    while (!done(ctx, main)) {
+    while (!done(ctx, main, &gate)) {
         if (clock.now() > end) return error.Timeout;
         platform.runFor(0.01);
     }
@@ -142,31 +142,43 @@ test "PageIpcPolicy: a page going to an allowed origin is not there yet" {
     const origin = try std.fmt.bufPrint(&origin_buf, "http://127.0.0.1:{d}", .{there.port});
     var body_buf: [1024]u8 = undefined;
     // `/slow` never answers, so this document stays and goes on posting.
-    const body = try std.fmt.bufPrint(&body_buf,
+    const pending =
         \\<!doctype html><script>
         \\setTimeout(function(){{location.href='{s}/slow';}},100);
         \\setInterval(function(){{
         \\  window.webkit.messageHandlers.nanoui.postMessage('{{"t":"call","id":1,"m":"IpcGate.ping","a":[]}}');
-        \\  fetch('/posted').catch(function(){{}});
         \\}},50);
         \\</script>
-    , .{origin});
+    ;
+    const body = try std.fmt.bufPrint(&body_buf, pending, .{origin});
+    // Once the navigation is pending: three more calls, or half a second.
     const Wait = struct {
         there: *LoopbackServer,
-        before: ?usize = null,
+        heard: bool,
+        hits: usize = 0,
+        since: ?f64 = null,
 
-        fn done(self: *@This(), main: *LoopbackServer) bool {
+        fn done(self: *@This(), _: *LoopbackServer, gate: *const IpcGate) bool {
             if (!self.there.hasPath("/slow")) return false;
-            const n = self.before orelse {
-                self.before = main.count();
+            const since = self.since orelse {
+                self.since = clock.now();
+                self.hits = gate.hits;
                 return false;
             };
-            return main.count() >= n + 3;
+            return if (self.heard) gate.hits >= self.hits + 3 else clock.now() - since > 0.5;
         }
     };
-    var wait: Wait = .{ .there = there };
-    const allowed = [_][]const u8{origin};
-    try testing.expectEqual(@as(usize, 0), try hitsFrom(body, .{ .origins = &allowed }, &wait, Wait.done));
+    // Any origin may call: the document is still heard while it leaves.
+    var open: Wait = .{ .there = there, .heard = true };
+    try testing.expect(try hitsFrom(body, .{}, &open, Wait.done) >= 3);
+    // Only where it is going may: none of those calls pass for that.
+    const next = try LoopbackServer.init(testing.allocator, testing.io, .{});
+    defer next.deinit();
+    const next_origin = try std.fmt.bufPrint(&origin_buf, "http://127.0.0.1:{d}", .{next.port});
+    const next_body = try std.fmt.bufPrint(&body_buf, pending, .{next_origin});
+    var shut: Wait = .{ .there = next, .heard = false };
+    const allowed = [_][]const u8{next_origin};
+    try testing.expectEqual(@as(usize, 0), try hitsFrom(next_body, .{ .origins = &allowed }, &shut, Wait.done));
 }
 
 test "PageIpcPolicy: a foreign page's blob document is not the app's own" {
@@ -181,7 +193,7 @@ test "PageIpcPolicy: a foreign page's blob document is not the app's own" {
         \\</script>
     ;
     const done = struct {
-        fn done(_: void, main: *LoopbackServer) bool {
+        fn done(_: void, main: *LoopbackServer, _: *const IpcGate) bool {
             return main.hasPath("/blob");
         }
     }.done;
@@ -201,7 +213,7 @@ test "PageIpcPolicy: the main frame stays the main frame through garbage collect
         \\</script>
     ;
     const done = struct {
-        fn done(_: void, main: *LoopbackServer) bool {
+        fn done(_: void, main: *LoopbackServer, _: *const IpcGate) bool {
             return main.hasPath("/posted");
         }
     }.done;

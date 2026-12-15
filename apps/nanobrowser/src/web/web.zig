@@ -438,6 +438,7 @@ fn keyName(k: anytype) []const u8 {
     return switch (k) {
         .backspace => "Backspace",
         .delete => "Delete",
+        .insert => "Insert",
         .left => "ArrowLeft",
         .right => "ArrowRight",
         .up => "ArrowUp",
