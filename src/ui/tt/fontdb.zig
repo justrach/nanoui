@@ -97,6 +97,11 @@ pub const Db = struct {
     /// window surface. Tests and headless Testers leave `cache_path` null.
     cache_path: ?[]const u8 = null,
     owned_cache_path: ?[]u8 = null,
+    /// The system draws what its color fonts have (`android/glyphs.zig`), so
+    /// `fallback` passes them by: since Android 13 the emoji font may be
+    /// COLRv1, whose characters have outlines here, but blank ones. Elsewhere
+    /// a color font's plain outline is better than nothing.
+    system_draws_color: bool = android,
     /// A test/benchmark may scan one folder instead of the platform folders.
     fonts_dir: ?[]const u8 = null,
     cache: fontindex.Stats = .{},
@@ -551,13 +556,20 @@ pub const Db = struct {
         return f;
     }
 
+    /// Whether `fallback` may answer with face `i`, read as `f`, for `cp`.
+    /// A color font the app brought is the app's to draw, not the system's.
+    fn draws(db: *const Db, i: u32, f: *const font.Font, cp: u21) bool {
+        if (db.system_draws_color and f.t.color and db.faces.items[i].memory == null) return false;
+        return f.glyphIndex(cp) != 0;
+    }
+
     fn findFallback(db: *Db, cp: u21, weight: u16) ?u32 {
         for (fallbacks) |n| if (db.family(n, weight, false)) |face| {
-            if (db.load(face)) |f| if (f.glyphIndex(cp) != 0) return face;
+            if (db.load(face)) |f| if (db.draws(face, f, cp)) return face;
         };
         // Any face at all: the loaded first, then the rest.
         var it = db.loaded.iterator();
-        while (it.next()) |e| if (!db.faces.items[e.key_ptr.*].private and e.value_ptr.*.font.glyphIndex(cp) != 0) return e.key_ptr.*;
+        while (it.next()) |e| if (!db.faces.items[e.key_ptr.*].private and db.draws(e.key_ptr.*, &e.value_ptr.*.font, cp)) return e.key_ptr.*;
         // Read, checked and let go unless it has it; a few dozen at most.
         var tries: usize = 0;
         for (0..db.faces.items.len) |i| {
@@ -575,7 +587,7 @@ pub const Db = struct {
                 db.discardFailedFace(@intCast(i));
                 continue;
             };
-            if (f.glyphIndex(cp) != 0) return @intCast(i);
+            if (db.draws(@intCast(i), &f, cp)) return @intCast(i);
         }
         return null;
     }

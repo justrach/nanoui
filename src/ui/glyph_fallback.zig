@@ -116,6 +116,18 @@ pub fn colored(text: []const u8) bool {
     return false;
 }
 
+/// Whether the host drew with its white paint alone: a glyph of no color,
+/// as ☎ is with the text selector after it.
+fn paintOnly(rgba: []const u8, premultiplied: bool) bool {
+    var i: usize = 0;
+    while (i < rgba.len) : (i += 4) {
+        const a = rgba[i + 3];
+        const white = if (premultiplied) a else 255;
+        if (a != 0 and (rgba[i] != white or rgba[i + 1] != white or rgba[i + 2] != white)) return false;
+    }
+    return true;
+}
+
 /// Premultiplied BGRA: emoji as drawn, other text white so a tint colours it.
 /// Pixels the host premultiplied already are only reordered.
 fn rasterize(gpa: std.mem.Allocator, hooks: Hooks, text: []const u8, px: f32) ?Pixels {
@@ -127,7 +139,8 @@ fn rasterize(gpa: std.mem.Allocator, hooks: Hooks, text: []const u8, px: f32) ?P
         gpa.free(bytes);
         return null;
     }
-    const color = colored(text);
+    // White as drawn would not show on a light background: it is tinted.
+    const color = colored(text) and !paintOnly(bytes, hooks.premultiplied);
     var i: usize = 0;
     while (i < bytes.len) : (i += 4) {
         const a = bytes[i + 3];

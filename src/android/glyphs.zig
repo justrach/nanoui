@@ -1,5 +1,6 @@
 //! Characters no font has, drawn by Android's own text: emoji in Noto
-//! Color Emoji, whose bitmaps nanoui's TrueType reader can't draw. A
+//! Color Emoji, whose bitmaps or COLRv1 paints nanoui's TrueType reader
+//! can't draw (`fontdb.Db.system_draws_color` leaves them to this). A
 //! `Paint` measures a cluster and gives its bounds; a `Canvas` draws it
 //! into a `Bitmap` whose pixels are copied out (`glyphs_model.zig` turns
 //! these into `glyph_fallback.Hooks`). Java is used from the app's thread

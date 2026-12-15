@@ -340,7 +340,10 @@ pub fn syncText(s: *Surface) void {
         const applied = ime.takeWriteResult(id) orelse return;
         st.write_in_flight = null;
         st.have_mirror = applied;
-        if (applied) st.show_on_sync = false;
+        if (applied) {
+            st.show_on_sync = false;
+            st.tap_opens = false;
+        }
     }
 
     // A field edit or composition cancel takes precedence over an older queued
@@ -416,15 +419,21 @@ fn stageRead(st: *State, field: u64, text: []const u8) bool {
 
 /// A tap: on a focused field whose keyboard went (Back took it down), the
 /// keyboard comes back, as Android's own fields do. If the first write is
-/// still waiting because focus never arrived, the tap runs that write.
+/// still waiting because focus never arrived, the tap runs that write; if
+/// it is on its way, the keyboard follows it (Java's thread keeps the order).
 pub fn tapped(s: *Surface) void {
-    switch (ime_sync_model.tapKind(s.ctx.focused_text != null, s.keys.have_mirror, activity.insets.keyboard > 0)) {
+    switch (ime_sync_model.tapKind(s.ctx.focused_text != null, s.keys.have_mirror, activity.insets.keyboard > 0, s.keys.write_in_flight != null, s.keys.show_on_sync)) {
         .none => {},
         .show => _ = activity.onUiThread(null, ime.show),
         .write_and_show => {
             s.keys.show_on_sync = true;
             s.keys.tap_opens = true;
             s.app.wantFrame();
+        },
+        .show_after_write => {
+            // Should that write fail, the next one opens the keyboard.
+            s.keys.show_on_sync = true;
+            _ = activity.onUiThread(null, ime.show);
         },
     }
 }
