@@ -8,6 +8,7 @@
 const std = @import("std");
 const gtk = @import("gtk.zig");
 const titlebar = @import("titlebar.zig");
+const drop_files = @import("drop_files.zig");
 const ime = @import("ime.zig");
 const ui = @import("../ui/ui.zig");
 const types = @import("../ui/types.zig");
@@ -54,6 +55,7 @@ pub const Surface = struct {
     /// Follows the system's appearance (`appearance.zig`).
     watches: appearance.Watch = .{},
     cursor: ctx_mod.Cursor = .arrow,
+    drops: drop_files.State = .{},
     ime_state: ime.State = .{},
     caption: bool = false,
     /// A frame is being built, and another was asked for meanwhile.
@@ -94,6 +96,7 @@ pub const Surface = struct {
         self.ctx.transparent_root = window.transparent != .none;
         self.watches.start(self, &appearanceChanged);
         ime.connect(self);
+        drop_files.connect(self);
         if (gtk.v4) {
             @import("surface_gtk4.zig").attachArea(self);
             return self;
@@ -132,6 +135,7 @@ pub const Surface = struct {
         if (self.later != 0) _ = g.g_source_remove(self.later);
         self.renderer = null;
         ime.disconnect(self);
+        drop_files.disconnect(self);
         g.g_object_unref(self.area);
         g.g_object_unref(self.im);
         self.instances.deinit(self.gpa);
@@ -158,10 +162,12 @@ pub const Surface = struct {
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         self.in_frame = true;
+        const drop = drop_files.beforeBuild(self);
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
         if (self.window.controls) |*controls| controls.center(c.title_bar_height);
         ime.afterBuild(self);
+        if (drop) |item| item.finish(true);
         self.in_frame = false;
         if (self.gl) {
             glarea.api.gtk_gl_area_queue_render(self.area);
