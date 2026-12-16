@@ -110,9 +110,11 @@ Automation on the window's UI thread (`UseComThreading | ServerSideProvider`):
   determinate `RangeValue`), links (`Hyperlink`/`Invoke`), static text (`Text`),
   and listboxes/options (`List` / `ListItem` parent-child navigation with
   `Selection`, `SelectionItem`, `PositionInSet`, and `SizeOfSet`).
-- **Focus & selection events:** The provider raises
+- **Focus, selection and announcements:** The provider raises
   `UIA_AutomationFocusChangedEventId` on focus transitions and
   `UIA_SelectionItem_ElementSelectedEventId` when a picker option changes.
+  `ui.access.announce` (and a picker's moved highlight) raises
+  `UiaRaiseNotificationEvent` so Narrator and NVDA speak it.
 - **Lifetime:** Queued Invoke, Toggle, Select, SetValue, SetSelection, and
   Range step actions are checked against the latest tree and rejected with
   disabled or element-not-available statuses if the element is disabled,
