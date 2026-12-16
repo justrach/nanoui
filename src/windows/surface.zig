@@ -236,7 +236,7 @@ pub const Surface = struct {
         self.in_frame = true;
         defer {
             self.in_frame = false;
-            if (self.automation != null) @import("automation.zig").afterFrame(self);
+            @import("automation.zig").afterFrame(self);
         }
         // A view that asks for a frame every time it builds one would spin
         // here; a handful is what a queued timer or a click needs.

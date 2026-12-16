@@ -84,6 +84,8 @@ pub const Surface = struct {
             .keys = .init(gpa),
         };
         if (!window.app.headless and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
+        // Emoji, whose color bitmaps nanoui's fonts can't draw, by Android's own text.
+        self.text.fallback_glyphs = @import("glyphs.zig").hooks;
         self.ctx = .init(gpa, &self.text);
         self.ctx.reduced_motion = window.app.reduced_motion;
         self.updateGeometry();

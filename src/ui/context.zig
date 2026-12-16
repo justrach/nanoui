@@ -160,10 +160,12 @@ pub const Context = struct {
     memory: std.AutoHashMapUnmanaged(u64, Memory) = .empty,
     /// What `ui.motion` remembers of each animated box.
     motion_store: @import("motion/store.zig").Store = .{},
-    /// The system asks for reduced motion: `ui.motion` moves at once.
+    /// The system asks for reduced motion: `ui.motion` and `animate` move at once.
     reduced_motion: bool = false,
     /// Dynamic Type, contrast, announcements (`access.zig`).
     access: @import("access.zig").Access = .{},
+    spell_check: @import("text_spell.zig").Checker = .{},
+    spellings: @import("text_spell.zig").Cache = .{},
     /// Boxes of a higher layer met while painting, drawn after the page;
     /// and the one being drawn so.
     layers: std.ArrayList(u32) = .empty,
@@ -262,6 +264,9 @@ pub const Context = struct {
     /// a toolbar there makes it the toolbar's height. On macOS, the traffic
     /// lights center vertically in it unless `traffic_lights` says otherwise.
     title_bar_height: f32 = 28,
+    /// Room occupied by the window buttons on GTK and Windows:
+    /// widths at left and right, height at top, in points.
+    title_bar_insets: types.Edges = .{},
     /// Optional explicit macOS traffic-light center `(x, y)` for this frame,
     /// overriding automatic centering in `title_bar_height`. Cleared each frame.
     traffic_lights: ?types.Point = null,
@@ -299,7 +304,7 @@ pub const Context = struct {
     custom_cursor: ?*anyopaque = null,
     /// Springs and tweens (`motion.zig`), kept across frames.
     motion: @import("motion.zig").State = .{},
-    /// The system's Reduce Motion: springs and tweens are their target.
+    /// The system's Reduce Motion: springs, tweens and `animate` are their target.
     reduce_motion: bool = false,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
@@ -386,82 +391,11 @@ pub const Context = struct {
         return std.fmt.allocPrint(c.alloc(), fmt, args) catch "…";
     }
     /// Starts building a frame: the root fills the window.
-    pub fn begin(c: *Context) void {
-        c.noteModality();
-        c.tooltip = .{};
-        c.input.beginKeys();
-        if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
-        // Tab moves the focus on, unless a text field has it (it takes Tab).
-        if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
-            hooks.focusCycle(c, c.input.shift);
-            c.input.key = null;
-        }
-        // Assistive activation targets a control from the previous tree.
-        // Set focus before any control reads it or draws its indicator.
-        if (c.input.a11y_press != 0 and
-            std.mem.indexOfScalar(u64, c.last_focusable_ids.items, c.input.a11y_press) != null)
-            c.focus = c.input.a11y_press;
-        scroll_mod.updateScrollbarDrag(c);
-        _ = c.arena.reset(.retain_capacity);
-        c.textures.clearRetainingCapacity();
-        c.gradients.clearRetainingCapacity();
-        c.nodes.clearRetainingCapacity();
-        c.stack.clearRetainingCapacity();
-        c.next_hits.clearRetainingCapacity();
-        c.a11y_items.clearRetainingCapacity();
-        c.focusable_ids.clearRetainingCapacity();
-        c.stage_count = 0;
-        c.cursor_hand = false;
-        c.cursor_text = false;
-        c.cursor = null;
-        c.traffic_lights = null;
-        c.focused_text = null;
-        c.focused_multiline = false;
-        c.focused_password = false;
-        c.wants_wheel = false;
-        c.wants_moves = false;
-        c.retain.virtual_list = false;
-        c.scroll_cap.clearRetainingCapacity();
-        c.helps.clearRetainingCapacity();
-        c.drop_targets.clearRetainingCapacity();
-        c.building = true;
-        c.nodes.append(c.gpa, .{
-            .id = 0x9e3779b97f4a7c15,
-            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h } },
-        }) catch @panic("OOM");
-        c.stack.append(c.gpa, 0) catch @panic("OOM");
-    }
-
+    pub const begin = hooks.begin;
     /// A frame whose interactions changed state is built again, the input's
     /// edges spent. `close_request` is not an edge: a one-shot ask survives.
-    pub fn rebuild(c: *Context) void {
-        c.input.clearEdges();
-        c.undo_op = .none;
-        c.paste_op = false;
-        c.changed = false;
-        c.begin();
-    }
-    pub fn finish(c: *Context) void {
-        c.building = false;
-        if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
-        c.focus_is_text = c.focus != 0 and c.focused_text != null;
-        std.mem.swap(std.ArrayList(u64), &c.last_focusable_ids, &c.focusable_ids);
-        if (c.right_press) {
-            c.input.down = false;
-            c.right_press = false;
-        }
-        c.input.clearEdges();
-        c.undo_op = .none;
-        c.paste_op = false;
-        c.changed = false;
-        if (!c.input.down) c.active = 0;
-        c.focus_select_all = false;
-        c.frame += 1;
-        // Forget animations of widgets gone for a while.
-        if (c.frame % 120 == 0) hooks.forgetStale(c);
-        c.motion.prune(c.frame);
-        if (@hasField(@TypeOf(c.text.images), "wants_frame") and c.text.images.wants_frame) c.animationFrame();
-    }
+    pub const rebuild = hooks.rebuild;
+    pub const finish = hooks.finish;
 
     pub fn childId(c: *Context, key: ?[]const u8) u64 {
         const parent = &c.nodes.items[c.stack.items[c.stack.items.len - 1]];
@@ -550,6 +484,9 @@ pub const Context = struct {
     const scroll_mod = @import("scroll.zig");
     pub const focusNext = hooks.focusNext;
     pub const focusCycle = hooks.focusCycle;
+    pub const focusedId = hooks.focusedId;
+    pub const focusId = hooks.focusId;
+    pub const wasFocusable = hooks.wasFocusable;
     pub const startDrag = hooks.startDrag;
     pub const help = hooks.help;
     pub const hotHelp = hooks.hotHelp;
@@ -562,6 +499,7 @@ pub const Context = struct {
     pub const adjustable = hooks.adjustable;
     pub const a11yStep = hooks.a11yStep;
     pub const a11yPress = hooks.a11yPress;
+    pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
     pub const state = hooks.state;
     pub const animate = hooks.animate;

@@ -151,16 +151,6 @@ pub const Gallery = struct {
             defer ui.end(c);
             sidebar.view(g, c);
             g.content(c);
-            // The window's own buttons, at its top right: the DWM draws no
-            // non-client area for this window, so the app draws them.
-            if (comptime !web and @import("builtin").os.tag == .windows) {
-                if (g.window) |win| {
-                    const buttons = 3 * kit.caption.width;
-                    const bar = ui.div(c).row().fixed().offset(c.size.w - buttons, 0).h(kit.caption.height).itemsStretch().layer(1);
-                    defer bar.end();
-                    kit.captionButtons(c, win, .{});
-                }
-            }
         }
         g.palette.overlay(g, c);
     }

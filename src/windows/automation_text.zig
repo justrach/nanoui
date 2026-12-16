@@ -1,7 +1,10 @@
-//! UI Automation `ITextProvider` and `ITextRangeProvider` COM implementations
-//! for Windows native NanoUI text fields.
+//! UI Automation `ITextProvider2` (`ITextProvider` and the caret's range)
+//! and `ITextRangeProvider` COM implementations for Windows native NanoUI
+//! text fields.
 const std = @import("std");
 const access = @import("../ui/access.zig");
+const access_range = @import("../ui/access_range.zig");
+const types = @import("../ui/types.zig");
 const w = @import("win32.zig");
 const model = @import("automation_model.zig");
 const core = @import("automation.zig");
@@ -18,6 +21,7 @@ const Interface = core.Interface;
 const Unknown = core.Unknown;
 
 pub const text_iid: w.Guid = .{ .a = 0x3589c92c, .b = 0x63f3, .c = 0x4367, .d = .{ 0x99, 0xbb, 0xad, 0xa6, 0x53, 0xb7, 0x7c, 0xf2 } };
+pub const text2_iid: w.Guid = .{ .a = 0x0dc5e6ed, .b = 0x3e16, .c = 0x4bf1, .d = .{ 0x8f, 0x9a, 0xa9, 0x79, 0x87, 0x8b, 0xc1, 0x95 } };
 pub const text_range_iid: w.Guid = .{ .a = 0x5347ad7b, .b = 0xc355, .c = 0x46f8, .d = .{ 0xaf, 0xf5, 0x90, 0x90, 0x33, 0x58, 0x2f, 0x63 } };
 
 pub const UiaPoint = extern struct { x: f64 = 0, y: f64 = 0 };
@@ -30,6 +34,9 @@ pub const text_vtable = (extern struct {
     range_from_point: *const fn (*Interface, UiaPoint, *?*TextRangeInterface) callconv(.winapi) HR = textRangeFromPoint,
     get_document_range: *const fn (*Interface, *?*TextRangeInterface) callconv(.winapi) HR = textGetDocumentRange,
     get_supported_selection: *const fn (*Interface, *i32) callconv(.winapi) HR = textSupportedSelection,
+    // ITextProvider2's, after ITextProvider's: one table serves both.
+    range_from_annotation: *const fn (*Interface, ?*Interface, *?*TextRangeInterface) callconv(.winapi) HR = textRangeFromAnnotation,
+    get_caret_range: *const fn (*Interface, *w.BOOL, *?*TextRangeInterface) callconv(.winapi) HR = textGetCaretRange,
 }){};
 
 pub const TextRangeInterface = extern struct {
@@ -172,6 +179,33 @@ fn textSupportedSelection(interface: *Interface, out: *i32) callconv(.winapi) HR
     return ok;
 }
 
+/// No text is annotated: no element is an annotation of it.
+fn textRangeFromAnnotation(interface: *Interface, _: ?*Interface, out: *?*TextRangeInterface) callconv(.winapi) HR {
+    out.* = null;
+    _ = interface.node.state.live() orelse return unavailable;
+    return invalid_arg;
+}
+
+/// An empty range at the caret (`access_range.caret`): the focused text's,
+/// or where another field's was left. A password's is at its start, as
+/// `GetSelection` gives it: where its characters are is not told. Active
+/// when the text has the keyboard focus (as `HasKeyboardFocus`).
+fn textGetCaretRange(interface: *Interface, active: *w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
+    out.* = null;
+    active.* = 0;
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    const item = readItem(interface, &surf, &items) orelse return unavailable;
+    const s = surf.?;
+    const text = model.valueText(item);
+    const at = if (item.password) 0 else model.utf8ToUtf16(text, access_range.caret(&s.ctx, item.id) orelse 0);
+    const range = TextRangeNode.create(interface.node.state, item.id, at, at) orelse return out_of_memory;
+    active.* = @intFromBool(s.window.isFocused() and s.ctx.focus == item.id);
+    out.* = &range.iface;
+    return ok;
+}
+
 fn trQuery(iface: *TextRangeInterface, iid: *const w.Guid, out: *?*TextRangeInterface) callconv(.winapi) HR {
     if (std.meta.eql(iid.*, core.unknown_iid) or std.meta.eql(iid.*, text_range_iid)) {
         out.* = iface;
@@ -239,10 +273,43 @@ fn trExpandToEnclosingUnit(iface: *TextRangeInterface, unit_raw: i32) callconv(.
     return ok;
 }
 
-fn trFindAttribute(iface: *TextRangeInterface, _: i32, _: core.Variant, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
+/// The range itself when attribute `id` is `value` over it, else none: a
+/// field draws all its text in one style, so a match is all of it or
+/// nothing. Per-range styles (and UIA's mixed value) would come from a
+/// custom editor publishing them; none does yet.
+fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
     out.* = null;
-    _ = iface.range.state.live() orelse return unavailable;
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
+    const r = iface.range;
+    if (r.start_u16 == r.end_u16) return ok;
+    var have: core.Variant = .{};
+    const hr = attributeValue(surf.?, item, id, items.arena.allocator(), &have);
+    if (hr != ok) return hr;
+    defer if (have.kind == 8) w.SysFreeString(have.value.string);
+    if (!sameValue(have, value)) return ok;
+    const copy = TextRangeNode.create(r.state, r.id, r.start_u16, r.end_u16) orelse return out_of_memory;
+    out.* = &copy.iface;
     return ok;
+}
+
+/// Whether two attribute values are equal; not-supported never is.
+fn sameValue(a: core.Variant, b: core.Variant) bool {
+    if (a.kind != b.kind) return false;
+    return switch (a.kind) {
+        3 => a.value.integer == b.value.integer,
+        5 => a.value.real == b.value.real,
+        11 => (a.value.boolean != 0) == (b.value.boolean != 0),
+        8 => std.mem.eql(u16, bstrSlice(a.value.string), bstrSlice(b.value.string)),
+        else => false,
+    };
+}
+
+fn bstrSlice(p: ?*anyopaque) []const u16 {
+    const wide: [*:0]const u16 = @ptrCast(@alignCast(p orelse return &.{}));
+    return std.mem.span(wide);
 }
 
 fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
@@ -251,12 +318,59 @@ fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, 
     return ok;
 }
 
-fn trGetAttributeValue(iface: *TextRangeInterface, _: i32, out: *core.Variant) callconv(.winapi) HR {
+/// Attribute `id` of the range's text (`access_range.attributes`), the
+/// same over all of it; UIA's not-supported object for an attribute not
+/// kept, or for text that is not focused (only its read-only state is
+/// known then).
+fn trGetAttributeValue(iface: *TextRangeInterface, id: i32, out: *core.Variant) callconv(.winapi) HR {
     out.* = .{};
-    _ = iface.range.state.live() orelse return unavailable;
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
+    return attributeValue(surf.?, item, id, items.arena.allocator(), out);
+}
+
+fn attributeValue(s: *core.Surface, item: access.Element, id: i32, arena: std.mem.Allocator, out: *core.Variant) HR {
+    const A = model.TextAttributeId;
+    var name: [128]u8 = undefined;
+    const found = access_range.attributes(&s.ctx, item.id, &name);
+    if (id == A.is_read_only) {
+        out.* = .boolean(model.isValueReadOnly(item) or (found != null and found.?.read_only));
+        return ok;
+    }
+    const a = found orelse return notSupported(out);
+    switch (id) {
+        A.font_name => {
+            if (a.font_name.len == 0) return notSupported(out);
+            var ptr: ?*anyopaque = null;
+            const hr = core.allocBstr(arena, a.font_name, &ptr);
+            if (hr != ok) return hr;
+            out.* = .bstr(ptr);
+        },
+        A.font_size => out.* = .real(model.fontPoints(a.size)),
+        A.font_weight => out.* = .integer(a.weight),
+        A.is_italic => out.* = .boolean(a.italic),
+        A.foreground_color => out.* = .integer(model.colorRef(a.color)),
+        A.caret_position => out.* = .integer(model.caretPosition(access_range.caretPosition(&s.ctx, item.id) orelse .unknown)),
+        // nanoui's own text lays every line out left to right.
+        A.caret_bidi_mode => out.* = .integer(0), // CaretBidiMode_LTR
+        else => return notSupported(out),
+    }
     return ok;
 }
 
+fn notSupported(out: *core.Variant) HR {
+    var unk: ?*anyopaque = null;
+    const hr = w.UiaGetReservedNotSupportedValue(&unk);
+    if (hr < 0) return hr;
+    out.* = .unknown(unk);
+    return ok;
+}
+
+/// One rectangle per visual line the range covers (`access_range`), cut to
+/// the element's visible box; the whole element when its text is not the
+/// focused text, whose lines only the frame keeps.
 fn trGetBoundingRectangles(iface: *TextRangeInterface, out: *?*anyopaque) callconv(.winapi) HR {
     out.* = null;
     var items: core.Snapshot = .{};
@@ -264,26 +378,29 @@ fn trGetBoundingRectangles(iface: *TextRangeInterface, out: *?*anyopaque) callco
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
     const s = surf.?;
+    const text = model.valueText(item);
     const r = iface.range;
-    var local = item.rect;
-    if (s.ctx.focus == item.id) if (s.ctx.focused_text) |ft| if (ft.id == item.id) {
-        if (r.start_u16 == r.end_u16 or ft.ends == null) {
-            local = .{ .x = ft.caret_rect.x, .y = ft.caret_rect.y, .w = @max(2.0, ft.caret_rect.w), .h = ft.caret_rect.h };
-        } else if (ft.ends) |ends| {
-            const x0 = @min(ends[0].x, ends[1].x);
-            const y0 = @min(ends[0].y, ends[1].y);
-            const x1 = @max(ends[0].x + ends[0].w, ends[1].x + ends[1].w);
-            const y1 = @max(ends[0].y + ends[0].h, ends[1].y + ends[1].h);
-            local = .{ .x = x0, .y = y0, .w = @max(2.0, x1 - x0), .h = @max(1.0, y1 - y0) };
-        }
-    };
-    const screen = core.rectToScreen(s, local);
-    const coords = [_]f64{ screen.x, screen.y, screen.width, screen.height };
-    const arr = w.SafeArrayCreateVector(5, 0, coords.len) orelse return out_of_memory;
-    for (coords, 0..) |val, idx| {
-        if (w.SafeArrayPutElement(arr, &@as(i32, @intCast(idx)), &val) < 0) {
-            _ = w.SafeArrayDestroy(arr);
-            return failed;
+    const range: access_range.ByteRange = .{ .start = model.utf16ToUtf8(text, r.start_u16), .end = model.utf16ToUtf8(text, r.end_u16) };
+    var buf: [16]types.Rect = undefined;
+    var rects: []types.Rect = &buf;
+    const total = access_range.rangeRects(&s.ctx, item.id, range, rects);
+    if (total > rects.len) {
+        rects = items.arena.allocator().alloc(types.Rect, total) catch return out_of_memory;
+        _ = access_range.rangeRects(&s.ctx, item.id, range, rects);
+    }
+    if (total == 0) {
+        buf[0] = item.rect;
+        rects = buf[0..1];
+    } else rects = rects[0..access_range.clip(rects[0..total], item.rect)];
+    const arr = w.SafeArrayCreateVector(5, 0, @intCast(rects.len * 4)) orelse return out_of_memory;
+    for (rects, 0..) |rect, k| {
+        const screen = core.rectToScreen(s, rect);
+        const coords = [_]f64{ screen.x, screen.y, screen.width, screen.height };
+        for (coords, 0..) |val, j| {
+            if (w.SafeArrayPutElement(arr, &@as(i32, @intCast(k * 4 + j)), &val) < 0) {
+                _ = w.SafeArrayDestroy(arr);
+                return failed;
+            }
         }
     }
     out.* = arr;
@@ -375,9 +492,15 @@ fn trNoop(iface: *TextRangeInterface) callconv(.winapi) HR {
     return ok;
 }
 
-fn trScrollIntoView(iface: *TextRangeInterface, _: w.BOOL) callconv(.winapi) HR {
-    _ = iface.range.state.live() orelse return unavailable;
-    return ok;
+/// Scrolls the text's own view on the next frame so the range is at its
+/// top (`align_top`) or bottom; a range already in view stays.
+fn trScrollIntoView(iface: *TextRangeInterface, align_top: w.BOOL) callconv(.winapi) HR {
+    var items: core.Snapshot = .{};
+    defer items.arena.deinit();
+    var surf: ?*core.Surface = null;
+    _ = readRangeItem(iface, &surf, &items) orelse return unavailable;
+    const r = iface.range;
+    return core.postRevealText(r.state, surf.?, r.id, r.start_u16, r.end_u16, align_top != 0);
 }
 
 fn trGetChildren(iface: *TextRangeInterface, out: *?*anyopaque) callconv(.winapi) HR {

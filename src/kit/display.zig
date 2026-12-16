@@ -130,14 +130,16 @@ pub fn skeleton(c: *ui.Context, opts: struct { width: ui.Length = .fill, height:
     _ = c.leaf(st, .none, null);
 }
 
-/// Dots in a ring, one bright running round it.
+/// Dots in a ring, one bright running round it; under Reduce Motion the
+/// ring stands still and asks for no frames.
 pub fn spinner(c: *ui.Context, opts: struct { size: f32 = 16, color: ?Color = null }) void {
     const t = kit.tokens(c);
     const col = opts.color orelse t.muted;
     const box = ui.div(c).w(opts.size).h(opts.size);
     defer box.end();
     const n = 8;
-    const head: f32 = @floatCast(@mod(c.time * 1.25, 1) * n);
+    const still = c.reduced_motion or c.reduce_motion;
+    const head: f32 = if (still) 0 else @floatCast(@mod(c.time * 1.25, 1) * n);
     const dot = @max(1.5, opts.size * 0.2);
     const r = (opts.size - dot) / 2;
     for (0..n) |i| {
@@ -147,7 +149,7 @@ pub fn spinner(c: *ui.Context, opts: struct { size: f32 = 16, color: ?Color = nu
         const alpha = 0.2 + 0.8 * (1 - behind / n);
         _ = c.leaf(.{ .absolute = true, .offset = .{ .x = opts.size / 2 + r * @sin(a) - dot / 2, .y = opts.size / 2 - r * @cos(a) - dot / 2 }, .width = .{ .px = dot }, .height = .{ .px = dot }, .radius = dot / 2, .background = col.alpha(alpha) }, .none, null);
     }
-    c.animationFrame();
+    if (!still) c.animationFrame();
 }
 
 /// A bar `value` (0 to 1) full, easing there; null runs back and forth

@@ -22,6 +22,10 @@ pub const Snapshot = struct {
     announcement: []const u8 = "",
     /// Newly highlighted listbox option id when active picker selection changed, or 0.
     selected_option: u64 = 0,
+    /// Documents custom editors published this frame (`ui.access.document`).
+    documents: []const access.Document = &.{},
+    /// Misspelled UTF-8 ranges in the focused field (`FocusedText.misspellings`).
+    misspellings: []const @import("../ui/text_services.zig").ByteRange = &.{},
 };
 
 /// Callbacks run on the NanoUI app thread. Copy any snapshot data needed
@@ -115,15 +119,8 @@ pub fn publish(surface: *Surface) void {
         }
     }
     const sel_change = state.selection.update(elements.items);
-    var ann: []const u8 = "";
-    if (surface.ctx.access.announcement_len > 0) {
-        ann = a.dupe(u8, surface.ctx.access.announcement[0..surface.ctx.access.announcement_len]) catch "";
-        surface.ctx.access.announcement_len = 0;
-    } else if (sel_change) |sc| {
-        var msg_buf: [256]u8 = undefined;
-        const formatted = access_selection.formatAnnouncement(&msg_buf, sc);
-        ann = a.dupe(u8, formatted) catch "";
-    }
+    var msg_buf: [256]u8 = undefined;
+    const ann = access_selection.takeAnnouncement(&surface.ctx.access, sel_change, &msg_buf);
     host.publish(host.context, .{
         .window = state.window,
         .scale = surface.scale,
@@ -131,6 +128,8 @@ pub fn publish(surface: *Surface) void {
         .selection = selection,
         .announcement = ann,
         .selected_option = if (sel_change) |sc| sc.option else 0,
+        .documents = surface.ctx.access.documents,
+        .misspellings = @import("../ui/text_spell.zig").published(&surface.ctx),
     });
 }
 
@@ -173,6 +172,7 @@ fn freePaste() void {
 pub fn finishApply(surface: *Surface) void {
     surface.ctx.input.a11y_press = 0;
     surface.ctx.input.a11y_step = null;
+    surface.ctx.input.a11y_select = null;
     surface.ctx.input.ops = &.{};
     surface.ctx.input.ops_field = 0;
     freePaste();
@@ -198,6 +198,12 @@ pub fn apply(surface: *Surface) bool {
             .increment => surface.ctx.a11yStep(element.id, 1),
             .decrement => surface.ctx.a11yStep(element.id, -1),
             .set_selection, .copy, .cut, .paste, .select_all => {
+                if (queued.action == .set_selection and queued.action.set_selection.paragraph != 0) {
+                    if (!access_text.applyDocumentSelect(&surface.ctx, element.id, queued.action.set_selection)) return false;
+                    // As below: what was being composed would land on the new selection.
+                    @import("keys.zig").cancelComposition(surface);
+                    return true;
+                }
                 const focused = surface.ctx.focused_text orelse return false;
                 if (focused.id != element.id) return false;
                 action_op[0] = switch (queued.action) {

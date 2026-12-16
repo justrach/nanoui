@@ -66,6 +66,11 @@ pub fn view(g: anytype, c: *ui.Context) void {
     const w = c.size.w;
     const root = ui.div(c).sizeFull().clip().bg(canvas(th));
     defer root.end();
+    // Keep the scrolling list and the pushed page below the caption buttons.
+    if (c.title_bar_insets.top > 0) {
+        c.title_bar_height = c.title_bar_insets.top;
+        _ = root.pt(c.title_bar_height);
+    }
     {
         // The list slides back a little under the page pushed over it.
         const f = motion.frame(c, .{
@@ -81,7 +86,7 @@ pub fn view(g: anytype, c: *ui.Context) void {
         .exit = .{ .x = w },
         .transition = .{ .spring = push },
     })) |f| {
-        const screen = ui.div(c).absolute().offset(0, 0).w(w).h(c.size.h).column().clip().bg(canvas(th))
+        const screen = ui.div(c).absolute().sizeFull().column().clip().bg(canvas(th))
             .shadow(.{ .color = .{ .a = if (th.dark) 0.5 else 0.12 }, .blur = 24, .x = -4 }).motion(f);
         defer screen.end();
         {

@@ -17,6 +17,7 @@ pub const post = dispatch.post;
 pub const postSetValue = dispatch.postSetValue;
 pub const postSelectText = dispatch.postSelectText;
 pub const postStep = dispatch.postStep;
+pub const postRevealText = dispatch.postRevealText;
 pub const canFocus = dispatch.canFocus;
 
 pub const allocator = std.heap.smp_allocator;
@@ -34,6 +35,7 @@ pub const focus_message: u32 = invoke_message + 1;
 pub const set_value_message: u32 = invoke_message + 2;
 pub const select_text_message: u32 = invoke_message + 3;
 pub const step_message: u32 = invoke_message + 4;
+pub const reveal_text_message: u32 = invoke_message + 5;
 
 pub const unknown_iid: w.Guid = .{ .a = 0, .b = 0, .c = 0, .d = .{ 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
 pub const simple_iid: w.Guid = .{ .a = 0xd6dd68d1, .b = 0x86fd, .c = 0x4332, .d = .{ 0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c } };
@@ -47,7 +49,9 @@ pub const Variant = extern struct {
     value: extern union {
         integer: i32,
         boolean: i16,
+        real: f64,
         string: ?*anyopaque,
+        unknown: ?*anyopaque,
         storage: [2]usize,
     } = .{ .storage = @splat(0) },
 
@@ -61,6 +65,14 @@ pub const Variant = extern struct {
 
     pub fn bstr(ptr: ?*anyopaque) Variant {
         return .{ .kind = 8, .value = .{ .string = ptr } };
+    }
+
+    pub fn real(value: f64) Variant {
+        return .{ .kind = 5, .value = .{ .real = value } };
+    }
+
+    pub fn unknown(ptr: ?*anyopaque) Variant {
+        return .{ .kind = 13, .value = .{ .unknown = ptr } };
     }
 };
 
@@ -99,10 +111,16 @@ const invoke = (extern struct {
     action: *const fn (*Interface) callconv(.winapi) HR = invokeAction,
 }){};
 
+/// UiaRaiseNotificationEvent: the provider, NotificationKind,
+/// NotificationProcessing, the text and an activity id, both BSTRs.
+pub const RaiseNotification = *const fn (*Interface, i32, i32, ?*anyopaque, ?*anyopaque) callconv(.winapi) HR;
+
 pub const State = struct {
     refs: std.atomic.Value(u32) = .init(1),
     thread: u32,
     surface: ?*Surface,
+    /// How announcements are spoken; null before Windows 10 1709.
+    notify: ?RaiseNotification = null,
     focused: u64 = 0,
     selection: access_selection.Tracker = .{},
     last_selected_option: u64 = 0,
@@ -111,6 +129,7 @@ pub const State = struct {
     pending_value: ?[]u8 = null,
     pending_select: ?struct { id: u64, start_u16: usize, end_u16: usize } = null,
     pending_step: ?struct { id: u64, dir: i8 } = null,
+    pending_reveal: ?struct { id: u64, start_u16: usize, end_u16: usize, top: bool } = null,
 
     pub fn close(s: *State) void {
         const surface = s.surface;
@@ -118,6 +137,7 @@ pub const State = struct {
         s.freePendingValue();
         s.pending_select = null;
         s.pending_step = null;
+        s.pending_reveal = null;
         s.selection.reset();
         if (surface) |owner| if (owner.window.hwnd) |window| {
             _ = w.UiaReturnRawElementProvider(window, 0, 0, null);
@@ -253,6 +273,8 @@ fn patternInterface(n: *Node, iid: w.Guid) ?*Interface {
         model.PatternId.range_value
     else if (std.meta.eql(iid, text_pat.text_iid))
         model.PatternId.text
+    else if (std.meta.eql(iid, text_pat.text2_iid))
+        model.PatternId.text2
     else
         return null;
 
@@ -272,7 +294,7 @@ fn patternPtr(n: *Node, pat_id: i32) ?*Interface {
         model.PatternId.selection => &n.selection,
         model.PatternId.selection_item => &n.selection_item,
         model.PatternId.range_value => &n.range_value,
-        model.PatternId.text => &n.text,
+        model.PatternId.text, model.PatternId.text2 => &n.text,
         else => null,
     };
 }
@@ -363,6 +385,7 @@ pub fn property(interface: *Interface, id: i32, out: *Variant) callconv(.winapi)
         P.is_selection_item_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.selection_item)),
         P.is_selection_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.selection)),
         P.is_text_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.text)),
+        P.is_text_pattern2_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.text2)),
         P.is_toggle_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.toggle)),
         P.is_value_available => out.* = .boolean(model.supportsPattern(item, model.PatternId.value)),
         else => {},

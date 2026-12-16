@@ -45,6 +45,20 @@ pub fn layout(c: *Context, s: []const u8, style: types.TextStyle, width: f32) []
     return out.items;
 }
 
+/// A one-line field's text as its only line, from `origin`, for range
+/// geometry (`FocusedText.lines`).
+pub fn single(c: *Context, s: []const u8, origin: types.Point, lh: f32) ?@import("input.zig").TextLines {
+    const one = c.alloc().dupe(Line, &.{.{ .start = 0, .end = s.len, .stop = s.len }}) catch return null;
+    return .{ .lines = one, .origin = origin, .line_height = lh };
+}
+
+/// `style` with the color its text is drawn in, for text attributes.
+pub fn drawn(style: types.TextStyle, color: types.Color) types.TextStyle {
+    var out = style;
+    out.color = color;
+    return out;
+}
+
 /// The line the caret at byte `at` is drawn on: at a wrap, the next one.
 pub fn lineOf(lines: []const Line, at: usize) usize {
     var k: usize = 0;
@@ -54,10 +68,12 @@ pub fn lineOf(lines: []const Line, at: usize) usize {
 
 /// The caret's x in its line. A line's `end` leaves its trailing spaces out
 /// (nothing of them is drawn), but the caret can sit among and after them, up
-/// to `stop`: measure through them to it.
+/// to `stop`: measure through them to it. Measured in the whole line, as it
+/// is shaped and drawn: a prefix alone loses the kerning across the caret.
+/// Every field and `access_range` place carets and range ends with this.
 pub fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, at: usize) f32 {
     const to = @min(@max(at, l.start), l.stop);
-    return c.text.caretX(s[l.start..to], style, to - l.start);
+    return c.text.caretX(s[l.start..l.stop], style, to - l.start);
 }
 
 /// The byte nearest to `x` on line `l`.
@@ -111,8 +127,9 @@ pub const Drawn = struct {
 /// boxes from its content's corner, which layout moves by `e.scroll_y`,
 /// over a spacer as tall as the lines): selection, text, composition and
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
-/// keep the caret in view within `view_h`; else where the wheel left it.
-pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color) Drawn {
+/// keep the caret in view within `view_h`; else where the wheel left it,
+/// or where a reveal request for box `id` asks (`Input.a11y_reveal`).
+pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, misspellings: []const @import("text_services.zig").ByteRange) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
@@ -122,6 +139,7 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
         if (cy - e.scroll_y < 0) e.scroll_y = cy;
         if (cy + lh - e.scroll_y > view_h) e.scroll_y = cy + lh - view_h;
     }
+    e.scroll_y = @import("access_range.zig").revealScroll(c, id, s, lines, lh, e.scroll_y, view_h);
     const total = @as(f32, @floatFromInt(lines.len)) * lh;
     e.scroll_y = @max(0, @min(e.scroll_y, total - view_h));
     _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = total } }, .none, null);
@@ -138,6 +156,12 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
             if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.accent.alpha(0.3), .offset = .{ .x = x0, .y = y } }, .none, null);
         }
         if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text } }, null);
+        if (focused) for (misspellings) |r| {
+            if (r.end <= l.start or r.start >= l.stop) continue;
+            const x0 = caretX(c, s, style, l, @max(r.start, l.start));
+            const x1 = caretX(c, s, style, l, @min(r.end, l.end));
+            @import("text_spell.zig").wave(c, x0, x1, y + lh - 2);
+        };
         if (focused) if (e.marked) |m| if (m[1] > l.start and m[0] < l.stop) {
             const x0 = caretX(c, s, style, l, @max(m[0], l.start));
             const x1 = caretX(c, s, style, l, @min(m[1], l.end));

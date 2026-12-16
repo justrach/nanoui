@@ -281,10 +281,11 @@ pub const Browser = struct {
         b.keepTitle();
         _ = c.open(.{ .width = .fill, .height = .fill, .background = p.ground }, "browser");
         defer c.end();
-        var top: f32 = m.bare;
+        // GTK's buttons can be taller than the bare band: the page starts below them.
+        var top: f32 = @max(m.bare, c.title_bar_insets.top);
         if (b.tabs_hidden) {
-            c.title_bar_height = m.bare;
-            _ = c.open(.{ .width = .fill, .height = .{ .px = m.bare }, .window_drag = true }, "bare");
+            c.title_bar_height = top;
+            _ = c.open(.{ .width = .fill, .height = .{ .px = top }, .window_drag = true }, "bare");
             c.end();
         } else {
             top = m.strip;

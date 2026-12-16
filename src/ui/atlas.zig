@@ -11,6 +11,7 @@ const builtin = @import("builtin");
 const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const types = @import("types.zig");
+const icon_set = @import("icon_set.zig");
 
 extern "c" fn CTFontGetBoundingRectsForGlyphs(font: cf.CTFontRef, orientation: u32, glyphs: [*]const u16, rects: ?[*]objc.CGRect, count: cf.CFIndex) objc.CGRect;
 extern "c" fn CTFontDrawGlyphs(font: cf.CTFontRef, glyphs: [*]const u16, positions: [*]const objc.CGPoint, count: usize, ctx: cf.CGContextRef) void;
@@ -307,8 +308,37 @@ pub const Atlas = struct {
             break :blk a.allocate(dw, dh) orelse return null;
         };
         a.upload(origin, dw, dh);
+        return a.padded(origin, dw, dh);
+    }
+
+    /// An app's icon (`icon_set`), cached by `key`: drawn by nanoui, as on
+    /// the other platforms.
+    pub fn appIcon(a: *Atlas, key: u64, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
+        const k: SymbolKey = .{ .name = key, .size_bits = @bitCast(point_size), .weight = weight };
+        if (a.symbols.get(k)) |sp| return sp;
+        const sp = a.rasterizeArt(art, point_size, weight);
+        a.symbols.put(a.gpa, k, sp) catch {};
+        return sp;
+    }
+
+    fn rasterizeArt(a: *Atlas, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
+        const side = icon_set.side(point_size, a.scale);
+        if (side == 0 or side > max_size - 2 * pad) return null;
+        const dw = side + 2 * pad;
+        a.pixels.resize(a.gpa, dw * dw) catch return null;
+        icon_set.coverage(a.gpa, art, dw, pad, weight, a.pixels.items) catch return null;
+        const origin = a.allocate(dw, dw) orelse blk: {
+            a.makeRoom();
+            break :blk a.allocate(dw, dw) orelse return null;
+        };
+        a.upload(origin, dw, dw);
+        return a.padded(origin, dw, dw);
+    }
+
+    /// A mask `dw` × `dh` at `origin`, `pad` clear around it, as a sprite.
+    fn padded(a: *const Atlas, origin: [2]u32, dw: u32, dh: u32) Sprite {
         const as: f32 = @floatFromInt(a.size);
-        const p: f32 = @as(f32, pad) / scale;
+        const p: f32 = @as(f32, pad) / a.scale;
         return .{
             .uv = .{
                 @as(f32, @floatFromInt(origin[0])) / as,
@@ -318,8 +348,8 @@ pub const Atlas = struct {
             },
             .x = -p,
             .y = -p,
-            .w = @as(f32, @floatFromInt(dw)) / scale,
-            .h = @as(f32, @floatFromInt(dh)) / scale,
+            .w = @as(f32, @floatFromInt(dw)) / a.scale,
+            .h = @as(f32, @floatFromInt(dh)) / a.scale,
         };
     }
 

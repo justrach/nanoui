@@ -6,8 +6,10 @@ UI construction conventions distilled from Harness (`src/window_chrome.zig`, `sr
 
 Create desktop windows with `.title_bar = .hidden` so content extends cleanly into the title bar:
 - Set `c.title_bar_height = 38` (or `40` on desktop sidebars) so macOS traffic lights align inside your header strip (`window_lights.zig`).
+- On Windows and Linux the window's buttons are drawn over your content, usually at the top right. Pad the header strip by `c.title_bar_insets` (`.left`, `.right`, `.top`; zero on macOS, where you leave room for the traffic lights yourself). To draw your own with `kit.captionButtons`, set `.hide_caption_buttons = true`, or there are two sets.
+- A double click on that strip zooms a resizable window on Windows and Linux. Don't give it another meaning there.
 - On macOS phone/compact previews, reserve top inset (`mac_top = if (builtin.os.tag == .macos) 28 else 0`) or `.safeArea()` on mobile targets so content clears system bars.
-- For borderless auxiliary windows (`.decorations = false`), provide an explicit drag handle box via `c.leaf(.{ .grow = 1, .window_drag = true }, ...)`. Never add `.window_drag = true` on a normal decorated window's title region or OS dragging will conflict.
+- For borderless auxiliary windows (`.decorations = false`), provide an explicit drag handle box via `c.leaf(.{ .grow = 1, .window_drag = true }, ...)`. It gets its own double clicks. Never add `.window_drag = true` on a normal decorated window's title region or OS dragging will conflict.
 
 ## 2. Responsive Shell: Sidebar + `ui.dock` vs. Compact Push Stack
 

@@ -14,6 +14,7 @@ pub const TickFn = *const fn (widget: *Widget, clock: ?*anyopaque, data: ?*anyop
 pub const WeakNotify = *const fn (data: ?*anyopaque, where_the_object_was: *anyopaque) callconv(.c) void;
 
 pub const Rectangle = extern struct { x: c_int, y: c_int, width: c_int, height: c_int };
+pub const Requisition = extern struct { width: c_int, height: c_int };
 
 /// What GTK 3 and 4 both have, alike: GLib, GObject, cairo, and the GTK
 /// calls that didn't change.
@@ -32,6 +33,7 @@ pub const Api = struct {
     g_main_loop_unref: *const fn (loop: *anyopaque) callconv(.c) void,
     g_free: *const fn (ptr: ?*anyopaque) callconv(.c) void,
     g_object_unref: *const fn (obj: *anyopaque) callconv(.c) void,
+    g_object_ref: *const fn (obj: *anyopaque) callconv(.c) *anyopaque,
     g_object_ref_sink: *const fn (obj: *anyopaque) callconv(.c) *anyopaque,
     g_object_weak_ref: *const fn (obj: *anyopaque, notify: WeakNotify, data: ?*anyopaque) callconv(.c) void,
     g_object_weak_unref: *const fn (obj: *anyopaque, notify: WeakNotify, data: ?*anyopaque) callconv(.c) void,
@@ -47,8 +49,21 @@ pub const Api = struct {
     gtk_settings_get_default: *const fn () callconv(.c) ?*anyopaque,
     gtk_window_set_title: *const fn (w: *Widget, title: [*:0]const u8) callconv(.c) void,
     gtk_window_set_default_size: *const fn (w: *Widget, width: c_int, height: c_int) callconv(.c) void,
+    gtk_window_get_resizable: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_window_set_resizable: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_set_decorated: *const fn (w: *Widget, on: c_int) callconv(.c) void,
+    gtk_window_set_titlebar: *const fn (w: *Widget, titlebar: *Widget) callconv(.c) void,
+    gtk_box_new: *const fn (orientation: c_int, spacing: c_int) callconv(.c) *Widget,
+    gtk_overlay_new: *const fn () callconv(.c) *Widget,
+    gtk_overlay_add_overlay: *const fn (overlay: *Widget, child: *Widget) callconv(.c) void,
+    gtk_widget_get_direction: *const fn (w: *Widget) callconv(.c) c_int,
+    gtk_widget_set_halign: *const fn (w: *Widget, alignment: c_int) callconv(.c) void,
+    gtk_widget_set_valign: *const fn (w: *Widget, alignment: c_int) callconv(.c) void,
+    gtk_widget_set_margin_top: *const fn (w: *Widget, margin: c_int) callconv(.c) void,
+    gtk_widget_get_margin_top: *const fn (w: *Widget) callconv(.c) c_int,
+    gtk_widget_set_visible: *const fn (w: *Widget, on: c_int) callconv(.c) void,
+    gtk_drag_check_threshold: *const fn (w: *Widget, start_x: c_int, start_y: c_int, x: c_int, y: c_int) callconv(.c) c_int,
+    gtk_widget_get_preferred_size: *const fn (w: *Widget, minimum: ?*Requisition, natural: *Requisition) callconv(.c) void,
     gtk_window_get_decorated: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_window_present: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_maximize: *const fn (w: *Widget) callconv(.c) void,
@@ -95,6 +110,9 @@ pub const Api = struct {
     gdk_display_get_default: *const fn () callconv(.c) ?*anyopaque,
     gdk_display_get_default_seat: *const fn (display: *anyopaque) callconv(.c) *anyopaque,
     gdk_seat_get_pointer: *const fn (seat: *anyopaque) callconv(.c) ?*anyopaque,
+    gdk_event_get_event_type: *const fn (e: *Event) callconv(.c) c_int,
+    gdk_event_get_device: *const fn (e: *Event) callconv(.c) ?*anyopaque,
+    gdk_event_get_time: *const fn (e: *Event) callconv(.c) u32,
     // cairo.
     cairo_image_surface_create_for_data: *const fn (data: [*]u8, format: c_int, width: c_int, height: c_int, stride: c_int) callconv(.c) *anyopaque,
     cairo_surface_set_device_scale: *const fn (surface: *anyopaque, x: f64, y: f64) callconv(.c) void,
@@ -115,8 +133,7 @@ pub const Api3 = struct {
     gtk_window_get_size: *const fn (w: *Widget, width: *c_int, height: *c_int) callconv(.c) void,
     gtk_window_get_position: *const fn (w: *Widget, x: *c_int, y: *c_int) callconv(.c) void,
     gtk_window_set_position: *const fn (w: *Widget, pos: c_int) callconv(.c) void,
-    gtk_window_begin_move_drag: *const fn (w: *Widget, button: c_int, root_x: c_int, root_y: c_int, time: u32) callconv(.c) void,
-    gdk_device_get_position: *const fn (device: *anyopaque, screen: ?*anyopaque, x: *c_int, y: *c_int) callconv(.c) void,
+    gdk_window_begin_move_drag_for_device: *const fn (window: *anyopaque, device: *anyopaque, button: c_int, root_x: c_int, root_y: c_int, time: u32) callconv(.c) void,
     gtk_window_set_keep_above: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_set_skip_taskbar_hint: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_set_skip_pager_hint: *const fn (w: *Widget, on: c_int) callconv(.c) void,
@@ -131,7 +148,6 @@ pub const Api3 = struct {
     gdk_pixbuf_loader_close: *const fn (loader: *anyopaque, err: ?*?*anyopaque) callconv(.c) c_int,
     gdk_pixbuf_loader_get_pixbuf: *const fn (loader: *anyopaque) callconv(.c) ?*anyopaque,
     gtk_widget_show_all: *const fn (w: *Widget) callconv(.c) void,
-    gtk_widget_hide: *const fn (w: *Widget) callconv(.c) void,
     gtk_widget_queue_draw_area: *const fn (w: *Widget, x: c_int, y: c_int, width: c_int, height: c_int) callconv(.c) void,
     gtk_widget_destroy: *const fn (w: *Widget) callconv(.c) void,
     gtk_widget_add_events: *const fn (w: *Widget, mask: c_int) callconv(.c) void,
@@ -140,6 +156,14 @@ pub const Api3 = struct {
     gtk_widget_get_has_window: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_widget_get_allocation: *const fn (w: *Widget, allocation: *Rectangle) callconv(.c) void,
     gtk_container_add: *const fn (container: *Widget, child: *Widget) callconv(.c) void,
+    gtk_widget_set_no_show_all: *const fn (w: *Widget, on: c_int) callconv(.c) void,
+    gtk_header_bar_new: *const fn () callconv(.c) *Widget,
+    gtk_header_bar_set_custom_title: *const fn (bar: *Widget, title: *Widget) callconv(.c) void,
+    gtk_header_bar_set_show_close_button: *const fn (bar: *Widget, on: c_int) callconv(.c) void,
+    gtk_widget_get_style_context: *const fn (w: *Widget) callconv(.c) *anyopaque,
+    gtk_css_provider_new: *const fn () callconv(.c) *anyopaque,
+    gtk_css_provider_load_from_data: *const fn (provider: *anyopaque, css: [*:0]const u8, len: isize, err: ?*anyopaque) callconv(.c) c_int,
+    gtk_style_context_add_provider: *const fn (context: *anyopaque, provider: *anyopaque, priority: c_uint) callconv(.c) void,
     gtk_im_context_set_client_window: *const fn (im: *anyopaque, window: ?*anyopaque) callconv(.c) void,
     gtk_im_context_filter_keypress: *const fn (im: *anyopaque, event: *Event) callconv(.c) c_int,
     gtk_clipboard_get: *const fn (selection: ?*anyopaque) callconv(.c) *anyopaque,
@@ -157,7 +181,7 @@ pub const Api3 = struct {
     gdk_event_get_keyval: *const fn (e: *Event, keyval: *c_uint) callconv(.c) c_int,
     gdk_event_get_scroll_deltas: *const fn (e: *Event, dx: *f64, dy: *f64) callconv(.c) c_int,
     gdk_event_get_scroll_direction: *const fn (e: *Event, dir: *c_int) callconv(.c) c_int,
-    gdk_event_get_event_type: *const fn (e: *Event) callconv(.c) c_int,
+    gdk_event_get_root_coords: *const fn (e: *Event, x: *f64, y: *f64) callconv(.c) c_int,
     gdk_atom_intern: *const fn (name: [*:0]const u8, only_if_exists: c_int) callconv(.c) ?*anyopaque,
     gdk_cursor_new_from_name: *const fn (display: ?*anyopaque, name: [*:0]const u8) callconv(.c) ?*anyopaque,
     gdk_window_set_cursor: *const fn (window: *anyopaque, cursor: ?*anyopaque) callconv(.c) void,
@@ -169,16 +193,22 @@ pub const Api4 = struct {
     gtk_init_check: *const fn () callconv(.c) c_int,
     gtk_window_new: *const fn () callconv(.c) *Widget,
     gtk_window_set_child: *const fn (w: *Widget, child: ?*Widget) callconv(.c) void,
+    gtk_overlay_set_child: *const fn (overlay: *Widget, child: *Widget) callconv(.c) void,
+    gtk_window_controls_new: *const fn (side: c_int) callconv(.c) *Widget,
     gtk_window_destroy: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_minimize: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_get_default_size: *const fn (w: *Widget, width: *c_int, height: *c_int) callconv(.c) void,
     gtk_native_get_surface: *const fn (native: *Widget) callconv(.c) ?*anyopaque,
-    gdk_surface_get_device_position: *const fn (surface: *anyopaque, device: *anyopaque, x: *f64, y: *f64, mask: ?*c_uint) callconv(.c) c_int,
+    gdk_event_get_position: *const fn (e: *Event, x: *f64, y: *f64) callconv(.c) c_int,
+    gdk_event_get_modifier_state: *const fn (e: *Event) callconv(.c) c_uint,
+    gdk_button_event_get_button: *const fn (e: *Event) callconv(.c) c_uint,
     gdk_toplevel_begin_move: *const fn (toplevel: *anyopaque, device: *anyopaque, button: c_int, x: f64, y: f64, time: u32) callconv(.c) void,
-    gtk_widget_set_visible: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_widget_set_focusable: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_widget_set_cursor_from_name: *const fn (w: *Widget, name: ?[*:0]const u8) callconv(.c) void,
     gtk_widget_add_controller: *const fn (w: *Widget, controller: *anyopaque) callconv(.c) void,
+    gtk_widget_remove_controller: *const fn (w: *Widget, controller: *anyopaque) callconv(.c) void,
+    gtk_event_controller_legacy_new: *const fn () callconv(.c) *anyopaque,
+    gtk_event_controller_set_propagation_phase: *const fn (controller: *anyopaque, phase: c_int) callconv(.c) void,
     gtk_drawing_area_set_draw_func: *const fn (area: *Widget, func: DrawFn, data: ?*anyopaque, destroy: ?*anyopaque) callconv(.c) void,
     gtk_gesture_click_new: *const fn () callconv(.c) *anyopaque,
     gtk_gesture_single_set_button: *const fn (gesture: *anyopaque, button: c_uint) callconv(.c) void,
@@ -362,6 +392,7 @@ pub const smooth_scroll_mask = 1 << 23;
 
 // Modifier state.
 pub const shift_mask = 1 << 0;
+pub const button1_mask = 1 << 8;
 pub const control_mask = 1 << 2;
 pub const alt_mask = 1 << 3;
 pub const super_mask = 1 << 26;

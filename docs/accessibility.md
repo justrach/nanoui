@@ -21,6 +21,45 @@ checkboxes, buttons, or nested lists) alongside editable text:
 - Setting `.password = true` overrides `.expose_controls`: the entire subtree
   remains sealed and the field's value and text responder are redacted.
 
+## Custom documents (`access.document`)
+
+An editor that draws a long document itself (a manuscript, a notes page)
+publishes it with `ui.access.document(c, index, spec)`:
+
+- **Paragraphs** carry a stable `id` (survives inserts and reorders), UTF-8
+  `text`, and a view-point `rect`. Document order is the slice order.
+  All of them are published, and their text is copied each build: of a very
+  long document, give the part around the view and the caret.
+- **Selection** is an anchor and a caret, each a `(paragraph id, UTF-8 offset)`,
+  and may span paragraphs.
+- **`services`** is the existing `text_services.Callbacks` (`rect_for_range`,
+  `index_for_point`) so geometry queries reuse the editor's own mapping.
+
+`Describe` stays the element's role and name. `FocusedText` stays the IME
+contract (one UTF-8 buffer). The document is a third publication, consumed
+by hosts:
+
+- **Android:** `Snapshot.documents` lists them. Paragraphs map to virtual
+  nodes in the app's provider (nanoui ships no Java; see `docs/android.md`).
+  `Action.set_selection` may name a `paragraph` id; that becomes
+  `Input.a11y_select` for the editor's next frame.
+- **Windows TextPattern** over a published document is not wired yet; it
+  can reuse range geometry once #519 lands.
+
+Traversal (`character`, `word`, `line`, `paragraph`) is platform-free in
+`src/ui/access_document.zig`.
+
+A password editor's document is published empty: no paragraphs, no selection,
+no geometry. Say it is one with `services.capabilities.password` (the
+document's or the focused text's), `describe(.password = true)` on the box or
+one around it, or `c.focused_password`; before or after `document`, as it is
+settled once the view is built. `c.focused_password` is only known of the box
+with the keyboard: an editor that publishes while unfocused needs one of the
+others.
+
+A scroll that would only shift the last scene builds the view while a document
+is published, so its rectangles follow.
+
 ## Picker selection announcements and semantics
 
 Core picker state (`kit.picker`) stays platform-independent. Platform bridges
@@ -45,3 +84,105 @@ observe published `.listbox` and `.option` elements through
   - **Windows (UI Automation):** `List` (`ISelectionProvider`) and `ListItem`
     (`ISelectionItemProvider`, `PositionInSet`, `SizeOfSet`) raise
     `UIA_SelectionItem_ElementSelectedEventId` once per active move.
+
+## Text range geometry (`access_range`)
+
+`src/ui/access_range.zig` answers where a range of an element's text is
+drawn, without platform code: `rangeRects(c, element_id, range, out)` gives
+one rectangle per visual line the UTF-8 byte range covers, in view points.
+
+- Built-in text fields, multiline fields and text areas publish the lines
+  they laid out and their style (`FocusedText.lines`, `FocusedText.style`),
+  so a range over three wrapped lines is three rectangles, each from where
+  the range starts on that line to where it ends. Their carets and
+  selection ends are measured the same way, so the two agree.
+- A custom editor answers through `FocusedText.services.rect_for_range`,
+  the callback it already publishes for text services: each answer's
+  `actual` range ends at its line, and the next question starts there.
+- An empty range is the caret's place at that offset (the caret's own
+  rectangle when it is at the caret).
+- The caller's `out` bounds the work. `rangeRects` writes the first
+  `out.len` rectangles and returns how many there are, so a caller can ask
+  again with room. It returns 0 for an element that is not the focused
+  text: only the focused text keeps its layout between frames.
+
+**Windows (UI Automation):** `ITextRangeProvider::GetBoundingRectangles`
+returns these rectangles in screen pixels, cut to the element's visible box
+(lines scrolled out of view are left out). For an element that is not
+focused it returns the element's bounds. Password fields report the caret
+or the whole selection, not their characters' places. Still to come on
+Windows: spelling-error annotations, and per-range text attributes (UIA's
+mixed value) for custom editors.
+
+### Scrolling a range into view
+
+`Context.a11yRevealText(id, range, edge)` asks the text area or multiline
+text field with box id `id` to scroll its own lines on the next frame so
+the byte range shows: its first line at the view's top (`.top`), or its
+last line at the bottom (`.bottom`), keeping the first line in view when
+the range is taller than the view. A range already wholly in view does not
+scroll, and the request is spent with the frame (`Input.a11y_reveal`, an
+edge like `a11y_step`). It works whether or not the text is focused. It
+does not scroll the boxes around the text, nor a one-line field sideways.
+
+**Windows (UI Automation):** `ITextRangeProvider::ScrollIntoView(alignToTop)`
+posts the request to the window's thread, as `Select` does, with
+`alignToTop` as `.top` and `FALSE` as `.bottom`.
+
+### Text attributes
+
+`access_range.attributes(c, element_id, name_buf)` gives how the focused
+text is drawn (`TextAttributes`): the font's name, its size in view
+points, its weight on CSS's scale (kept within 100 to 900), whether it is
+italic, its color, and whether it is read-only. A field draws all its text
+in one style, so these hold for every range of it.
+
+- The style is `FocusedText.style`, with the color the text is drawn in
+  set (the theme's text when the field names none). A password field
+  publishes it too, though not its lines. A custom editor may publish its
+  one style there; without it, it has no attributes.
+- The font's name is the family the text system resolved for the style
+  (`TextSystem.familyName`), not the family list asked for: what a font
+  menu would show, and what a screen reader says.
+- Read-only is `services.capabilities.editable` turned around. Built-in
+  fields have no read-only or disabled state, so they are always editable.
+- It returns null for an element that is not the focused text.
+
+There is no source of per-range styles yet: built-in fields have one style,
+and a custom editor has no way to publish runs. When one does, a range over
+several of them reports UIA's mixed value.
+
+**Windows (UI Automation):** `ITextRangeProvider::GetAttributeValue`
+answers `UIA_FontNameAttributeId` (a BSTR), `UIA_FontSizeAttributeId` (in
+typographic points: view points are 1/96 inch on Windows, so 14 is 10.5),
+`UIA_FontWeightAttributeId`, `UIA_IsItalicAttributeId`,
+`UIA_ForegroundColorAttributeId` (a COLORREF, 0x00BBGGRR) and
+`UIA_IsReadOnlyAttributeId` (also true where the Value pattern is
+read-only). Any other attribute, and any but read-only for text that is not
+focused, is `UiaGetReservedNotSupportedValue`'s object.
+`FindAttribute` returns the whole range when the attribute has the value
+over it, and no range otherwise (nor for an empty range).
+
+### The caret
+
+`access_range.caret(c, element_id)` gives where an element's caret is, a
+byte of its text: the focused text's, or the one a field keeps
+(`Context.edits`) while another has the focus; null when it has none.
+`access_range.caretPosition(c, element_id)` gives where the focused text's
+caret is on its visual line: `beginning_of_line`, `end_of_line`, or
+`unknown` (neither, or text without lines: a password, a custom editor
+that publishes none). Two visual lines share the byte where a line wraps;
+`TextLines.caret_line` says which one the caret is drawn on (a text area's
+End leaves it at the first line's end). Before the spaces a wrapped line
+ends with (not drawn) is its end too. An empty line is its beginning.
+
+**Windows (UI Automation):** the text pattern is `ITextProvider2` too
+(`UIA_TextPattern2Id`, `IsTextPattern2Available`). `GetCaretRange` returns
+an empty range at the caret, in UTF-16 units, with `isActive` true when
+the field has the keyboard focus (as `HasKeyboardFocus`); a password's is
+at its start. `GetSelection` already returns one empty range at the caret
+when nothing is selected in the focused field; an unfocused field returns
+none. `RangeFromAnnotation` fails with `E_INVALIDARG`: nothing is
+annotated. `UIA_CaretPositionAttributeId` is `caretPosition`'s and
+`UIA_CaretBidiModeAttributeId` is `CaretBidiMode_LTR`, as nanoui's own text
+lays every line out left to right; both only for the focused text.

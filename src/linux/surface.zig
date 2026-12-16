@@ -7,6 +7,7 @@
 //! `surface_keys.zig`.
 const std = @import("std");
 const gtk = @import("gtk.zig");
+const titlebar = @import("titlebar.zig");
 const ime = @import("ime.zig");
 const ui = @import("../ui/ui.zig");
 const types = @import("../ui/types.zig");
@@ -54,8 +55,7 @@ pub const Surface = struct {
     watches: appearance.Watch = .{},
     cursor: ctx_mod.Cursor = .arrow,
     ime_state: ime.State = .{},
-    /// The press that started a double or triple click was already sent.
-    pressed: bool = false,
+    caption: bool = false,
     /// A frame is being built, and another was asked for meanwhile.
     in_frame: bool = false,
     pending: bool = false,
@@ -99,7 +99,6 @@ pub const Surface = struct {
             return self;
         }
         self.attach(area);
-        gtk.v3.gtk_container_add(window.gtkwindow.?, area);
         return self;
     }
 
@@ -161,6 +160,7 @@ pub const Surface = struct {
         self.in_frame = true;
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
+        if (self.window.controls) |*controls| controls.center(c.title_bar_height);
         ime.afterBuild(self);
         self.in_frame = false;
         if (self.gl) {
@@ -250,13 +250,14 @@ pub const Surface = struct {
         gtk.v3.gdk_window_set_cursor(win, gtk.v3.gdk_cursor_new_from_name(gtk.api.gdk_display_get_default(), name));
     }
 
-    fn setMouse(self: *Surface, e: *gtk.Event) void {
+    fn setMouse(self: *Surface, e: *gtk.Event) c_uint {
         var x: f64 = 0;
         var y: f64 = 0;
         _ = gtk.v3.gdk_event_get_coords(e, &x, &y);
         var state: c_uint = 0;
         _ = gtk.v3.gdk_event_get_state(e, &state);
         self.pointerAt(x, y, state);
+        return state;
     }
 
     /// Where the pointer is, and the modifiers held.
@@ -368,18 +369,19 @@ fn onPress(w: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int 
     var button: c_uint = 0;
     _ = gtk.v3.gdk_event_get_button(e, &button);
     if (button == 3) {
-        s.setMouse(e);
+        _ = s.setMouse(e);
         s.ctx.updateHot();
         s.ctx.secondaryDown();
         s.frame();
         return 1;
     }
     if (button != 1) return 0;
-    s.setMouse(e);
+    _ = s.setMouse(e);
     var count: c_uint = 1;
     _ = gtk.v3.gdk_event_get_click_count(e, &count);
-    const kind = gtk.v3.gdk_event_get_event_type(e);
+    const kind = gtk.api.gdk_event_get_event_type(e);
     s.ctx.input.click_count = count;
+    if (titlebar.press(s, kind == gtk.double_press)) return 1;
     // GTK sends a press for each click and then one more for a double
     // or triple click: that one only tells the count.
     if (kind == gtk.double_press or kind == gtk.triple_press) {
@@ -397,12 +399,16 @@ fn onRelease(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_in
     var button: c_uint = 0;
     _ = gtk.v3.gdk_event_get_button(e, &button);
     if (button != 1) return 0;
-    s.setMouse(e);
+    _ = s.setMouse(e);
     released(s);
     return 1;
 }
 
 pub fn released(s: *Surface) void {
+    if (s.caption) {
+        s.caption = false;
+        return;
+    }
     s.ctx.updateHot();
     s.ctx.pointerUp();
     s.frame();
@@ -410,12 +416,13 @@ pub fn released(s: *Surface) void {
 
 fn onMotion(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
     const s = of(data);
-    s.setMouse(e);
-    moved(s);
+    moved(s, s.setMouse(e));
     return 1;
 }
 
-pub fn moved(s: *Surface) void {
+pub fn moved(s: *Surface, state: c_uint) void {
+    if (state & gtk.button1_mask == 0) s.caption = false;
+    if (s.caption) return;
     const before = s.ctx.hot;
     s.ctx.updateHot();
     if (s.ctx.input.down or s.ctx.hot != before or s.ctx.wants_moves) {
@@ -442,7 +449,7 @@ pub fn left(s: *Surface) void {
 
 fn onScroll(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
     const s = of(data);
-    s.setMouse(e);
+    _ = s.setMouse(e);
     var dx: f64 = 0;
     var dy: f64 = 0;
     var delta: f32 = 0;

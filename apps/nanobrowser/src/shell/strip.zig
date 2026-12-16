@@ -16,7 +16,8 @@ pub const Action = union(enum) {
     back,
     forward,
     reload,
-    /// A double click on the tab's title or on the row: the address field.
+    /// A double click on the row: the address field. The Mac's; elsewhere the
+    /// row is the window's title bar, and a double click zooms the window.
     address,
 };
 
@@ -26,17 +27,25 @@ fn tabSpan(room: f32, n: usize) f32 {
     return std.math.clamp(each, m.tab_min, m.tab_width);
 }
 
+/// Where the row starts and how far from the window's right edge it ends:
+/// past the window's buttons. The Mac's lights are at a place of our own
+/// (`m.lights`); GTK and Windows say how much room theirs take, either side.
+fn ends(insets: ui.Edges, mac: bool) struct { left: f32, right: f32 } {
+    return .{ .left = if (mac) m.lights else 12 + insets.left, .right = 12 + insets.right };
+}
+
 /// Draws the strip across the window's width.
 pub fn view(c: *ui.Context, tabs: []const *Tab, current: usize) Action {
     const p = theme.of(c);
     var action: Action = .none;
-    const room = c.size.w - m.lights - m.plus - m.helm - 24;
+    const edge = ends(c.title_bar_insets, @import("builtin").os.tag == .macos);
+    const room = c.size.w - edge.left - m.plus - m.helm - 12 - edge.right;
     const span = tabSpan(room, tabs.len);
     _ = c.open(.{
         .direction = .row,
         .width = .fill,
         .height = .{ .px = m.strip },
-        .padding = .{ .left = m.lights, .right = 12 },
+        .padding = .{ .left = edge.left, .right = edge.right },
         .gap = m.tab_gap,
         .align_items = .center,
         .background = p.ground,
@@ -129,6 +138,36 @@ fn square(c: *ui.Context, icon: []const u8, size: f32, off: bool, _: []const u8)
         return true;
     }
     return false;
+}
+
+test "the row ends where the window's buttons begin" {
+    const win = ends(.{ .right = 138, .top = 32 }, false);
+    try std.testing.expectEqual(@as(f32, 12), win.left);
+    try std.testing.expectEqual(@as(f32, 150), win.right);
+    try std.testing.expectEqual(@as(f32, 82), ends(.{ .left = 70, .top = 40 }, false).left);
+    const mac = ends(.{}, true);
+    try std.testing.expectEqual(m.lights, mac.left);
+    try std.testing.expectEqual(@as(f32, 12), mac.right);
+}
+
+test "back, forward and reload stay clear of the window's buttons" {
+    const Captioned = struct {
+        fn draw(insets: *ui.Edges, c: *ui.Context) void {
+            c.title_bar_insets = insets.*;
+            _ = view(c, &.{}, 0);
+        }
+    };
+    var insets: ui.Edges = .{ .right = 138, .top = 32 };
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&insets, Captioned.draw), .{ .width = 480, .height = 320 });
+    defer t.deinit();
+    t.frame();
+    var seen: usize = 0;
+    for (t.ctx.nodes.items) |n| if (n.content == .icon) {
+        try std.testing.expect(n.rect.x + n.rect.w <= 480 - insets.right);
+        seen += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 4), seen);
 }
 
 test "tabs narrow to fit, then stop" {

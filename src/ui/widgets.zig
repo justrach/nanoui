@@ -117,7 +117,9 @@ pub const IconOptions = struct {
     rotation: f32 = 0,
 };
 
-/// An SF Symbol: `ui.icon(c, "star.fill", .{ .color = c.theme.accent })`.
+/// An SF Symbol: `ui.icon(c, "star.fill", .{ .color = c.theme.accent })`;
+/// where there are none, nanoui's line icon of that name (`icons.zig`). An
+/// app's own icons (`ui.registerIcons`) are drawn by name everywhere.
 pub fn icon(c: *Context, name: []const u8, opts: IconOptions) void {
     const style: Style = if (opts.frame) |f| .{ .width = .{ .px = f }, .height = .{ .px = f }, .rotation = opts.rotation } else .{ .rotation = opts.rotation };
     _ = c.leaf(style, .{ .icon = .{ .name = name, .size = opts.size, .weight = opts.weight, .color = opts.color orelse c.theme.text } }, null);
@@ -342,12 +344,14 @@ pub fn buttonImpl(c: *Context, title: []const u8, opts: ButtonOptions) Interacti
     return it;
 }
 
-/// A checkbox and its label; returns true when toggled.
+/// A checkbox and its label; returns true when toggled. Tab reaches it, and
+/// Return or Space toggles it.
 pub fn checkbox(c: *Context, title: []const u8, value: *bool) bool {
     const th = c.theme;
-    const it = pressable(c, .{ .direction = .row, .gap = 8, .align_items = .center, .control = true }, null);
+    const i = c.open(.{ .direction = .row, .gap = 8, .align_items = .center, .control = true }, null);
     defer c.end();
-    c.addA11y(c.stack.items[c.stack.items.len - 1], .checkbox, title, "", value.*, true);
+    const it = c.interact(i, .{ .focusable = true });
+    c.addA11y(i, .checkbox, title, "", value.*, true);
     if (it.clicked) {
         value.* = !value.*;
         c.changed = true;
@@ -370,15 +374,18 @@ pub fn checkbox(c: *Context, title: []const u8, value: *bool) bool {
     } }, null);
     c.end();
     text(c, title, .{});
+    focusRingOutside(c, i, it, 5);
     return it.clicked;
 }
 
-/// A switch and its label; returns true when toggled.
+/// A switch and its label; returns true when toggled. Tab reaches it, and
+/// Return or Space toggles it.
 pub fn toggle(c: *Context, title: []const u8, value: *bool) bool {
     const th = c.theme;
-    const it = pressable(c, .{ .direction = .row, .gap = 10, .align_items = .center, .control = true }, null);
+    const i = c.open(.{ .direction = .row, .gap = 10, .align_items = .center, .control = true }, null);
     defer c.end();
-    c.addA11y(c.stack.items[c.stack.items.len - 1], .switch_toggle, title, "", value.*, true);
+    const it = c.interact(i, .{ .focusable = true });
+    c.addA11y(i, .switch_toggle, title, "", value.*, true);
     if (it.clicked) {
         value.* = !value.*;
         c.changed = true;
@@ -401,7 +408,28 @@ pub fn toggle(c: *Context, title: []const u8, value: *bool) bool {
     }, .none, null);
     c.end();
     text(c, title, .{});
+    focusRingOutside(c, i, it, 12);
     return it.clicked;
+}
+
+/// Visible keyboard focus drawn just outside box `i`, whose children reach
+/// its edges and would cover a border: `Context.focus_ring` with corners
+/// of `radius`, the layout unmoved.
+fn focusRingOutside(c: *Context, i: u32, it: Interaction, radius: f32) void {
+    if (!it.focus_visible) return;
+    const ring = c.focus_ring orelse return;
+    const r = it.rect orelse return;
+    c.node(i).style.border = null;
+    const out = ring.width + 1;
+    _ = c.leaf(.{
+        .absolute = true,
+        .offset = .{ .x = -out, .y = -out },
+        .width = .{ .px = r.w + 2 * out },
+        .height = .{ .px = r.h + 2 * out },
+        .radius = radius + out,
+        .border = ring.color,
+        .border_width = ring.width,
+    }, .none, null);
 }
 
 pub const SliderOptions = struct {

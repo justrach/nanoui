@@ -123,7 +123,7 @@ src/ui/tt/            TrueType: font files, the installed fonts, outlines to cov
                       web fonts back to sfnt (`sfnt.zig`, `woff2*.zig`, `brotli*.zig`)
 src/ui/font_registry.zig  fonts an app brings, by family, weight, style and range
 src/ui/text_stack_*.zig   a text's fonts when it names families (`TextStyle.family`)
-src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons
+src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons; icon_set.zig: the app's icons
 src/ui/raster.zig     the CPU renderer (same pixels as shader.metal); raster_glyph.zig: its text quads
 src/ui/canvas.zig     a CPU-drawn window's pixels: only what a frame changed is drawn
 src/ui/opengl.zig     the OpenGL 3.3 renderer (Linux), and OpenGL ES 3's (Android); shader.glsl: both Metal shaders in GLSL
@@ -136,6 +136,7 @@ src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas;
                       images_decode: from their sources; images_room: shelves, room made in place
 src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portable)
 src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
+src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches;
                       webkit: WebKitGTK, loaded with dlopen
@@ -149,7 +150,8 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
                       NCCALCSIZE, NCHITTEST, snap layouts), window_place
                       (geometry, frame_autosave), cursor (makeCursor),
                       fdwatch, loop, tests_*
-src/ios/              UIKit backend: app and scenes, windows as stacked screens,
+src/ios/              UIKit backend: app and scenes, windows as stacked screens
+                      (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,
@@ -188,6 +190,9 @@ zig build test            # unit and widget tests (renders offscreen with Metal)
 zig build test -Dportable=true   # the same with nanoui's own text and CPU renderer
 zig build test-bin -Dtarget=aarch64-linux-gnu --prefix zig-out/linux   # Linux tests, run in the container
 zig build lines           # enforce the 600-line limit
+zig build platform        # feature matrix, App/Options parity, stub files, GetProcAddress @alignCast
+zig build new-feature -- --name foo --kind app-fn   # scaffold a cross-host App feature (add --write)
+sh tools/check-cross.sh   # compile test-bin for android (skips, saying so, without an SDK; fails in CI)
 zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets
