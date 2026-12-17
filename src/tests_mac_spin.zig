@@ -42,6 +42,9 @@ test "a spin keeps the Mac's display link running while a later frame waits" {
     const window = try app.newWindow(.{ .title = "spin", .width = 120, .height = 80, .visible = false, .content = .{ .view = .init(&p, Spinner.view) } });
     const s = window.surface.?;
     if (s.display_link == null) return error.SkipZigTest;
+    // This test is the link's pace with a live spin. CI's Macs often have
+    // Reduce Motion on, which would rest the spinner and skip the rest.
+    s.reduce_motion = false;
     s.frame();
     try testing.expect(s.ctx.time_driven == .fast);
     // A caret's blink half a second away.
