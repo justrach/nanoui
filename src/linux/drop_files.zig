@@ -131,7 +131,6 @@ pub fn beforeBuild(s: *Surface) ?Request {
         req.finish(false);
         return null;
     }
-    s.ctx.retain.scroll_delta = false;
     s.ctx.input.drop = req.drop;
     return req;
 }
