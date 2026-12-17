@@ -1,10 +1,13 @@
 //! The open dialog without showing it: what it was asked for, read back from
-//! the dialog itself, and the paths out of a shell item array.
+//! the dialog itself, and the paths out of a shell item array; the save
+//! dialog's request, owned by the window it is for.
 const std = @import("std");
 const testing = std.testing;
 const w = @import("win32.zig");
 const dialog = @import("dialog.zig");
 const Com = @import("webview2.zig").Com;
+const ui = @import("../ui/ui.zig");
+const App = @import("app.zig").App;
 
 extern "ole32" fn CoInitializeEx(reserved: ?*anyopaque, flags: u32) callconv(.winapi) i32;
 extern "ole32" fn CoUninitialize() callconv(.winapi) void;
@@ -51,4 +54,35 @@ test "a shell item array's paths come back as WTF-8" {
     defer dialog.freePaths(testing.allocator, got);
     try testing.expectEqual(@as(usize, 1), got.len);
     try testing.expect(std.ascii.eqlIgnoreCase(got[0], "C:\\Windows"));
+}
+
+const Page = struct {
+    fn view(_: *Page, c: *ui.Context) void {
+        ui.text(c, "owner", .{});
+    }
+};
+
+test "a save dialog is owned by the window it is for, with the name, title and types asked" {
+    const gpa = testing.allocator;
+    const app = try gpa.create(App);
+    app.* = .{
+        .gpa = gpa,
+        .io = std.Io.Threaded.global_single_threaded.io(),
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+    };
+    defer app.destroy();
+    var p: Page = .{};
+    const win = try app.newWindow(.{ .title = "owner", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Page.view) } });
+    const owner = win.hwnd orelse return error.SkipZigTest;
+
+    var texts: dialog.SaveTexts = .{};
+    const ofn = dialog.saveRequest(.{ .name = "notes.txt", .title = "Export", .extensions = &.{"txt"} }, owner, &texts);
+    try testing.expectEqual(@as(?w.HWND, owner), ofn.hwndOwner);
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("notes.txt"), std.mem.sliceTo(ofn.lpstrFile[0..ofn.nMaxFile], 0));
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("Export"), std.mem.span(ofn.lpstrTitle.?));
+    try testing.expect(ofn.lpstrFilter != null);
+    try testing.expectEqual(@as(u32, 1), ofn.nFilterIndex);
+    try testing.expect(ofn.Flags & w.OFN_OVERWRITEPROMPT != 0);
 }
