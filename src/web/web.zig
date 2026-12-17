@@ -177,12 +177,11 @@ pub const Surface = struct {
         }));
         @import("interaction.zig").publish(s);
         s.frame_count +%= 1;
-        const more = s.dirty or s.ctx.animating or result.hot_changed or s.ctx.time_driven == .fast;
-        if (!more) {
-            s.last_time = 0;
-            if (s.ctx.frame_in) |delay| request_after(delay * 1000) else if (s.ctx.time_driven == .slow) request_after(1000.0 / 24.0);
-        }
-        return more;
+        // A hidden tab's animation frames stop of themselves.
+        const next = @import("../ui/next_frame.zig").after(s.dirty or s.ctx.animating or result.hot_changed, s.ctx.frame_in, s.ctx.time_driven, true);
+        if (next != .beat) s.last_time = 0;
+        if (next == .later) request_after(next.later * 1000);
+        return next == .beat;
     }
 
     const PageTheme = struct { dark: bool, background: ui.Color };
@@ -227,7 +226,9 @@ pub const Surface = struct {
         var pictures = s.text.images.pictures();
         pictures.textures = s.ctx.textures.items;
         pictures.gradients = s.ctx.gradients.items;
-        @import("../ui/raster.zig").draw(.{
+        const raster = @import("../ui/raster.zig");
+        raster.time = @floatCast(s.ctx.time);
+        raster.draw(.{
             .bytes = s.pixels.items,
             .width = width,
             .height = height,

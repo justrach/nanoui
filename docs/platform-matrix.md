@@ -23,8 +23,8 @@ records whether the behavior actually works.
 | Feature | macOS | iOS | Linux | Windows | Android | Web | Open gap |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `App.Options.on_open_urls` | yes | yes | yes | yes | no | n/a | #490 |
-| `time_driven` pacing | yes | no | no | no | no | yes | #489 |
-| shader applies `spin` from time | yes | yes | yes | no | yes | yes | #489 |
+| `time_driven` pacing | yes | yes | yes | yes | yes | yes | |
+| shader applies `spin` from time | yes | yes | yes | yes | yes | yes | |
 | `ui.access.announce` reaches the OS | yes | yes | no | yes | yes | yes | no AT-SPI provider on Linux |
 | UIA text range line rectangles | n/a | n/a | n/a | yes | n/a | n/a | |
 | UIA spelling annotations on text ranges | n/a | n/a | n/a | yes | n/a | n/a | |

@@ -357,6 +357,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
@@ -397,6 +398,7 @@ test {
     _ = @import("apple_window_timer.zig");
     _ = @import("tests_mac_keys.zig");
     _ = @import("tests_mac_layout.zig");
+    _ = @import("tests_mac_spin.zig");
     _ = @import("tests_mac_a11y.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");
