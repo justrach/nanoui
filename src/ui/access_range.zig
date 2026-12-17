@@ -163,7 +163,10 @@ pub const TextAttributes = struct {
 pub fn attributes(c: *Context, element_id: u64, name_buf: []u8) ?TextAttributes {
     const f = c.focused_text orelse return null;
     if (f.id != element_id) return null;
-    const style = f.style orelse return null;
+    return attributesOf(c, f, f.style orelse return null, name_buf);
+}
+
+fn attributesOf(c: *Context, f: input.FocusedText, style: types.TextStyle, name_buf: []u8) TextAttributes {
     return .{
         .font_name = c.text.familyName(style, name_buf),
         .size = style.size,
@@ -173,6 +176,58 @@ pub fn attributes(c: *Context, element_id: u64, name_buf: []u8) ?TextAttributes 
         .read_only = !f.services.capabilities.editable,
     };
 }
+
+/// The attributes of the text at byte `offset` of element `element_id`'s
+/// text: of the style run there (`runs`).
+pub fn attributesAt(c: *Context, element_id: u64, offset: usize, name_buf: []u8) ?TextAttributes {
+    var it = runs(c, element_id, .{ .start = offset, .end = offset }) orelse return null;
+    const run = it.next(name_buf) orelse return null;
+    return run.attributes;
+}
+
+/// A part of a range drawn in one style.
+pub const Run = struct { range: ByteRange, attributes: TextAttributes };
+
+/// The parts of `range` (UTF-8 bytes) of element `element_id`'s text in
+/// one style, in order: all of it for a field, which has one style; a
+/// custom editor's `services.style_run` where it has several. An empty
+/// range is one run, at it. Null when the element is not the focused text.
+pub fn runs(c: *Context, element_id: u64, range: ByteRange) ?Runs {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    const r = range.clampIn(f.text);
+    return .{ .c = c, .f = f, .at = r.start, .end = r.end };
+}
+
+pub const Runs = struct {
+    c: *Context,
+    f: input.FocusedText,
+    at: usize,
+    end: usize,
+    done: bool = false,
+
+    /// The next run, its font's name in `name_buf`; null after the last,
+    /// or where neither the editor nor `FocusedText.style` tells a style.
+    pub fn next(self: *Runs, name_buf: []u8) ?Run {
+        if (self.done) return null;
+        var stop = self.end;
+        var style = self.f.style;
+        if (self.f.services.style_run) |cb| if (cb(self.f.services.ctx, self.at)) |run| {
+            // Only an answer that holds `at` counts; it ends on a character.
+            const to = (ByteRange{ .start = self.at, .end = run.range.end }).clampIn(self.f.text).end;
+            if (run.range.start <= self.at and to > self.at) {
+                style = run.style;
+                stop = @min(stop, to);
+            }
+        };
+        self.done = true;
+        const s = style orelse return null;
+        const r: ByteRange = .{ .start = self.at, .end = stop };
+        self.at = stop;
+        self.done = stop >= self.end;
+        return .{ .range = r, .attributes = attributesOf(self.c, self.f, s, name_buf) };
+    }
+};
 
 /// Where the caret is on its visual line, for UI Automation's caret
 /// position attribute; `unknown` is neither end (UIA's name for it).
