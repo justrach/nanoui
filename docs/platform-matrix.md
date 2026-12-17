@@ -27,7 +27,7 @@ records whether the behavior actually works.
 | shader applies `spin` from time | yes | yes | yes | no | yes | yes | #489 |
 | `ui.access.announce` reaches the OS | yes | yes | no | yes | yes | yes | no AT-SPI provider on Linux |
 | UIA text range line rectangles | n/a | n/a | n/a | yes | n/a | n/a | |
-| UIA spelling annotations on text ranges | n/a | n/a | n/a | no | n/a | n/a | #492 |
+| UIA spelling annotations on text ranges | n/a | n/a | n/a | yes | n/a | n/a | |
 | `access.document` reaches the host | no | no | no | no | yes | no | only Android's `Snapshot` carries documents |
 | Android IME selection range | n/a | n/a | n/a | n/a | no | n/a | #494 |
 | Android keyboard after window focus | n/a | n/a | n/a | n/a | yes | n/a | |
