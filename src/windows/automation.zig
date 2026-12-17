@@ -74,6 +74,11 @@ pub const Variant = extern struct {
     pub fn unknown(ptr: ?*anyopaque) Variant {
         return .{ .kind = 13, .value = .{ .unknown = ptr } };
     }
+
+    /// A SAFEARRAY of 32-bit integers (VT_ARRAY | VT_I4), owned by the caller.
+    pub fn intArray(ptr: ?*anyopaque) Variant {
+        return .{ .kind = 0x2003, .value = .{ .unknown = ptr } };
+    }
 };
 
 pub const Rect = extern struct { x: f64 = 0, y: f64 = 0, width: f64 = 0, height: f64 = 0 };

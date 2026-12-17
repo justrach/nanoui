@@ -8,6 +8,7 @@ const types = @import("../ui/types.zig");
 const w = @import("win32.zig");
 const model = @import("automation_model.zig");
 const core = @import("automation.zig");
+const annotations = @import("automation_annotations.zig");
 
 const HR = core.HR;
 const ok = core.ok;
@@ -179,7 +180,8 @@ fn textSupportedSelection(interface: *Interface, out: *i32) callconv(.winapi) HR
     return ok;
 }
 
-/// No text is annotated: no element is an annotation of it.
+/// Misspellings are annotated by type alone (`annotations.types`): no
+/// element is an annotation of the text.
 fn textRangeFromAnnotation(interface: *Interface, _: ?*Interface, out: *?*TextRangeInterface) callconv(.winapi) HR {
     out.* = null;
     _ = interface.node.state.live() orelse return unavailable;
@@ -275,9 +277,10 @@ fn trExpandToEnclosingUnit(iface: *TextRangeInterface, unit_raw: i32) callconv(.
 
 /// The range itself when attribute `id` is `value` over it, else none: a
 /// field draws all its text in one style, so a match is all of it or
-/// nothing. Per-range styles (and UIA's mixed value) would come from a
-/// custom editor publishing them; none does yet.
-fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
+/// nothing. Per-range styles would come from a custom editor publishing
+/// them; none does yet. Annotation types vary with the misspellings: the
+/// first run (or with `backward` the last) that has the value.
+fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, backward: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
     out.* = null;
     var items: core.Snapshot = .{};
     defer items.arena.deinit();
@@ -285,8 +288,16 @@ fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, _: 
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
     const r = iface.range;
     if (r.start_u16 == r.end_u16) return ok;
+    const text = model.valueText(item);
+    if (id == model.TextAttributeId.annotation_types) {
+        const misspelled = annotations.wanted(value) orelse return ok;
+        const run = access_range.spellingRun(&surf.?.ctx, item.id, byteRange(text, r), misspelled, backward != 0) orelse return ok;
+        const found = TextRangeNode.create(r.state, r.id, model.utf8ToUtf16(text, run.start), model.utf8ToUtf16(text, run.end)) orelse return out_of_memory;
+        out.* = &found.iface;
+        return ok;
+    }
     var have: core.Variant = .{};
-    const hr = attributeValue(surf.?, item, id, items.arena.allocator(), &have);
+    const hr = attributeValue(surf.?, item, byteRange(text, r), id, items.arena.allocator(), &have);
     if (hr != ok) return hr;
     defer if (have.kind == 8) w.SysFreeString(have.value.string);
     if (!sameValue(have, value)) return ok;
@@ -319,20 +330,28 @@ fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, 
 }
 
 /// Attribute `id` of the range's text (`access_range.attributes`), the
-/// same over all of it; UIA's not-supported object for an attribute not
-/// kept, or for text that is not focused (only its read-only state is
-/// known then).
+/// same over all of it but its annotation types (`annotations.types`);
+/// UIA's not-supported object for an attribute not kept, or for text that
+/// is not focused (only its read-only state is known then).
 fn trGetAttributeValue(iface: *TextRangeInterface, id: i32, out: *core.Variant) callconv(.winapi) HR {
     out.* = .{};
     var items: core.Snapshot = .{};
     defer items.arena.deinit();
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
-    return attributeValue(surf.?, item, id, items.arena.allocator(), out);
+    const range = byteRange(model.valueText(item), iface.range);
+    return attributeValue(surf.?, item, range, id, items.arena.allocator(), out);
 }
 
-fn attributeValue(s: *core.Surface, item: access.Element, id: i32, arena: std.mem.Allocator, out: *core.Variant) HR {
+/// A range's UTF-16 units as bytes of `text`.
+fn byteRange(text: []const u8, r: *const TextRangeNode) access_range.ByteRange {
+    return .{ .start = model.utf16ToUtf8(text, r.start_u16), .end = model.utf16ToUtf8(text, r.end_u16) };
+}
+
+fn attributeValue(s: *core.Surface, item: access.Element, range: access_range.ByteRange, id: i32, arena: std.mem.Allocator, out: *core.Variant) HR {
     const A = model.TextAttributeId;
+    // Spelling-error annotations, which vary over the text: from its misspellings.
+    if (id == A.annotation_types) return annotations.types(&s.ctx, item.id, range, out) orelse notSupported(out);
     var name: [128]u8 = undefined;
     const found = access_range.attributes(&s.ctx, item.id, &name);
     if (id == A.is_read_only) {
@@ -378,9 +397,7 @@ fn trGetBoundingRectangles(iface: *TextRangeInterface, out: *?*anyopaque) callco
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
     const s = surf.?;
-    const text = model.valueText(item);
-    const r = iface.range;
-    const range: access_range.ByteRange = .{ .start = model.utf16ToUtf8(text, r.start_u16), .end = model.utf16ToUtf8(text, r.end_u16) };
+    const range = byteRange(model.valueText(item), iface.range);
     var buf: [16]types.Rect = undefined;
     var rects: []types.Rect = &buf;
     const total = access_range.rangeRects(&s.ctx, item.id, range, rects);
