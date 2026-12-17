@@ -488,6 +488,7 @@ pub const Tester = struct {
         t.renderer.syncImages(&t.text.images);
         t.renderer.textures = t.ctx.textures.items;
         t.renderer.gradients = t.ctx.gradients.items;
+        t.renderer.time = @floatCast(t.ctx.time);
         const was = t.renderer.sdr_white_scale;
         defer t.renderer.sdr_white_scale = was;
         t.renderer.sdr_white_scale = t.display_info.sdr_white_scale;
@@ -503,6 +504,7 @@ pub const Tester = struct {
         t.renderer.syncImages(&t.text.images);
         t.renderer.textures = t.ctx.textures.items;
         t.renderer.gradients = t.ctx.gradients.items;
+        t.renderer.time = @floatCast(t.ctx.time);
         return t.renderer.encodeInto(@ptrCast(cmd), @ptrCast(target), t.instances.items, t.text.texture(), t.size, t.ctx.theme.background);
     }
 

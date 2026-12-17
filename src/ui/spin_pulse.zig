@@ -3,6 +3,12 @@
 const std = @import("std");
 const gpu = @import("gpu.zig");
 
+/// Whether the instance moves with the clock alone: what a frame drawn at
+/// another time has to draw again though nothing else changed.
+pub fn moves(i: *const gpu.Instance) bool {
+    return i.xf[1] != 0 or i.pulse[0] > 0;
+}
+
 /// The box's turn at `time`: its rest angle plus spin × seconds.
 pub fn angle(i: *const gpu.Instance, time: f32) f32 {
     return i.xf[0] + i.xf[1] * time;

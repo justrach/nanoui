@@ -159,45 +159,9 @@ const Band = struct {
     }
 };
 
-/// The pixels (x0, y0, x1, y1) in which a frame of `new` instances differs
-/// from one of `old`, both drawn `width` × `height` with the same atlases;
-/// null when none do. The instances both frames start and end with are
-/// the same; between them, those that changed cover what changed. Glass
-/// reads what's behind it from beyond its bounds: with glass, all of it.
-pub fn damage(width: usize, height: usize, old: []const gpu.Instance, new: []const gpu.Instance, scale: f32) ?[4]usize {
-    const out: gpu.Pixels = .{ .bytes = &.{}, .width = width, .height = height };
-    for (new) |*i| if (i.kind == gpu.Kind.glass or i.xf[1] != 0 or i.pulse[0] > 0) return .{ 0, 0, width, height };
-    var start: usize = 0;
-    while (start < old.len and start < new.len and same(&old[start], &new[start])) start += 1;
-    var old_end = old.len;
-    var new_end = new.len;
-    while (old_end > start and new_end > start and same(&old[old_end - 1], &new[new_end - 1])) {
-        old_end -= 1;
-        new_end -= 1;
-    }
-    const before = old[start..old_end];
-    const after = new[start..new_end];
-    var region: ?[4]usize = null;
-    if (before.len == after.len) {
-        // The same number in between: only the pairs that differ.
-        for (before, after) |*a, *b| if (!same(a, b)) {
-            cover(&region, bounds(out, a, scale));
-            cover(&region, bounds(out, b, scale));
-        };
-    } else {
-        for (before) |*a| cover(&region, bounds(out, a, scale));
-        for (after) |*b| cover(&region, bounds(out, b, scale));
-    }
-    return region;
-}
-fn same(a: *const gpu.Instance, b: *const gpu.Instance) bool {
-    return std.mem.eql(u8, std.mem.asBytes(a), std.mem.asBytes(b));
-}
-
-fn cover(region: *?[4]usize, b: ?[4]usize) void {
-    const add = b orelse return;
-    region.* = if (region.*) |r| .{ @min(r[0], add[0]), @min(r[1], add[1]), @max(r[2], add[2]), @max(r[3], add[3]) } else add;
-}
+const damage_side = @import("raster_damage.zig");
+pub const damage = damage_side.damage;
+pub const damageAt = damage_side.damageAt;
 pub fn unit(v: f32) u8 {
     return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
 }
@@ -220,7 +184,7 @@ pub inline fn pixelAt(i: *const gpu.Instance, inv: f32) f32 {
 pub inline fn unrotate(i: *const gpu.Instance, wx_in: f32, wy_in: f32) [2]f32 {
     const p = unmatrix(i, wx_in, wy_in);
     const k = spin_pulse.pulse(i, time).scale;
-    if (i.kind == gpu.Kind.texture) if (gpu.affine(i)) |m| {
+    if (i.kind == gpu.Kind.texture) if (gpu.affineAt(i, spin_pulse.angle(i, time))) |m| {
         // The map's inverse, about the pivot: back into the box's own
         // coordinates. A map that flattens the box to a line shows nothing.
         const det = m[0] * m[3] - m[1] * m[2];
@@ -247,9 +211,9 @@ pub fn bounds(out: gpu.Pixels, i: *const gpu.Instance, scale: f32) ?[4]usize {
     var ry0 = i.rect[1] - grow;
     var rx1 = i.rect[0] + i.rect[2] + grow;
     var ry1 = i.rect[1] + i.rect[3] + grow;
-    const map = gpu.affine(i);
+    const a = spin_pulse.angle(i, time);
+    const map = gpu.affineAt(i, a);
     if (i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0 or map != null) {
-        const a = spin_pulse.angle(i, time);
         const k = spin_pulse.pulse(i, time).scale;
         const ca = @cos(a);
         const sa = @sin(a);

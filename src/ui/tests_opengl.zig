@@ -165,9 +165,9 @@ fn scenes(es: bool) !void {
         try compare(&t, .{ .mean = 0.05, .worst = 16, .off_in = 1000 }, es);
     }
     {
-        var s: @import("tests_raster.zig").SpinPulse = .{};
+        var s: @import("tests_spin_pulse.zig").SpinPulse = .{};
         var t: ui.Tester = undefined;
-        try t.init(gpa, .init(&s, @import("tests_raster.zig").SpinPulse.view), .{ .width = 120, .height = 60, .scale = 1 });
+        try t.init(gpa, .init(&s, @import("tests_spin_pulse.zig").SpinPulse.view), .{ .width = 120, .height = 60, .scale = 1 });
         defer t.deinit();
         t.time = 0.4;
         t.frame();

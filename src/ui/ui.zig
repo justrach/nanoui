@@ -459,6 +459,7 @@ test {
     _ = @import("raster.zig");
     _ = @import("spin_pulse.zig");
     _ = @import("tests_raster.zig");
+    _ = @import("tests_spin_pulse.zig");
     _ = @import("tests_raster_groups.zig");
     _ = @import("raster_group.zig");
     _ = @import("glass.zig");
@@ -490,6 +491,7 @@ test {
     _ = @import("tests_image_decode.zig");
     if (!@import("text.zig").portable) _ = @import("tests_image_orientation.zig");
     _ = @import("pacing.zig");
+    _ = @import("next_frame.zig");
     _ = @import("svg.zig");
     _ = @import("tests_svg.zig");
     _ = @import("tests_truncate.zig");

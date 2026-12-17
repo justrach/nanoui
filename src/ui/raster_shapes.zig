@@ -113,7 +113,7 @@ pub fn segment(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize)
                 const ea = @max(ug * inv_local, 0.0001) * 0.5;
                 cover *= raster.smoothstep(-ea, ea, edge);
             }
-            const a = c[3] * cover * raster.clipAndPulse(i, sx, sy, inv);
+            const a = c[3] * cover * raster.clipCover(i, sx, sy, inv);
             raster.blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
         }
     }
@@ -166,7 +166,7 @@ pub fn triangle(out: gpu.Pixels, i: *const gpu.Instance, scale: f32, b: [4]usize
                     cover *= raster.smoothstep(-aa, aa, d);
                 }
             }
-            const a = c[3] * cover * raster.clipAndPulse(i, sx, sy, inv);
+            const a = c[3] * cover * raster.clipCover(i, sx, sy, inv);
             raster.blend(out.bytes, row + x * 4, c[0] * a, c[1] * a, c[2] * a, a);
         }
     }

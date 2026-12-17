@@ -96,6 +96,7 @@ pub const features = [_]Feature{
             .{ .path = "src/ui/shader.metal", .needle = "xf.y * time", .want = .present },
             .{ .path = "src/ui/shader.glsl", .needle = "a_xf.y * time", .want = .present },
             .{ .path = "src/ui/shader.wgsl", .needle = "xf.y * params.time", .want = .present },
+            .{ .path = "src/ios/surface.zig", .needle = "renderer.time", .want = .present },
             .{ .path = "src/ui/shader.hlsl", .needle = "xf.y * time", .want = .present },
             .{ .path = "src/ui/raster.zig", .needle = "xf[1]", .want = .present },
             .{ .path = "src/ui/shader.metal", .needle = "time / i.pulse.x", .want = .present },

@@ -39,6 +39,8 @@ pub const Canvas = struct {
     clear: types.Color = .{},
     glyph_resets: u64 = 0,
     picture_resets: u64 = 0,
+    /// The clock the pixels were drawn at: a spin or a pulse moved since.
+    time: f64 = 0,
 
     pub fn deinit(cv: *Canvas, gpa: std.mem.Allocator) void {
         raster.freeLayers();
@@ -58,7 +60,7 @@ pub const Canvas = struct {
             cv.picture_resets != f.text.images.resets or
             f.textures.len > 0 or f.gradients.len > 0)
             return .{ 0, 0, w, h };
-        return raster.damage(w, h, cv.drawn.items, f.instances, f.scale);
+        return raster.damageAt(w, h, cv.drawn.items, f.instances, f.scale, @floatCast(cv.time), @floatCast(f.time));
     }
 
     /// Draws what `f` changed into the pixels, sized to it.
@@ -80,6 +82,7 @@ pub const Canvas = struct {
         defer raster.time = was;
         raster.drawRegion(.{ .bytes = cv.bytes, .width = w, .height = h }, f.instances, f.text.atlas.mask(), pictures, f.scale, f.clear, region);
         cv.clear = f.clear;
+        cv.time = f.time;
         cv.glyph_resets = f.text.atlas.resets;
         cv.picture_resets = f.text.images.resets;
         cv.drawn.clearRetainingCapacity();
