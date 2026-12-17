@@ -263,6 +263,9 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.
     _ = @import("linux/renderer.zig");
+    // Linux widget-style windows (above, every workspace, click-through):
+    // what each toolkit and session is asked, platform-free.
+    _ = @import("linux/widget_model.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
     _ = @import("android/ui_jobs.zig");
@@ -355,6 +358,8 @@ test {
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        // Above, every desktop, click-through: read back from the X server.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");

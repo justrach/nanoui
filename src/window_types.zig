@@ -425,7 +425,9 @@ pub fn Options(comptime Window: type) type {
         /// drag-to-resize — the application draws or moves it,
         /// `ui.Context.window_drag` moves one. On Windows that is `WS_POPUP`
         /// (no system shadow either); on macOS a borderless NSWindow that
-        /// still takes keys; on GTK an undecorated window.
+        /// still takes keys; on GTK an undecorated window (on X11, Motif
+        /// hints asking the window manager for no frame; a tiling one may
+        /// still draw its own border, see docs/desktop-parity.md).
         ///
         /// Independent of `title_bar`, which is about what the title bar looks
         /// like when there is one.
@@ -484,7 +486,8 @@ pub fn Options(comptime Window: type) type {
         transparent: bool = false,
         /// Keeps the window out of the taskbar and out of Alt-Tab
         /// (`WS_EX_TOOLWINDOW` on Windows; the skip-taskbar and skip-pager
-        /// hints on GTK 3, which GTK 4 no longer has). The Mac lists apps,
+        /// states on X11, GTK 3's or, GTK 4 having dropped them, nanoui's;
+        /// Wayland lets no window ask). The Mac lists apps,
         /// not windows, so there the window leaves Command-` and the Window
         /// menu. For a sidebar or a utility window that belongs to another
         /// application.
@@ -507,12 +510,20 @@ pub fn Options(comptime Window: type) type {
         /// then from that screen's top left, and without them it is
         /// centered there. A screen not connected is ignored. macOS.
         screen: ?u32 = null,
+        /// Above other windows (`Window.setAlwaysOnTop` changes it): the
+        /// floating level on macOS, `WS_EX_TOPMOST` on Windows, the EWMH's
+        /// above state on X11 (GTK 3's, or nanoui's under GTK 4). Wayland
+        /// lets no window ask; an undecorated one that also wants
+        /// `all_spaces` is a layer surface there instead, where
+        /// gtk4-layer-shell and the compositor allow (docs/desktop-parity.md).
         always_on_top: bool = false,
         /// Its stacking level (`Window.setLevel`), over `always_on_top`
         /// and `floating`. macOS.
         level: ?Level = null,
         /// Clicks and the pointer pass through it to what is behind (a
-        /// clean feed on a second display, an overlay). macOS.
+        /// clean feed on a second display, an overlay;
+        /// `Window.setIgnoresMouse` changes it). macOS, and Linux (an empty
+        /// input region: X11 and Wayland alike). Not Windows yet.
         ignores_mouse: bool = false,
         /// Shown at once; otherwise call `show`.
         visible: bool = true,
@@ -542,7 +553,9 @@ pub fn Options(comptime Window: type) type {
         kind: Kind = .window,
         /// Above other windows (a floating panel's level).
         floating: bool = false,
-        /// On every Space, and beside full-screen windows.
+        /// On every Space, and beside full-screen windows. On X11 on every
+        /// desktop (sticky, `_NET_WM_DESKTOP` all); on Wayland only as the
+        /// layer surface `always_on_top` describes. Not Windows.
         all_spaces: bool = false,
         /// Unaffected by Exposé / Mission Control (`NSWindowCollectionBehaviorStationary`),
         /// for a notch island or desktop overlay. macOS.

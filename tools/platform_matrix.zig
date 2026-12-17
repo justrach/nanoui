@@ -242,6 +242,45 @@ pub const features = [_]Feature{
             .{ .path = "src/ui/text_services_mac.zig", .needle = "spellings", .want = .present },
         },
     },
+    .{
+        .name = "Options.ignores_mouse lets clicks through",
+        .why = "Windows is not wired yet (WS_EX_TRANSPARENT)",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .no,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "setIgnoresMouseEvents:", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gdk_surface_set_input_region", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_widget_input_shape_combine_region", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "WS_EX_TRANSPARENT", .want = .absent },
+        },
+    },
+    .{
+        .name = "Options.always_on_top keeps the window above others",
+        .why = "Wayland: only as a layer surface; xdg-shell has no such request",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "NSFloatingWindowLevel", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "WS_EX_TOPMOST", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_window_set_keep_above", .want = .present },
+            .{ .path = "src/linux/widget_model.zig", .needle = "_NET_WM_STATE_ABOVE", .want = .present },
+        },
+    },
+    .{
+        .name = "Options.all_spaces shows it on every workspace",
+        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .no,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "options.all_spaces", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_window_stick", .want = .present },
+            .{ .path = "src/linux/x11.zig", .needle = "setAllDesktops", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "all_spaces", .want = .absent },
+        },
+    },
 };
 
 pub fn kindOf(f: Feature, host: Host) Kind {
