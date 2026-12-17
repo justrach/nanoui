@@ -24,6 +24,8 @@ pub const PromptResult = dialog_types.PromptResult;
 pub const OpenCallback = dialog_types.OpenCallback;
 pub const SaveCallback = dialog_types.SaveCallback;
 pub const PromptCallback = dialog_types.PromptCallback;
+pub const MessageSheetResult = dialog_types.MessageSheetResult;
+pub const MessageCallback = dialog_types.MessageCallback;
 
 /// The panel's file type list (`lpstrFilter`): the named groups, or the
 /// plain extensions as one; null for every file.
