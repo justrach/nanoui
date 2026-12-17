@@ -163,10 +163,9 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Android IME selection range",
-        .issue = 494,
-        .android = .no,
+        .android = .yes,
         .evidence = &.{
-            .{ .path = "src/android/ime.zig", .needle = "getSelectionStart", .want = .absent },
+            .{ .path = "src/android/ime.zig", .needle = "getSelectionStart", .want = .present },
             .{ .path = "src/android/ime.zig", .needle = "setSelection", .want = .present },
         },
     },

@@ -29,7 +29,7 @@ records whether the behavior actually works.
 | UIA text range line rectangles | n/a | n/a | n/a | yes | n/a | n/a | |
 | UIA spelling annotations on text ranges | n/a | n/a | n/a | yes | n/a | n/a | |
 | `access.document` reaches the host | no | no | no | no | yes | no | only Android's `Snapshot` carries documents |
-| Android IME selection range | n/a | n/a | n/a | n/a | no | n/a | #494 |
+| Android IME selection range | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android keyboard after window focus | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android `glyph_fallback` hooks | n/a | n/a | n/a | n/a | yes | yes | |
 | `PageOptions.ipc_policy` | yes | yes | yes | yes | n/a | n/a | |
