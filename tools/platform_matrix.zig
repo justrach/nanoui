@@ -135,12 +135,11 @@ pub const features = [_]Feature{
     },
     .{
         .name = "UIA spelling annotations on text ranges",
-        .issue = 492,
-        .windows = .no,
+        .windows = .yes,
         .evidence = &.{
-            .{ .path = "src/windows/automation_text.zig", .needle = "fn trGetAttributeValue", .want = .present },
             // Beside the other ids in `TextAttributeId`.
-            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation", .want = .absent },
+            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation_types", .want = .present },
+            .{ .path = "src/windows/automation_attributes.zig", .needle = "annotations.types", .want = .present },
         },
     },
     .{
