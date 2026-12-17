@@ -52,7 +52,26 @@ pub fn syncRead(mirror_text: []const u8, mirror_selection: Selection, text: []co
     return .{ .text = false, .select = select };
 }
 
-pub const WriteKind = enum { same_field, change_field, open_keyboard, cancel_composition };
+/// `move_selection`: the field moved its caret or selection over the same
+/// text (a tap, a double tap, an arrow key), which the IME must type at.
+pub const WriteKind = enum { same_field, change_field, open_keyboard, cancel_composition, move_selection };
+
+/// Whether the field's selection moved away from the one the EditText holds.
+/// Not while a read is staged for the field (`staged`): its ops still move
+/// the field to the IME's selection, and the mirror with them.
+pub fn selectionMoved(staged: bool, field: Selection, mirror: Selection) bool {
+    return !staged and !std.meta.eql(field, mirror);
+}
+
+/// An offset in the EditText's committed text (UTF-16 units, the composing
+/// run left out, as `readSelection` reads it) in its whole text once the run
+/// `composing` is committed where it is. The run's start goes to its end,
+/// the inverse of `readSelection`, which puts the IME's caret after the run
+/// at the run's start.
+pub fn withRun(at: i32, composing: ?[2]i32) i32 {
+    const run = composing orelse return at;
+    return if (at >= run[0]) at + (run[1] - run[0]) else at;
+}
 
 /// A tap on a focused field whose keyboard is down. If the first write never
 /// ran (`have_mirror` false — window focus never arrived), the tap still
@@ -81,13 +100,15 @@ pub const Model = struct {
     /// The write the field needs now, if any. A keyboard asked for before the
     /// activity is resumed and its window focused would not come up
     /// (`showSoftInput` does nothing then), so it waits for `window_focused`.
-    pub fn nextWriteKind(self: *const Model, show_on_sync: bool, window_focused: bool, have_mirror: bool, text_changed: bool) ?WriteKind {
+    /// `selection_moved` (`selectionMoved`) writes only the selection.
+    pub fn nextWriteKind(self: *const Model, show_on_sync: bool, window_focused: bool, have_mirror: bool, text_changed: bool, selection_moved: bool) ?WriteKind {
         if (!have_mirror) {
             if (!show_on_sync) return .change_field;
             return if (window_focused) .open_keyboard else null;
         }
         if (self.needs_cancel_write) return .cancel_composition;
         if (text_changed) return .same_field;
+        if (selection_moved) return .move_selection;
         return null;
     }
 
@@ -111,18 +132,18 @@ test "IME sync model cancels active composition on unchanged text and drops stal
     var model: Model = .{};
 
     // Initial field sync opens the keyboard once.
-    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false, false));
     model.markWritePosted();
     const composing_epoch = model.epoch;
     try testing.expect(model.acceptRead(composing_epoch));
-    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(false, true, true, false));
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(false, true, true, false, false));
 
     // Long-press word selection while Gboard is composing invalidates any queued read
     // and requests a cancel write even though the field's text did not change.
     model.cancelComposition();
     try testing.expect(!model.acceptRead(composing_epoch));
     try testing.expect(!model.acceptRead(model.epoch));
-    try testing.expectEqual(@as(?WriteKind, .cancel_composition), model.nextWriteKind(false, true, true, false));
+    try testing.expectEqual(@as(?WriteKind, .cancel_composition), model.nextWriteKind(false, true, true, false, false));
 
     // After posting the cancel write, fresh reads in the newer epoch are accepted again.
     model.markWritePosted();
@@ -134,15 +155,15 @@ test "IME sync model isolates field switches and incremental edits" {
     const testing = std.testing;
     var model: Model = .{};
 
-    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, true));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, true, false));
     model.markWritePosted();
     const first_epoch = model.epoch;
-    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, true, true, true));
+    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, true, true, true, false));
 
     model.cancelComposition();
     model.resetField();
     try testing.expect(!model.acceptRead(first_epoch));
-    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false, false));
 }
 
 test "IME sync model holds the keyboard until the window has focus" {
@@ -151,33 +172,33 @@ test "IME sync model holds the keyboard until the window has focus" {
 
     // A cold launch into a focused field: nothing is written until the
     // resumed window has focus, then the keyboard opens.
-    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false));
-    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false, false));
     // A field that wants no keyboard is written at once.
-    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, true));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, true, false));
     // Edits after the first write do not wait.
-    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, false, true, true));
+    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, false, true, true, false));
 }
 
 test "IME sync model drops the pending keyboard when the field changes while waiting" {
     const testing = std.testing;
     var model: Model = .{};
 
-    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false));
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false, false));
     model.resetField();
     // The new field does not want the keyboard: the held open is gone,
     // even after the window later focuses.
-    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, false));
-    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, false));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, false, false, false, false));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, false, false));
 }
 
 test "IME sync model a tap opens the keyboard if focus never arrives" {
     const testing = std.testing;
     const model: Model = .{};
 
-    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false));
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(true, false, false, false, false));
     // keys.tapped sets tap_opens, passed as window_focused.
-    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false));
+    try testing.expectEqual(@as(?WriteKind, .open_keyboard), model.nextWriteKind(true, true, false, false, false));
     try testing.expectEqual(TapKind.write_and_show, tapKind(true, false, false, false, true));
     try testing.expectEqual(TapKind.show, tapKind(true, true, false, false, false));
     try testing.expectEqual(TapKind.none, tapKind(true, false, true, false, true));
@@ -189,7 +210,7 @@ test "IME sync model a tap on another field shows the keyboard after that field'
     // Back took the keyboard down; a tap moves from one field to another.
     // The change is posted before the finger lifts, and opens nothing.
     const model: Model = .{};
-    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, true));
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, true, false));
     try testing.expectEqual(TapKind.show_after_write, tapKind(true, false, false, true, false));
     // A write that opens the keyboard itself needs no second request.
     try testing.expectEqual(TapKind.none, tapKind(true, false, false, true, true));
@@ -259,4 +280,39 @@ test "IME read moves only the selection when the text is the same" {
     try testing.expectEqual(@as(?ReadSync, .{ .text = false, .select = caretAt(3) }), syncRead("cat", caretAt(0), "cat", caretAt(3)));
     try testing.expectEqual(@as(?ReadSync, null), syncRead("cat", caretAt(1), "cat", caretAt(1)));
     try testing.expectEqual(@as(?ReadSync, null), syncRead("cat", caretAt(1), "cat", null));
+}
+
+test "IME sync model writes a caret the field moved over the same text" {
+    const testing = std.testing;
+    var model: Model = .{};
+    // A tap mid-paragraph with the keyboard up: "red ferry| dock" → "red| ferry dock".
+    try testing.expect(selectionMoved(false, caretAt(3), caretAt(9)));
+    try testing.expectEqual(@as(?WriteKind, .move_selection), model.nextWriteKind(false, true, true, false, true));
+    // A double tap selects a word: a selection, kept in its direction.
+    try testing.expect(selectionMoved(false, .{ .anchor = 9, .caret = 4 }, .{ .anchor = 4, .caret = 9 }));
+    // The same caret, or a read still staged for the field: nothing to write.
+    try testing.expect(!selectionMoved(false, caretAt(3), caretAt(3)));
+    try testing.expect(!selectionMoved(true, caretAt(3), caretAt(9)));
+    try testing.expectEqual(@as(?WriteKind, null), model.nextWriteKind(false, true, true, false, false));
+    // A text edit or a cancelled composition carries the selection anyway.
+    try testing.expectEqual(@as(?WriteKind, .same_field), model.nextWriteKind(false, true, true, true, true));
+    model.cancelComposition();
+    try testing.expectEqual(@as(?WriteKind, .cancel_composition), model.nextWriteKind(false, true, true, false, true));
+    // Before the field's first write, that write carries it.
+    try testing.expectEqual(@as(?WriteKind, .change_field), model.nextWriteKind(false, true, false, false, true));
+}
+
+test "IME sync model commits a composing run in place under a moved caret" {
+    const testing = std.testing;
+    // "abc " + composing "hel" + "def": the field holds "abc def".
+    const run: [2]i32 = .{ 4, 7 };
+    try testing.expectEqual(@as(i32, 2), withRun(2, run));
+    // After the run: shifted past the letters it commits.
+    try testing.expectEqual(@as(i32, 9), withRun(6, run));
+    // At the run, where the field shows the IME's caret: after the letters.
+    try testing.expectEqual(@as(i32, 7), withRun(4, run));
+    try testing.expectEqual(@as(i32, 5), withRun(5, null));
+    // Round trip with the read: the IME's caret after the run comes back there.
+    const read = readSelection("abc def", 7, 7, run) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(@as(i32, 7), withRun(@intCast(read.caret), run));
 }

@@ -353,12 +353,14 @@ pub fn syncText(s: *Surface) void {
 
     // A field edit or composition cancel takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
+    // A caret moved in the field (a tap) goes to the IME, which types there.
     const changed = !std.mem.eql(u8, f.text, st.mirror.items);
-    if (st.sync.nextWriteKind(st.show_on_sync, s.app.focused() or st.tap_opens, st.have_mirror, changed)) |kind| {
+    const selection: ime.Selection = .{ .anchor = f.anchor, .caret = f.caret };
+    const moved = ime_sync_model.selectionMoved(st.sync_field != 0, selection, st.mirror_selection);
+    if (st.sync.nextWriteKind(st.show_on_sync, s.app.focused() or st.tap_opens, st.have_mirror, changed, moved)) |kind| {
         st.tap_opens = false;
         st.sync_field = 0;
         st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
-        const selection: ime.Selection = .{ .anchor = f.anchor, .caret = f.caret };
         st.write_in_flight = ime.postWrite(f.text, selection, kind, st.keyboard_multiline) orelse return;
         st.mirror.clearRetainingCapacity();
         st.mirror.appendSliceAssumeCapacity(f.text);
