@@ -110,9 +110,7 @@ one rectangle per visual line the UTF-8 byte range covers, in view points.
 returns these rectangles in screen pixels, cut to the element's visible box
 (lines scrolled out of view are left out). For an element that is not
 focused it returns the element's bounds. Password fields report the caret
-or the whole selection, not their characters' places. Still to come on
-Windows: per-range text styles (UIA's mixed value for font attributes) for
-custom editors.
+or the whole selection, not their characters' places.
 
 ### Scrolling a range into view
 
@@ -148,9 +146,13 @@ in one style, so these hold for every range of it.
   fields have no read-only or disabled state, so they are always editable.
 - It returns null for an element that is not the focused text.
 
-There is no source of per-range styles yet: built-in fields have one style,
-and a custom editor has no way to publish runs. When one does, a range over
-several of them reports UIA's mixed value.
+A custom editor that draws its text in more than one style tells its runs
+through `services.style_run`: given a byte, the run in one style that holds
+it, and that style. `access_range.runs(c, element_id, range)` walks a range
+in those runs, cut to it (a field's whole range is one run), and
+`access_range.attributesAt(c, element_id, offset, name_buf)` gives the
+attributes at one byte. An answer that does not hold the byte asked about
+is left for `FocusedText.style`.
 
 **Windows (UI Automation):** `ITextRangeProvider::GetAttributeValue`
 answers `UIA_FontNameAttributeId` (a BSTR), `UIA_FontSizeAttributeId` (in
@@ -158,10 +160,13 @@ typographic points: view points are 1/96 inch on Windows, so 14 is 10.5),
 `UIA_FontWeightAttributeId`, `UIA_IsItalicAttributeId`,
 `UIA_ForegroundColorAttributeId` (a COLORREF, 0x00BBGGRR) and
 `UIA_IsReadOnlyAttributeId` (also true where the Value pattern is
-read-only). Any other attribute, and any but read-only for text that is not
-focused, is `UiaGetReservedNotSupportedValue`'s object.
-`FindAttribute` returns the whole range when the attribute has the value
-over it, and no range otherwise (nor for an empty range).
+read-only). A font attribute that differs between the range's runs is
+`UiaGetReservedMixedAttributeValue`'s object. Any other attribute, and any
+but read-only for text that is not focused, is
+`UiaGetReservedNotSupportedValue`'s object. `FindAttribute` returns the
+first run (or searching backward the last) where the attribute has the
+value, adjacent runs that share it together, and no range when none has
+it (nor for an empty range).
 
 ### Spelling
 
