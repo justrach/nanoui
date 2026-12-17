@@ -234,7 +234,7 @@ pub const Surface = struct {
         }
         self.in_frame = true;
         defer {
-            self.in_frame = false;
+            @import("window.zig").endFrame(self);
             @import("automation.zig").afterFrame(self);
         }
         // A view that asks for a frame every time it builds one would spin
@@ -442,7 +442,9 @@ pub const Surface = struct {
                 if (self.presenter) |*p| p.resizing = d3d.deferResize(self.dragging);
                 if (w.IsIconic(h) == 0) _ = self.updateSize(h);
                 self.trace("WM_SIZE wp={d}: {d:.0}x{d:.0} at {d:.2}", .{ wp, self.size.w, self.size.h, self.scale });
-                if (self.last_frame_time == 0) {
+                if (self.last_frame_time == 0 and !self.in_frame) {
+                    self.in_frame = true;
+                    defer @import("window.zig").endFrame(self);
                     self.buildFrame();
                     self.requestFrame();
                 } else {

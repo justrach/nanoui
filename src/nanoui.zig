@@ -365,6 +365,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
         _ = @import("windows/clipboard_image.zig");
+        _ = @import("ui/clipboard.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_clipboard.zig");
         // A tray on a private session bus, when the suite has one.

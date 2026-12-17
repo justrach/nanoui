@@ -137,6 +137,39 @@ test "Linux clipboard file list crosses stream reads and skips remote files" {
     try testing.expectEqualStrings("/tmp/dir/", files[1]);
 }
 
+const ui = @import("../ui/ui.zig");
+const Editor = @import("../ui/tests_clipboard.zig").Editor;
+
+test "Linux clipboard Ctrl+V offers the view first and undoes a paste separately" {
+    try isolated();
+    const keys = @import("surface_keys.zig");
+    const app = try @import("tests_window.zig").makeApp(testing.allocator);
+    defer app.destroy();
+    var editor: Editor = .{};
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    s.size = .{ .w = 300, .h = 150 };
+    editor.buf.focus();
+    s.frame();
+    clipboard.writeText("one\ntwo");
+    try testing.expect(keys.keyPress(s, 'v', gtk.control_mask, null));
+    try testing.expectEqual(1, editor.taken);
+    try testing.expectEqualStrings("", editor.buf.text());
+    editor.claim = false;
+    s.ctx.input.chars = "a";
+    s.frame();
+    try testing.expect(keys.keyPress(s, 'v', gtk.control_mask, null));
+    try testing.expectEqualStrings("aone two", editor.buf.text());
+    try testing.expect(keys.keyPress(s, 'z', gtk.control_mask, null));
+    try testing.expectEqualStrings("a", editor.buf.text());
+    editor.multiline = true;
+    editor.buf.focus();
+    s.frame();
+    try testing.expect(keys.keyPress(s, 'v', gtk.control_mask, null));
+    try testing.expectEqualStrings("aone\ntwo", editor.buf.text());
+}
+
 pub const clearNativeFiles = Offer.clear;
 
 pub fn offerNativeFiles() !void {
@@ -165,4 +198,67 @@ test "Linux clipboard GTK 4 accepts a native file list" {
     defer @import("dialog.zig").freePaths(testing.allocator, paths);
     try testing.expectEqual(1, paths.len);
     try testing.expectEqualStrings("/tmp/文件 #1", paths[0]);
+}
+
+test "Linux clipboard copy and cut preserve password fields and clipboard contents" {
+    try isolated();
+    const keys = @import("surface_keys.zig");
+    const app = try @import("tests_window.zig").makeApp(testing.allocator);
+    defer app.destroy();
+    var editor: Editor = .{};
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    s.size = .{ .w = 300, .h = 150 };
+    editor.buf.set("public");
+    editor.buf.focus();
+    s.frame();
+    try testing.expect(keys.keyPress(s, 'a', gtk.control_mask, null));
+    try testing.expect(keys.keyPress(s, 'x', gtk.control_mask, null));
+    try testing.expectEqualStrings("", editor.buf.text());
+    editor.password = true;
+    editor.buf.set("private");
+    s.frame();
+    try testing.expect(keys.keyPress(s, 'a', gtk.control_mask, null));
+    try testing.expect(keys.keyPress(s, 'c', gtk.control_mask, null));
+    try testing.expect(keys.keyPress(s, 'x', gtk.control_mask, null));
+    try testing.expectEqualStrings("private", editor.buf.text());
+    const text = (try clipboard.readText(testing.allocator)) orelse return error.NoText;
+    defer testing.allocator.free(text);
+    try testing.expectEqualStrings("public", text);
+}
+
+test "Linux clipboard nested loop defers closing the window until after the view" {
+    const Probe = struct {
+        win: ?*@import("window.zig").Window = null,
+        ran: bool = false,
+
+        fn close(data: ?Obj) callconv(.c) c_int {
+            const p: *@This() = @ptrCast(@alignCast(data.?));
+            p.win.?.close();
+            p.ran = true;
+            return 0;
+        }
+
+        fn view(p: *@This(), c: *ui.Context) void {
+            if (p.win == null or p.ran) return;
+            _ = gtk.api.g_idle_add(close, p);
+            while (!p.ran) _ = gtk.api.g_main_context_iteration(null, 1);
+            ui.text(c, "still building", .{});
+        }
+    };
+    const app = try @import("tests_window.zig").makeApp(testing.allocator);
+    defer app.destroy();
+    var probe: Probe = .{};
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&probe, Probe.view) } });
+    probe.win = win;
+    win.surface.?.size = .{ .w = 300, .h = 150 };
+    win.surface.?.frame();
+    try testing.expect(probe.ran);
+    try testing.expectEqual(1, app.windows.items.len);
+    for (0..100) |_| {
+        if (app.windows.items.len == 0) break;
+        _ = gtk.api.g_main_context_iteration(null, 0);
+    }
+    try testing.expectEqual(0, app.windows.items.len);
 }

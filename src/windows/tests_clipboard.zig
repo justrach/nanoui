@@ -118,6 +118,57 @@ fn checkPng(a: std.mem.Allocator, original: []const u8) !void {
     try testing.expectEqualSlices(u8, original, copy);
 }
 
+const ui = @import("../ui/ui.zig");
+const Editor = @import("../ui/tests_clipboard.zig").Editor;
+
+fn ctrl(s: *@import("surface.zig").Surface, key: u32) !void {
+    s.ctx.input.ctrl = true;
+    try testing.expect(@import("surface_win_keys.zig").keyWithMods(s, key, false));
+}
+
+test "Windows clipboard Ctrl+V respects view shortcuts, undo, multiline and password guards" {
+    try isolated();
+    const app = try makeApp();
+    defer app.destroy();
+    var editor: Editor = .{};
+    defer editor.buf.deinit();
+    const win = try app.newWindow(.{ .visible = false, .width = 300, .height = 150, .content = .{ .view = .init(&editor, Editor.view) } });
+    const s = win.surface.?;
+    editor.buf.focus();
+    s.frame();
+    clipboard.writeText("one\r\ntwo\rthree");
+    try ctrl(s, 'V');
+    try testing.expectEqual(1, editor.taken);
+    try testing.expectEqualStrings("", editor.buf.text());
+    editor.claim = false;
+    s.ctx.input.chars = "a";
+    s.frame();
+    try ctrl(s, 'V');
+    try testing.expectEqualStrings("aone  two three", editor.buf.text());
+    try ctrl(s, 'Z');
+    try testing.expectEqualStrings("a", editor.buf.text());
+    editor.multiline = true;
+    editor.buf.focus();
+    s.frame();
+    try ctrl(s, 'V');
+    try testing.expectEqualStrings("aone\ntwo\nthree", editor.buf.text());
+    try ctrl(s, 'A');
+    try ctrl(s, 'X');
+    try testing.expectEqualStrings("", editor.buf.text());
+    editor.multiline = false;
+    editor.password = true;
+    editor.buf.set("private");
+    editor.buf.focus();
+    s.frame();
+    try ctrl(s, 'A');
+    try ctrl(s, 'C');
+    try ctrl(s, 'X');
+    try testing.expectEqualStrings("private", editor.buf.text());
+    const text = (try clipboard.readText(gpa)) orelse return error.NoText;
+    defer gpa.free(text);
+    try testing.expectEqualStrings("aone\ntwo\nthree", text);
+}
+
 test "Windows clipboard reads CF_DIBV5 alpha through the native API" {
     try isolated();
     var dib: [128]u8 = @splat(0);
@@ -145,4 +196,40 @@ test "Windows clipboard reads CF_DIBV5 alpha through the native API" {
     const px = try png.decode(gpa, bytes);
     defer px.deinit(gpa);
     try testing.expectEqualSlices(u8, &.{ 0, 128, 0, 128 }, px.bgra);
+}
+
+fn makeApp() !*@import("app.zig").App {
+    const app = try gpa.create(@import("app.zig").App);
+    app.* = .{
+        .gpa = gpa,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+    };
+    return app;
+}
+
+test "Windows clipboard nested close waits until the shortcut view returns" {
+    const Probe = struct {
+        hwnd: ?w.HWND = null,
+        returned: bool = false,
+
+        fn view(p: *@This(), c: *ui.Context) void {
+            if (!c.shortcut(.{ .cmd = true, .key = 'v' })) return;
+            _ = w.SendMessageW(p.hwnd.?, w.WM_CLOSE, 0, 0);
+            ui.text(c, "still building", .{});
+            p.returned = true;
+        }
+    };
+    const app = try makeApp();
+    defer app.destroy();
+    var probe: Probe = .{};
+    const win = try app.newWindow(.{ .visible = false, .width = 200, .height = 120, .content = .{ .view = .init(&probe, Probe.view) } });
+    probe.hwnd = win.hwnd;
+    try ctrl(win.surface.?, 'V');
+    try testing.expect(probe.returned);
+    try testing.expectEqual(1, app.windows.items.len);
+    @import("loop.zig").runFor(0.05);
+    try testing.expectEqual(0, app.windows.items.len);
 }
