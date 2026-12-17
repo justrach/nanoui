@@ -481,3 +481,32 @@ test "closing during a theme change stops the frame" {
     try testing.expectEqual(@as(usize, 0), app.windows.items.len);
     try testing.expect(wake.find(token) == null);
 }
+
+fn drawableSize(w: *Window) objc.CGSize {
+    return objc.msg(objc.CGSize, w.surface.?.renderer.layer, "drawableSize", .{});
+}
+
+test "a window hidden lets its drawables go, as one covered does" {
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var p: Page = .{};
+    const w = try app.newWindow(.{ .title = "hidden", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Page.view) } });
+    const s = w.surface.?;
+    // As if it had been shown and drawn: the window itself stays off screen.
+    s.is_visible = true;
+    try testing.expect(drawableSize(w).width > 1);
+
+    // One point square, in pixels at the surface's scale.
+    const point: f64 = @max(1, @round(s.scale));
+    w.hide();
+    try testing.expect(!s.is_visible);
+    try testing.expect(s.released);
+    try testing.expect(s.pending);
+    try testing.expectEqual(point, drawableSize(w).width);
+    try testing.expectEqual(point, drawableSize(w).height);
+
+    // AppKit's occlusion change, when it comes, finds nothing more to do.
+    s.occlusionChanged();
+    try testing.expect(s.released);
+    try testing.expectEqual(point, drawableSize(w).width);
+}
