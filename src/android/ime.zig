@@ -229,7 +229,7 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
     defer jni.deleteLocal(env, s);
     const current = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return false;
     defer jni.deleteLocal(env, current);
-    if (w.kind == .move_selection and edit_multiline == w.multiline) return moveSelection(w, env, current, anchor, caret);
+    if (w.kind == .move_selection and edit_multiline == w.multiline) return moveSelection(w, env, current);
     const same = jni.callStatic(env, "android/text/TextUtils", "equals", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z", &.{ jni.ref(current), jni.ref(s) }) orelse return false;
     // Composition belongs to the old field even when both hold the same text.
     if (w.kind != .same_field or !same)
@@ -259,16 +259,19 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
 }
 
 /// The field moved its selection over the text the EditText holds: the
-/// EditText's selection follows, `anchor` and `caret` in UTF-16 units of
-/// that text. A run the IME is composing (not yet in the field) is committed
-/// where it is first, as Android's own fields do when a tap moves the caret,
-/// and the next read brings it to the field. If the IME has changed the text
-/// since, its next read wins.
-fn moveSelection(w: *const Write, env: jni.Env, current: jni.Object, anchor: i32, caret: i32) bool {
+/// EditText's selection follows. A run the IME is composing (not yet in the
+/// field) is committed where it is first, as Android's own fields do when a
+/// tap moves the caret, and the next read brings it to the field. Text the
+/// IME has typed since the field last read it (a tap right after quick
+/// typing) stays, and the selection is moved onto it (`rebase`).
+fn moveSelection(w: *const Write, env: jni.Env, current: jni.Object) bool {
     const run = composing(env, current);
     const text = committed(env, current, run) orelse return false;
     defer c_alloc.free(text);
-    if (!std.mem.eql(u8, text, w.text)) return true;
+    // Not a boundary (never, from `rebase`): skip, rather than fail and have
+    // the field's whole text written over the IME's.
+    const anchor = selectionOffset(text, ime_sync_model.rebase(w.text, text, w.selection.anchor)) orelse return true;
+    const caret = selectionOffset(text, ime_sync_model.rebase(w.text, text, w.selection.caret)) orelse return true;
     if (run != null)
         _ = jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", "removeComposingSpans", "(Landroid/text/Spannable;)V", &.{jni.ref(current)}) orelse return false;
     const a = ime_sync_model.withRun(anchor, run);

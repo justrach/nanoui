@@ -31,6 +31,26 @@ fn committedOffset(committed: []const u8, at: i32, composing: ?[2]i32) usize {
     return access_text.utf16ToUtf8(committed, @intCast(units));
 }
 
+/// An offset in `old` (UTF-8 bytes, at a character's start) in `new`, the
+/// text the IME holds since `old` was read from it: before what changed, it
+/// stays; after it (or where text was only inserted), it moves with the
+/// text that follows; inside it, it goes to the end of what replaced it.
+pub fn rebase(old: []const u8, new: []const u8, at: usize) usize {
+    const n = @min(old.len, new.len);
+    var prefix: usize = 0;
+    while (prefix < n and old[prefix] == new[prefix]) prefix += 1;
+    var suffix: usize = 0;
+    while (suffix < n - prefix and old[old.len - 1 - suffix] == new[new.len - 1 - suffix]) suffix += 1;
+    const x = @min(at, old.len);
+    // At an insertion point both hold: the caret follows what was inserted.
+    if (x >= old.len - suffix) return new.len - (old.len - x);
+    if (x <= prefix) return x;
+    // The common end may start inside a character: on to its end.
+    var end = new.len - suffix;
+    while (end < new.len and new[end] & 0xC0 == 0x80) end += 1;
+    return end;
+}
+
 /// What a read of the EditText changes in the field.
 pub const ReadSync = struct {
     /// The field's text is replaced with the read's.
@@ -315,4 +335,22 @@ test "IME sync model commits a composing run in place under a moved caret" {
     // Round trip with the read: the IME's caret after the run comes back there.
     const read = readSelection("abc def", 7, 7, run) orelse return error.TestUnexpectedResult;
     try testing.expectEqual(@as(i32, 7), withRun(@intCast(read.caret), run));
+}
+
+test "IME sync model moves a tapped caret onto text the IME typed since" {
+    const testing = std.testing;
+    // "sozt" read; "ug" typed since, quickly, then a tap before them.
+    try testing.expectEqual(@as(usize, 1), rebase("sozt laeft", "soztug laeft", 1));
+    // After what changed: moved with the text that follows.
+    try testing.expectEqual(@as(usize, 9), rebase("sozt laeft", "soztug laeft", 7));
+    // At the insertion point: after the inserted letters.
+    try testing.expectEqual(@as(usize, 6), rebase("sozt laeft", "soztug laeft", 4));
+    // Inside a word the IME replaced: the end of its replacement.
+    try testing.expectEqual(@as(usize, 5), rebase("a teh b", "a the b", 4));
+    try testing.expectEqual(@as(usize, 4), rebase("same", "same", 99));
+    try testing.expectEqual(@as(usize, 5), rebase("", "typed", 0));
+    // A common end that starts inside a character: on to that character's end.
+    try testing.expectEqual(@as(usize, 4), rebase("aX\u{e9}b", "aY\u{129}b", 2));
+    try testing.expectEqual(@as(usize, 1), rebase("x\u{e9}", "x\u{129}", 1));
+    try testing.expectEqual(@as(usize, 3), rebase("x\u{e9}", "x\u{129}", 3));
 }
