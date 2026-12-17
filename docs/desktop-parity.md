@@ -98,9 +98,16 @@ and retain an in-window route to the same action.
 
 On Linux the session decides. With `WAYLAND_DISPLAY` set, keys are bound
 through the XDG GlobalShortcuts portal (`CreateSession`, `BindShortcuts`,
-`Activated`): the compositor asks the person to confirm the chord, then
-calls the callback once per press. An Xwayland grab would see keys only
-while an Xwayland window has focus, so it is never used. Otherwise `DISPLAY`
+`Activated`): the compositor may ask the person to confirm the chord, then
+calls the callback once per press. Registration waits for that answer on a
+nested run of GLib's loop (windows keep drawing and handling input), for two
+minutes at most; a refusal, no answer, or a portal that binds something else
+returns `error.ShortcutUnavailable`, and a second registration made while one
+waits does too. A portal without GlobalShortcuts returns
+`error.GlobalShortcutsUnsupported`. A shortcut's portal id is its trigger
+(`CTRL+ALT+k`), so a binding the person changed in an earlier launch stays
+with the same chord. An Xwayland grab would see keys only while an Xwayland
+window has focus, so it is never used. Otherwise `DISPLAY`
 names the X server: nanoui opens a connection of its own with libX11
 (loaded at run time, as GTK is), grabs the chord with and without CapsLock
 and NumLock, and reads its events on GLib's main loop, before any window.

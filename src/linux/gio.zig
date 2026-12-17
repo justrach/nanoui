@@ -25,6 +25,8 @@ pub const Api = struct {
     // Connections and exported objects.
     g_bus_get_sync: *const fn (bus: c_int, cancellable: ?*anyopaque, err: *?*anyopaque) callconv(.c) ?*anyopaque,
     g_main_context_iteration: *const fn (context: ?*anyopaque, may_block: c_int) callconv(.c) c_int,
+    g_timeout_add: *const fn (ms: c_uint, func: *const fn (?*anyopaque) callconv(.c) c_int, data: ?*anyopaque) callconv(.c) c_uint,
+    g_source_remove: *const fn (id: c_uint) callconv(.c) c_int,
     g_dbus_connection_call_finish: *const fn (conn: ?*anyopaque, result: ?*anyopaque, err: *?*anyopaque) callconv(.c) ?*anyopaque,
     g_dbus_connection_call: *const fn (conn: ?*anyopaque, bus_name: ?[*:0]const u8, path: [*:0]const u8, iface: [*:0]const u8, method: [*:0]const u8, params: ?*anyopaque, reply_type: ?*const anyopaque, flags: c_int, timeout: c_int, cancellable: ?*anyopaque, callback: ?*const anyopaque, user_data: ?*anyopaque) callconv(.c) void,
     g_dbus_connection_call_sync: *const fn (conn: ?*anyopaque, bus_name: ?[*:0]const u8, path: [*:0]const u8, iface: [*:0]const u8, method: [*:0]const u8, params: ?*anyopaque, reply_type: ?*const anyopaque, flags: c_int, timeout: c_int, cancellable: ?*anyopaque, err: *?*anyopaque) callconv(.c) ?*anyopaque,

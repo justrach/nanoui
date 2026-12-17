@@ -1,6 +1,8 @@
 //! A D-Bus fixture for `org.freedesktop.portal.GlobalShortcuts`: CreateSession,
-//! BindShortcuts, Activated, Session.Close. Talks on a private well-known name
-//! so a real portal on the session bus is never stolen or prompted.
+//! BindShortcuts, Activated, Request.Close and Session.Close. Talks on a
+//! private well-known name so a real portal on the session bus is never
+//! stolen or prompted. Skipped without GIO or a session bus; with a bus
+//! named, failing to reach it is a failure (CI runs under dbus-run-session).
 const std = @import("std");
 const gio = @import("gio.zig");
 const portal = @import("global_shortcuts_portal.zig");
@@ -24,48 +26,56 @@ const xml =
     \\   <arg type="a{sv}" name="options" direction="in"/>
     \\   <arg type="o" name="request_handle" direction="out"/>
     \\  </method>
-    \\  <signal name="Activated">
-    \\   <arg type="o" name="session_handle"/>
-    \\   <arg type="s" name="shortcut_id"/>
-    \\   <arg type="t" name="timestamp"/>
-    \\   <arg type="a{sv}" name="options"/>
-    \\  </signal>
-    \\  <property name="version" type="u" access="read"/>
     \\ </interface>
+    \\ <interface name="org.freedesktop.portal.Session"><method name="Close"/></interface>
+    \\ <interface name="org.freedesktop.portal.Request"><method name="Close"/></interface>
     \\</node>
 ;
 
-const session_xml =
-    \\<node>
-    \\ <interface name="org.freedesktop.portal.Session">
-    \\  <method name="Close"/>
-    \\ </interface>
-    \\</node>
-;
-
-fn dupeZ(gpa: std.mem.Allocator, s: []const u8) ![:0]u8 {
-    const z = try gpa.alloc(u8, s.len + 1);
-    @memcpy(z[0..s.len], s);
-    z[s.len] = 0;
-    return z[0..s.len :0];
-}
+/// How the fixture answers BindShortcuts.
+const Mode = enum { accept, refuse, silent, drop };
 
 const Fixture = struct {
-    gpa: std.mem.Allocator,
-    conn: ?*anyopaque,
+    conn: ?*anyopaque = null,
     info: ?*anyopaque = null,
-    session_info: ?*anyopaque = null,
     reg: c_uint = 0,
-    session_reg: c_uint = 0,
-    session_path: ?[:0]u8 = null,
-    bound_id: ?[]u8 = null,
-    closed: bool = false,
+    /// Objects registered for sessions and unanswered requests.
+    objects: [16]c_uint = @splat(0),
+    mode: Mode = .accept,
+    sessions: usize = 0,
+    /// The newest session and the ids bound on it.
+    session: [192]u8 = undefined,
+    session_len: usize = 0,
+    bound: [4][64]u8 = undefined,
+    bound_len: [4]usize = @splat(0),
+    bound_count: usize = 0,
+    session_closes: usize = 0,
+    request_closes: usize = 0,
+
+    fn sessionPath(f: *const Fixture) []const u8 {
+        return f.session[0..f.session_len];
+    }
+
+    fn isBound(f: *const Fixture, id: []const u8) bool {
+        for (0..f.bound_count) |i| if (std.mem.eql(u8, f.bound[i][0..f.bound_len[i]], id)) return true;
+        return false;
+    }
+
+    fn keep(f: *Fixture, path: [*:0]const u8, name: [*:0]const u8) void {
+        const i = gio.api.g_dbus_node_info_lookup_interface(f.info, name) orelse return;
+        var err: ?*anyopaque = null;
+        const id = gio.api.g_dbus_connection_register_object(f.conn, path, i, &close_vtable, f, null, &err);
+        if (err) |e| gio.api.g_error_free(e);
+        for (&f.objects) |*slot| if (slot.* == 0) {
+            slot.* = id;
+            return;
+        };
+    }
 };
 
-fn optionStr(options: ?*anyopaque, key: []const u8, buf: []u8) []const u8 {
+fn optionStr(options: ?*anyopaque, key: []const u8) []const u8 {
     const n = gio.api.g_variant_n_children(options orelse return "");
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
+    for (0..n) |i| {
         const e = gio.child(options, i) orelse continue;
         defer gio.unref(e);
         if (!std.mem.eql(u8, gio.stringAt(e, 0), key)) continue;
@@ -73,151 +83,105 @@ fn optionStr(options: ?*anyopaque, key: []const u8, buf: []u8) []const u8 {
         defer gio.unref(wrapped);
         const inner = gio.api.g_variant_get_variant(wrapped) orelse return "";
         defer gio.unref(inner);
-        const s = gio.string(inner);
-        const copy_len = @min(s.len, buf.len);
-        @memcpy(buf[0..copy_len], s[0..copy_len]);
-        return buf[0..copy_len];
+        // Points into `options`, which the method call holds.
+        return gio.string(inner);
     }
     return "";
 }
 
-fn senderTok(sender: [*:0]const u8, buf: []u8) []u8 {
-    var n: usize = 0;
-    for (std.mem.span(sender)) |c| {
-        if (n >= buf.len) break;
-        buf[n] = if (c == ':' or c == '.') '_' else c;
-        n += 1;
-    }
-    return buf[0..n];
-}
-
-fn requestPath(sender: [*:0]const u8, handle: []const u8, buf: []u8) ![*:0]u8 {
+/// `/org/freedesktop/portal/desktop/<kind>/<sender>/<token>`, as the spec has it.
+fn objectPath(buf: []u8, kind: []const u8, sender: [*:0]const u8, token: []const u8) ![:0]u8 {
     var tok_buf: [64]u8 = undefined;
-    const tok = senderTok(sender, &tok_buf);
-    const path = try std.fmt.bufPrintSentinel(buf, "/org/freedesktop/portal/desktop/request/{s}/{s}", .{ tok, handle }, 0);
-    return path.ptr;
+    const tok = portal.senderTokenOf(std.mem.span(sender), &tok_buf);
+    return std.fmt.bufPrintSentinel(buf, "/org/freedesktop/portal/desktop/{s}/{s}/{s}", .{ kind, tok, token }, 0);
 }
 
-fn emitResponse(f: *Fixture, path: [*:0]const u8, results: ?*anyopaque) void {
+fn respond(f: *Fixture, path: [*:0]const u8, code: u32, results: ?*anyopaque) void {
     var err: ?*anyopaque = null;
-    _ = gio.api.g_dbus_connection_emit_signal(
-        f.conn,
-        null,
-        path,
-        "org.freedesktop.portal.Request",
-        "Response",
-        gio.api.g_variant_new("(u@a{sv})", @as(u32, 0), results),
-        &err,
-    );
+    _ = gio.api.g_dbus_connection_emit_signal(f.conn, null, path, "org.freedesktop.portal.Request", "Response", gio.api.g_variant_new("(u@a{sv})", code, results), &err);
     if (err) |e| gio.api.g_error_free(e);
 }
 
-fn onMethod(conn: ?*anyopaque, sender: [*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, member: [*:0]const u8, params: ?*anyopaque, invocation: *anyopaque, user_data: ?*anyopaque) callconv(.c) void {
+fn onMethod(_: ?*anyopaque, sender: [*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, member: [*:0]const u8, params: ?*anyopaque, invocation: *anyopaque, user_data: ?*anyopaque) callconv(.c) void {
     const f: *Fixture = @ptrCast(@alignCast(user_data orelse return));
     const m = std.mem.span(member);
-    if (std.mem.eql(u8, m, "CreateSession")) return createSession(f, conn, sender, params, invocation);
-    if (std.mem.eql(u8, m, "BindShortcuts")) return bindShortcuts(f, sender, params, invocation);
-    gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.UnknownMethod", "unknown");
-}
-
-fn createSession(f: *Fixture, conn: ?*anyopaque, sender: [*:0]const u8, params: ?*anyopaque, invocation: *anyopaque) void {
-    const options = gio.child(params, 0);
+    const options = gio.child(params, if (std.mem.eql(u8, m, "CreateSession")) 0 else 3);
     defer gio.unref(options);
-    var handle_buf: [32]u8 = undefined;
-    var session_buf: [32]u8 = undefined;
-    const handle = optionStr(options, "handle_token", &handle_buf);
-    const session_tok = optionStr(options, "session_handle_token", &session_buf);
-    var tok_buf: [64]u8 = undefined;
-    const tok = senderTok(sender, &tok_buf);
-    var path_buf: [192]u8 = undefined;
-    const req = requestPath(sender, if (handle.len == 0) "x" else handle, &path_buf) catch {
+    var req_buf: [192]u8 = undefined;
+    const req = objectPath(&req_buf, "request", sender, optionStr(options, "handle_token")) catch
         return gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.Failed", "path");
-    };
-    var sess_buf: [192]u8 = undefined;
-    const sess = std.fmt.bufPrintSentinel(&sess_buf, "/org/freedesktop/portal/desktop/session/{s}/{s}", .{ tok, if (session_tok.len == 0) "s" else session_tok }, 0) catch {
-        return gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.Failed", "session");
-    };
-    if (f.session_path) |old| f.gpa.free(old);
-    f.session_path = dupeZ(f.gpa, sess) catch null;
-    if (f.session_reg != 0) {
-        _ = gio.api.g_dbus_connection_unregister_object(conn, f.session_reg);
-        f.session_reg = 0;
+    gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(o)", req.ptr));
+    if (std.mem.eql(u8, m, "CreateSession")) {
+        const sess = objectPath(&f.session, "session", sender, optionStr(options, "session_handle_token")) catch return;
+        f.session_len = sess.len;
+        f.sessions += 1;
+        f.keep(sess.ptr, "org.freedesktop.portal.Session");
+        const results = gio.Array.init("a{sv}");
+        results.add(gio.dictEntry(gio.str("session_handle"), gio.str(sess)));
+        return respond(f, req.ptr, 0, results.end());
     }
-    if (f.session_info) |info| {
-        var err: ?*anyopaque = null;
-        const iface = gio.api.g_dbus_node_info_lookup_interface(info, "org.freedesktop.portal.Session");
-        if (iface) |i| f.session_reg = gio.api.g_dbus_connection_register_object(conn, sess, i, &session_vtable, f, null, &err);
-        if (err) |e| gio.api.g_error_free(e);
+    switch (f.mode) {
+        .refuse => return respond(f, req.ptr, 1, gio.Array.init("a{sv}").end()),
+        .silent => return f.keep(req.ptr, "org.freedesktop.portal.Request"),
+        .accept, .drop => {},
     }
-    gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(o)", req));
-    const results = gio.Array.init("a{sv}");
-    results.add(gio.dictEntry(gio.str("session_handle"), gio.str(sess)));
-    emitResponse(f, req, results.end());
-}
-
-fn bindShortcuts(f: *Fixture, sender: [*:0]const u8, params: ?*anyopaque, invocation: *anyopaque) void {
-    const options = gio.child(params, 3);
-    defer gio.unref(options);
-    var handle_buf: [32]u8 = undefined;
-    const handle = optionStr(options, "handle_token", &handle_buf);
-    var path_buf: [192]u8 = undefined;
-    const req = requestPath(sender, if (handle.len == 0) "x" else handle, &path_buf) catch {
-        return gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.Failed", "path");
-    };
-    const shortcuts_in = gio.child(params, 1);
-    defer gio.unref(shortcuts_in);
-    if (f.bound_id) |old| f.gpa.free(old);
-    f.bound_id = null;
-    if (gio.api.g_variant_n_children(shortcuts_in) > 0) {
-        const first = gio.child(shortcuts_in, 0);
-        defer gio.unref(first);
-        f.bound_id = f.gpa.dupe(u8, gio.stringAt(first, 0)) catch null;
-    }
-    gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(o)", req));
+    const list = gio.child(params, 1);
+    defer gio.unref(list);
+    const n = gio.api.g_variant_n_children(list);
     const out = gio.Array.init("a(sa{sv})");
-    if (f.bound_id) |id| {
+    f.bound_count = 0;
+    for (0..n) |i| {
+        if (f.mode == .drop and i == n - 1) break;
+        const e = gio.child(list, i) orelse continue;
+        defer gio.unref(e);
         var id_z: [64]u8 = undefined;
-        const id_s = std.fmt.bufPrintSentinel(&id_z, "{s}", .{id}, 0) catch return;
+        const id = std.fmt.bufPrintSentinel(&id_z, "{s}", .{gio.stringAt(e, 0)}, 0) catch continue;
+        if (f.bound_count < f.bound.len) {
+            @memcpy(f.bound[f.bound_count][0..id.len], id);
+            f.bound_len[f.bound_count] = id.len;
+            f.bound_count += 1;
+        }
         const props = gio.Array.init("a{sv}");
-        props.add(gio.dictEntry(gio.str("description"), gio.str("nanoui")));
-        props.add(gio.dictEntry(gio.str("trigger_description"), gio.str("test")));
-        out.add(gio.api.g_variant_new("(s@a{sv})", id_s.ptr, props.end()));
+        props.add(gio.dictEntry(gio.str("trigger_description"), gio.str(id)));
+        out.add(gio.api.g_variant_new("(s@a{sv})", id.ptr, props.end()));
     }
     const results = gio.Array.init("a{sv}");
-    results.add(gio.dictEntry(gio.str("shortcuts"), out.end() orelse gio.Array.init("a(sa{sv})").end()));
-    emitResponse(f, req, results.end());
+    results.add(gio.dictEntry(gio.str("shortcuts"), out.end()));
+    respond(f, req.ptr, 0, results.end());
 }
 
-fn onProperty(_: ?*anyopaque, _: [*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, name: [*:0]const u8, err: *?*anyopaque, _: ?*anyopaque) callconv(.c) ?*anyopaque {
-    if (std.mem.eql(u8, std.mem.span(name), "version")) return gio.api.g_variant_new_uint32(2);
-    gio.api.g_set_error_literal(err, gio.api.g_quark_from_static_string("nanoui-portal"), 0, "no such property");
-    return null;
-}
-
-fn onSession(_: ?*anyopaque, _: [*:0]const u8, _: [*:0]const u8, _: [*:0]const u8, member: [*:0]const u8, _: ?*anyopaque, invocation: *anyopaque, user_data: ?*anyopaque) callconv(.c) void {
+fn onClose(_: ?*anyopaque, _: [*:0]const u8, _: [*:0]const u8, iface: [*:0]const u8, _: [*:0]const u8, _: ?*anyopaque, invocation: *anyopaque, user_data: ?*anyopaque) callconv(.c) void {
     const f: *Fixture = @ptrCast(@alignCast(user_data orelse return));
-    if (std.mem.eql(u8, std.mem.span(member), "Close")) f.closed = true;
+    if (std.mem.eql(u8, std.mem.span(iface), "org.freedesktop.portal.Session")) f.session_closes += 1 else f.request_closes += 1;
     gio.api.g_dbus_method_invocation_return_value(invocation, null);
 }
 
-const portal_vtable = gio.VTable{ .method_call = onMethod, .get_property = onProperty };
-const session_vtable = gio.VTable{ .method_call = onSession };
+const portal_vtable = gio.VTable{ .method_call = onMethod };
+const close_vtable = gio.VTable{ .method_call = onClose };
 
-fn emitActivated(f: *Fixture, id: []const u8) void {
-    const session = f.session_path orelse return;
+fn activate(f: *Fixture, session: []const u8, id: []const u8) void {
+    var s_z: [192]u8 = undefined;
     var id_z: [64]u8 = undefined;
-    const id_s = std.fmt.bufPrintSentinel(&id_z, "{s}", .{id}, 0) catch return;
+    const s = std.fmt.bufPrintSentinel(&s_z, "{s}", .{session}, 0) catch return;
+    const i = std.fmt.bufPrintSentinel(&id_z, "{s}", .{id}, 0) catch return;
     var err: ?*anyopaque = null;
-    _ = gio.api.g_dbus_connection_emit_signal(
-        f.conn,
-        null,
-        desktop_path,
-        "org.freedesktop.portal.GlobalShortcuts",
-        "Activated",
-        gio.api.g_variant_new("(ost@a{sv})", session.ptr, id_s.ptr, @as(u64, 0), gio.Array.init("a{sv}").end()),
-        &err,
-    );
+    _ = gio.api.g_dbus_connection_emit_signal(f.conn, null, desktop_path, "org.freedesktop.portal.GlobalShortcuts", "Activated", gio.api.g_variant_new("(ost@a{sv})", s.ptr, i.ptr, @as(u64, 0), gio.Array.init("a{sv}").end()), &err);
     if (err) |e| gio.api.g_error_free(e);
+}
+
+/// Runs the loop until `done(ctx)`, or for three seconds at most.
+fn spinUntil(ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) void {
+    const Timer = struct {
+        fired: bool = false,
+        fn fire(t: ?*anyopaque) callconv(.c) c_int {
+            @as(*@This(), @ptrCast(@alignCast(t))).fired = true;
+            return 0;
+        }
+    };
+    var timer: Timer = .{};
+    const source = gio.api.g_timeout_add(3000, Timer.fire, &timer);
+    while (!done(ctx) and !timer.fired) _ = gio.api.g_main_context_iteration(null, 1);
+    if (!timer.fired) _ = gio.api.g_source_remove(source);
 }
 
 fn startFixture(f: *Fixture) !void {
@@ -226,181 +190,211 @@ fn startFixture(f: *Fixture) !void {
     var err: ?*anyopaque = null;
     const conn = gio.api.g_bus_get_sync(gio.session_bus, null, &err) orelse {
         if (err) |e| gio.api.g_error_free(e);
-        return error.SkipZigTest;
-    };
-    const claimed = gio.api.g_dbus_connection_call_sync(
-        conn,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "RequestName",
-        gio.api.g_variant_new("(su)", test_name.ptr, @as(c_uint, 4)),
-        null,
-        gio.no_flags,
-        gio.timeout_ms,
-        null,
-        &err,
-    ) orelse {
-        gio.api.g_object_unref(conn);
-        if (err) |e| gio.api.g_error_free(e);
-        return error.SkipZigTest;
-    };
-    defer gio.unref(claimed);
-    if (gio.firstU32(claimed) != 1) {
-        gio.api.g_object_unref(conn);
-        return error.SkipZigTest;
-    }
-    const info = gio.api.g_dbus_node_info_new_for_xml(xml, &err) orelse {
-        gio.api.g_object_unref(conn);
-        return error.SkipZigTest;
-    };
-    const session_info = gio.api.g_dbus_node_info_new_for_xml(session_xml, &err) orelse {
-        gio.api.g_dbus_node_info_unref(info);
-        gio.api.g_object_unref(conn);
-        return error.SkipZigTest;
-    };
-    const iface = gio.api.g_dbus_node_info_lookup_interface(info, "org.freedesktop.portal.GlobalShortcuts") orelse {
-        gio.api.g_dbus_node_info_unref(session_info);
-        gio.api.g_dbus_node_info_unref(info);
-        gio.api.g_object_unref(conn);
-        return error.SkipZigTest;
+        return error.NoSessionBus;
     };
     f.conn = conn;
-    f.info = info;
-    f.session_info = session_info;
-    f.reg = gio.api.g_dbus_connection_register_object(conn, desktop_path, iface, &portal_vtable, f, null, &err);
-    if (f.reg == 0) {
+    errdefer stopFixture(f);
+    // DBUS_NAME_FLAG_DO_NOT_QUEUE; 1 is "now the primary owner".
+    const claimed = gio.api.g_dbus_connection_call_sync(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", gio.api.g_variant_new("(su)", test_name.ptr, @as(c_uint, 4)), null, gio.no_flags, gio.timeout_ms, null, &err) orelse {
         if (err) |e| gio.api.g_error_free(e);
-        stopFixture(f);
-        return error.SkipZigTest;
-    }
+        return error.RequestNameFailed;
+    };
+    defer gio.unref(claimed);
+    if (gio.firstU32(claimed) != 1) return error.RequestNameFailed;
+    f.info = gio.api.g_dbus_node_info_new_for_xml(xml, &err) orelse return error.BadXml;
+    const iface = gio.api.g_dbus_node_info_lookup_interface(f.info, "org.freedesktop.portal.GlobalShortcuts") orelse return error.BadXml;
+    f.reg = gio.api.g_dbus_connection_register_object(conn, desktop_path, iface, &portal_vtable, f, null, &err);
+    if (err) |e| gio.api.g_error_free(e);
+    if (f.reg == 0) return error.RegisterFailed;
 }
 
 fn stopFixture(f: *Fixture) void {
-    if (f.session_reg != 0) _ = gio.api.g_dbus_connection_unregister_object(f.conn, f.session_reg);
+    for (f.objects) |id| if (id != 0) {
+        _ = gio.api.g_dbus_connection_unregister_object(f.conn, id);
+    };
     if (f.reg != 0) _ = gio.api.g_dbus_connection_unregister_object(f.conn, f.reg);
-    if (f.session_info) |i| gio.api.g_dbus_node_info_unref(i);
     if (f.info) |i| gio.api.g_dbus_node_info_unref(i);
-    if (f.session_path) |p| f.gpa.free(p);
-    if (f.bound_id) |id| f.gpa.free(id);
     if (f.conn) |c| {
-        gio.api.g_dbus_connection_call(
-            c,
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "ReleaseName",
-            gio.api.g_variant_new("(s)", test_name.ptr),
-            null,
-            gio.no_flags,
-            gio.timeout_ms,
-            null,
-            null,
-            null,
-        );
+        gio.api.g_dbus_connection_call(c, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName", gio.api.g_variant_new("(s)", test_name.ptr), null, gio.no_flags, gio.timeout_ms, null, null, null);
         gio.api.g_object_unref(c);
     }
-    f.* = .{ .gpa = f.gpa, .conn = null };
+    f.* = .{};
 }
 
-test "the GlobalShortcuts portal binds through a D-Bus fixture and Activated calls once" {
+const Probe = struct {
+    calls: usize = 0,
+    fn call(ctx: ?*anyopaque) void {
+        const p: *@This() = @ptrCast(@alignCast(ctx.?));
+        p.calls += 1;
+    }
+    fn cb(p: *Probe) shortcuts.Callback {
+        return .{ .ctx = p, .func = call };
+    }
+};
+
+fn usePortal() void {
+    portal.bus_name = test_name;
+}
+
+fn restorePortal() void {
+    portal.bus_name = portal.desktop_name;
+    portal.response_timeout_ms = 120_000;
+}
+
+test "the GlobalShortcuts portal binds, calls once per Activated, rebinds and closes" {
     const gpa = std.testing.allocator;
-    var f: Fixture = .{ .gpa = gpa, .conn = null };
+    var f: Fixture = .{};
     try startFixture(&f);
     defer stopFixture(&f);
-    const prev = portal.bus_name;
-    portal.bus_name = test_name;
-    defer portal.bus_name = prev;
+    usePortal();
+    defer restorePortal();
 
-    const Probe = struct {
-        calls: usize = 0,
-        fn call(ctx: ?*anyopaque) void {
-            const p: *@This() = @ptrCast(@alignCast(ctx.?));
-            p.calls += 1;
-        }
-    };
-    var probe: Probe = .{};
-    const chord: Shortcut = .{ .key = Shortcut.f(10), .ctrl = true, .alt = true };
+    var a: Probe = .{};
+    var b: Probe = .{};
     var owner: shortcuts.Registry = .{};
     defer owner.deinit(gpa);
-    const first = try owner.register(gpa, .portal, chord, .{ .ctx = &probe, .func = Probe.call });
-    try std.testing.expect(f.session_path != null);
-    try std.testing.expect(f.bound_id != null);
+    const first = try owner.register(gpa, .portal, .{ .key = Shortcut.f(10), .ctrl = true, .alt = true }, a.cb());
+    try std.testing.expect(f.isBound("CTRL+ALT+F10"));
+    const session1 = f.session;
+    const session1_len = f.session_len;
 
-    emitActivated(&f, f.bound_id.?);
-    var spins: usize = 0;
-    while (probe.calls == 0 and spins < 200) : (spins += 1) _ = gio.api.g_main_context_iteration(null, 1);
-    try std.testing.expectEqual(@as(usize, 1), probe.calls);
+    activate(&f, f.sessionPath(), "CTRL+ALT+F10");
+    spinUntil(&a, struct {
+        fn done(p: *Probe) bool {
+            return p.calls >= 1;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 1), a.calls);
+    // The same chord again is taken.
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, .{ .key = Shortcut.f(10), .ctrl = true, .alt = true }, b.cb()));
 
-    emitActivated(&f, f.bound_id.?);
-    spins = 0;
-    while (probe.calls < 2 and spins < 200) : (spins += 1) _ = gio.api.g_main_context_iteration(null, 1);
-    try std.testing.expectEqual(@as(usize, 2), probe.calls);
+    // A second chord: both bound on a new session, the first one closed.
+    const second = try owner.register(gpa, .portal, .{ .key = 'K', .ctrl = true, .shift = true }, b.cb());
+    try std.testing.expect(f.isBound("CTRL+ALT+F10") and f.isBound("CTRL+SHIFT+k"));
+    try std.testing.expectEqual(@as(usize, 2), f.sessions);
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.session_closes >= 1;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 1), f.session_closes);
+    // The old session's keys, and unknown ids, call nothing.
+    activate(&f, session1[0..session1_len], "CTRL+ALT+F10");
+    activate(&f, f.sessionPath(), "nanoui-1");
+    activate(&f, f.sessionPath(), "CTRL+SHIFT+k");
+    spinUntil(&b, struct {
+        fn done(p: *Probe) bool {
+            return p.calls >= 1;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 1), a.calls);
+    try std.testing.expectEqual(@as(usize, 1), b.calls);
 
-    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, .{ .ctx = &probe, .func = Probe.call }));
+    // Dropping one binds the other alone, so the compositor lets it go.
     owner.unregister(first);
-    spins = 0;
-    while (!f.closed and spins < 200) : (spins += 1) _ = gio.api.g_main_context_iteration(null, 1);
-    try std.testing.expect(f.closed);
+    try std.testing.expect(!f.isBound("CTRL+ALT+F10") and f.isBound("CTRL+SHIFT+k"));
+    try std.testing.expectEqual(@as(usize, 3), f.sessions);
+    // The last one closes the session.
+    owner.unregister(second);
+    owner.unregister(second);
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.session_closes >= 3;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 3), f.session_closes);
 }
 
-test "GNOME's GlobalShortcuts portal names CreateSession, BindShortcuts and Activated" {
+test "the GlobalShortcuts portal: a refusal, no answer, or a chord left out is unavailable" {
+    const gpa = std.testing.allocator;
+    var f: Fixture = .{};
+    try startFixture(&f);
+    defer stopFixture(&f);
+    usePortal();
+    defer restorePortal();
+    var p: Probe = .{};
+    var owner: shortcuts.Registry = .{};
+    defer owner.deinit(gpa);
+    const chord: Shortcut = .{ .key = Shortcut.f(9), .alt = true };
+
+    f.mode = .refuse;
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+    // Nothing kept: the session made for it is closed, and the chord is free.
+    try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
+    try std.testing.expect(owner.portal.session_path == null);
+
+    f.mode = .drop;
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+
+    f.mode = .silent;
+    portal.response_timeout_ms = 50;
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.request_closes >= 1 and x.session_closes >= 3;
+        }
+    }.done);
+    // The unanswered dialog is taken down, and each session made is closed.
+    try std.testing.expectEqual(@as(usize, 1), f.request_closes);
+    try std.testing.expectEqual(@as(usize, 3), f.session_closes);
+
+    f.mode = .accept;
+    const ok = try owner.register(gpa, .portal, chord, p.cb());
+    try std.testing.expect(owner.portal.contains(ok.id));
+}
+
+test "the GlobalShortcuts portal: while a bind waits, another is refused and one may go" {
+    const gpa = std.testing.allocator;
+    var f: Fixture = .{};
+    try startFixture(&f);
+    defer stopFixture(&f);
+    usePortal();
+    defer restorePortal();
+    var p: Probe = .{};
+    var owner: shortcuts.Registry = .{};
+    defer owner.deinit(gpa);
+    const first = try owner.register(gpa, .portal, .{ .key = 'j', .ctrl = true, .alt = true }, p.cb());
+
+    // Meanwhile, from the loop the bind runs: a second bind, and the first let go.
+    const During = struct {
+        owner: *shortcuts.Registry,
+        first: shortcuts.Registration,
+        probe: *Probe,
+        nested: anyerror!shortcuts.Registration = error.Unset,
+        fn run(ctx: ?*anyopaque) callconv(.c) c_int {
+            const d: *@This() = @ptrCast(@alignCast(ctx));
+            d.nested = d.owner.register(std.testing.allocator, .portal, .{ .key = 'm', .ctrl = true, .alt = true }, d.probe.cb());
+            d.owner.unregister(d.first);
+            return 0;
+        }
+    };
+    var during: During = .{ .owner = &owner, .first = first, .probe = &p };
+    _ = gio.api.g_timeout_add(10, During.run, &during);
+    f.mode = .silent;
+    portal.response_timeout_ms = 300;
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, .{ .key = 'l', .ctrl = true, .alt = true }, p.cb()));
+    try std.testing.expectError(error.ShortcutUnavailable, during.nested);
+    // None left: the session the first was bound on is closed too.
+    try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
+    try std.testing.expect(owner.portal.session_path == null);
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.session_closes >= 2;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 2), f.session_closes);
+}
+
+test "the GlobalShortcuts portal is unsupported where no portal answers" {
     if (!gio.ready()) return error.SkipZigTest;
     if (std.c.getenv("DBUS_SESSION_BUS_ADDRESS") == null) return error.SkipZigTest;
-    const desktop = std.c.getenv("XDG_CURRENT_DESKTOP");
-    const gnome = if (desktop) |d| std.mem.indexOf(u8, std.mem.span(d), "GNOME") != null else false;
-    var err: ?*anyopaque = null;
-    const conn = gio.api.g_bus_get_sync(gio.session_bus, null, &err) orelse {
-        if (err) |e| gio.api.g_error_free(e);
-        if (gnome) return error.NoSessionBus;
-        return error.SkipZigTest;
-    };
-    defer gio.api.g_object_unref(conn);
-    const owned = gio.api.g_dbus_connection_call_sync(
-        conn,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "NameHasOwner",
-        gio.api.g_variant_new("(s)", portal.desktop_name.ptr),
-        null,
-        gio.no_flags,
-        gio.timeout_ms,
-        null,
-        &err,
-    ) orelse {
-        if (err) |e| gio.api.g_error_free(e);
-        if (gnome) return error.NoPortal;
-        return error.SkipZigTest;
-    };
-    defer gio.unref(owned);
-    const flag = gio.child(owned, 0) orelse return error.SkipZigTest;
-    defer gio.unref(flag);
-    if (!gio.boolean(flag)) {
-        if (gnome) return error.NoPortal;
-        return error.SkipZigTest;
-    }
-    const xml_reply = gio.api.g_dbus_connection_call_sync(
-        conn,
-        portal.desktop_name.ptr,
-        desktop_path,
-        "org.freedesktop.DBus.Introspectable",
-        "Introspect",
-        null,
-        null,
-        gio.no_flags,
-        gio.timeout_ms,
-        null,
-        &err,
-    ) orelse {
-        if (err) |e| gio.api.g_error_free(e);
-        if (gnome) return error.NoPortal;
-        return error.SkipZigTest;
-    };
-    defer gio.unref(xml_reply);
-    const body = gio.stringAt(xml_reply, 0);
-    try std.testing.expect(std.mem.indexOf(u8, body, "org.freedesktop.portal.GlobalShortcuts") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "CreateSession") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "BindShortcuts") != null);
-    try std.testing.expect(std.mem.indexOf(u8, body, "Activated") != null);
+    const gpa = std.testing.allocator;
+    portal.bus_name = "org.nanoui.Test.NoPortal";
+    defer restorePortal();
+    var owner: shortcuts.Registry = .{};
+    defer owner.deinit(gpa);
+    var p: Probe = .{};
+    try std.testing.expectError(error.GlobalShortcutsUnsupported, owner.register(gpa, .portal, .{ .key = 'k', .ctrl = true }, p.cb()));
+    try std.testing.expectError(error.UnsupportedShortcut, owner.register(gpa, .portal, .{ .key = 'k' }, p.cb()));
+    try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
 }
