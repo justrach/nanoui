@@ -4,11 +4,13 @@
 //! the lines they laid out (`FocusedText.lines` and `style`), a custom
 //! editor from its `services.rect_for_range`. Only the focused text keeps
 //! its layout between frames; for another element the caller has its bounds.
-//! Also how the focused text is drawn (`attributes`), for its text attributes.
+//! Also how the focused text is drawn (`attributes`), for its text attributes,
+//! and which of it is misspelled (`spelling`), for spelling annotations.
 const types = @import("types.zig");
 const input = @import("input.zig");
 const lines_mod = @import("textfield_lines.zig");
 const text_services = @import("text_services.zig");
+const text_spell = @import("text_spell.zig");
 const Context = @import("context.zig").Context;
 
 pub const ByteRange = text_services.ByteRange;
@@ -209,4 +211,45 @@ pub fn caret(c: *const Context, element_id: u64) ?usize {
     if (c.focused_text) |f| if (f.id == element_id) return f.caret;
     const e = c.edits.get(element_id) orelse return null;
     return e.caret;
+}
+
+pub const Spelling = text_spell.Presence;
+
+/// How much of `range` (UTF-8 bytes) of element `element_id`'s text is
+/// misspelled, by the focused text's misspellings (none of a password's):
+/// `all`, `none` or `mixed`. An empty range is misspelled inside a
+/// misspelled word. Null when the element is not the focused text: only its
+/// misspellings are known.
+pub fn spelling(c: *Context, element_id: u64, range: ByteRange) ?Spelling {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    return text_spell.presence(text_spell.published(c), range.clampIn(f.text));
+}
+
+/// The first run of `range` that is misspelled (`misspelled`) or spelled
+/// right, as far as it goes within `range`; with `backward`, the last. For
+/// a search by attribute (UI Automation's FindAttribute). Null when there
+/// is none, the range is empty, or the element is not the focused text.
+pub fn spellingRun(c: *Context, element_id: u64, range: ByteRange, misspelled: bool, backward: bool) ?ByteRange {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    const r = range.clampIn(f.text);
+    if (r.start == r.end) return null;
+    var found: ?ByteRange = null;
+    // Where the text after the last misspelling seen starts.
+    var at = r.start;
+    // Misspellings are sorted and apart (`FocusedText.misspellings`).
+    for (text_spell.published(c)) |m| {
+        if (m.start >= r.end) break;
+        const lo = @max(m.start, r.start);
+        const hi = @min(m.end, r.end);
+        if (hi <= lo) continue;
+        const run: ByteRange = if (misspelled) .{ .start = lo, .end = hi } else .{ .start = at, .end = lo };
+        at = hi;
+        if (run.start == run.end) continue;
+        if (!backward) return run;
+        found = run;
+    }
+    if (!misspelled and at < r.end) found = .{ .start = at, .end = r.end };
+    return found;
 }

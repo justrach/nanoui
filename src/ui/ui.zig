@@ -390,6 +390,7 @@ test {
     _ = @import("tests_access_range.zig");
     _ = @import("tests_access_attrs.zig");
     _ = @import("tests_access_caret.zig");
+    _ = @import("tests_access_spelling.zig");
     _ = @import("access_document.zig");
     _ = @import("text_spell.zig");
     _ = @import("tests_text_select.zig");
