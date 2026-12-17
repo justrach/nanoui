@@ -33,7 +33,7 @@ const xml =
 ;
 
 /// How the fixture answers BindShortcuts.
-const Mode = enum { accept, refuse, silent, drop };
+const Mode = enum { accept, refuse, silent, drop, hang };
 
 const Fixture = struct {
     conn: ?*anyopaque = null,
@@ -51,6 +51,9 @@ const Fixture = struct {
     bound_count: usize = 0,
     session_closes: usize = 0,
     request_closes: usize = 0,
+    /// BindShortcuts calls seen, and one never replied to (`hang`).
+    binds: usize = 0,
+    held: ?*anyopaque = null,
 
     fn sessionPath(f: *const Fixture) []const u8 {
         return f.session[0..f.session_len];
@@ -107,6 +110,11 @@ fn onMethod(_: ?*anyopaque, sender: [*:0]const u8, _: [*:0]const u8, _: [*:0]con
     const m = std.mem.span(member);
     const options = gio.child(params, if (std.mem.eql(u8, m, "CreateSession")) 0 else 3);
     defer gio.unref(options);
+    if (std.mem.eql(u8, m, "BindShortcuts")) f.binds += 1;
+    if (f.mode == .hang and std.mem.eql(u8, m, "BindShortcuts")) {
+        f.held = invocation;
+        return;
+    }
     var req_buf: [192]u8 = undefined;
     const req = objectPath(&req_buf, "request", sender, optionStr(options, "handle_token")) catch
         return gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.Failed", "path");
@@ -123,7 +131,7 @@ fn onMethod(_: ?*anyopaque, sender: [*:0]const u8, _: [*:0]const u8, _: [*:0]con
     switch (f.mode) {
         .refuse => return respond(f, req.ptr, 1, gio.Array.init("a{sv}").end()),
         .silent => return f.keep(req.ptr, "org.freedesktop.portal.Request"),
-        .accept, .drop => {},
+        .accept, .drop, .hang => {},
     }
     const list = gio.child(params, 1);
     defer gio.unref(list);
@@ -209,6 +217,7 @@ fn startFixture(f: *Fixture) !void {
 }
 
 fn stopFixture(f: *Fixture) void {
+    if (f.held) |i| gio.api.g_dbus_method_invocation_return_dbus_error(i, "org.freedesktop.DBus.Error.Failed", "held");
     for (f.objects) |id| if (id != 0) {
         _ = gio.api.g_dbus_connection_unregister_object(f.conn, id);
     };
@@ -397,4 +406,122 @@ test "the GlobalShortcuts portal is unsupported where no portal answers" {
     try std.testing.expectError(error.GlobalShortcutsUnsupported, owner.register(gpa, .portal, .{ .key = 'k', .ctrl = true }, p.cb()));
     try std.testing.expectError(error.UnsupportedShortcut, owner.register(gpa, .portal, .{ .key = 'k' }, p.cb()));
     try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
+}
+
+/// Sets `flag` once the fixture has seen a BindShortcuts (left unanswered).
+const QuitWhenAsked = struct {
+    f: *Fixture,
+    flag: *bool,
+    fn poll(ctx: ?*anyopaque) callconv(.c) c_int {
+        const q: *@This() = @ptrCast(@alignCast(ctx));
+        if (q.f.binds == 0) return 1;
+        q.flag.* = true;
+        return 0;
+    }
+};
+
+fn seconds(since: i64) f64 {
+    return @as(f64, @floatFromInt(gio.api.g_get_monotonic_time() - since)) / 1e6;
+}
+
+test "the GlobalShortcuts portal: a quit ends the wait for the dialog and for the reply" {
+    const gpa = std.testing.allocator;
+    var f: Fixture = .{};
+    try startFixture(&f);
+    defer stopFixture(&f);
+    usePortal();
+    defer restorePortal();
+    portal.response_timeout_ms = 60_000;
+    var p: Probe = .{};
+    var owner: shortcuts.Registry = .{};
+    defer owner.deinit(gpa);
+    var quitting = false;
+    owner.portal.quitting = &quitting;
+    const chord: Shortcut = .{ .key = 'q', .ctrl = true, .alt = true };
+
+    // Already quitting (before `run`, say): the portal isn't asked.
+    quitting = true;
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+    try std.testing.expectEqual(@as(usize, 0), f.sessions);
+
+    // The dialog open, unanswered: the quit closes the request.
+    quitting = false;
+    f.mode = .silent;
+    var q: QuitWhenAsked = .{ .f = &f, .flag = &quitting };
+    _ = gio.api.g_timeout_add(5, QuitWhenAsked.poll, &q);
+    var start = gio.api.g_get_monotonic_time();
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+    try std.testing.expect(seconds(start) < 5);
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.request_closes >= 1;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 1), f.request_closes);
+
+    // The method itself unanswered: the call is cancelled, and finishes first.
+    quitting = false;
+    f.mode = .hang;
+    f.binds = 0;
+    _ = gio.api.g_timeout_add(5, QuitWhenAsked.poll, &q);
+    start = gio.api.g_get_monotonic_time();
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+    try std.testing.expect(seconds(start) < 5);
+    try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
+}
+
+test "an app quit while the portal's dialog is open ends the wait and the app's loop" {
+    const gpa = std.testing.allocator;
+    const App = @import("app.zig").App;
+    var f: Fixture = .{};
+    try startFixture(&f);
+    defer stopFixture(&f);
+    usePortal();
+    defer restorePortal();
+    portal.response_timeout_ms = 60_000;
+    f.mode = .silent;
+    for ([_]bool{ true, false }) |in_run| {
+        var app: App = .{ .gpa = gpa, .io = std.testing.io, .options = .{}, .main_thread = std.Thread.getCurrentId(), .shortcut_session = .portal };
+        defer app.global_shortcuts.deinit(gpa);
+        // GTK 3 or 4 as NANOUI_GTK says; skipped without a display.
+        app.startGtk(false) catch return error.SkipZigTest;
+        const Steps = struct {
+            app: *App,
+            f: *Fixture,
+            result: anyerror!App.GlobalShortcut = error.Unset,
+            fn register(ctx: ?*anyopaque) callconv(.c) c_int {
+                const d: *@This() = @ptrCast(@alignCast(ctx));
+                d.result = d.app.registerGlobalShortcut(.{ .key = 'w', .ctrl = true, .alt = true }, .{ .func = Probe.call });
+                return 0;
+            }
+            fn quit(ctx: ?*anyopaque) callconv(.c) c_int {
+                const d: *@This() = @ptrCast(@alignCast(ctx));
+                if (d.f.binds == 0) return 1;
+                // gtk_main_quit (GTK 3) or g_main_loop_quit (GTK 4), from the nested loop.
+                d.app.quit();
+                return 0;
+            }
+        };
+        var steps: Steps = .{ .app = &app, .f = &f };
+        f.binds = 0;
+        _ = gio.api.g_timeout_add(5, Steps.quit, &steps);
+        const start = gio.api.g_get_monotonic_time();
+        if (in_run) {
+            _ = gio.api.g_timeout_add(0, Steps.register, &steps);
+        } else {
+            // Registered before `run`: the quit can only mark the app.
+            _ = Steps.register(&steps);
+        }
+        // The app's own loop sees the quit and ends; before `run`, it never starts.
+        try app.runImpl();
+        try std.testing.expect(seconds(start) < 5);
+        try std.testing.expectError(error.ShortcutUnavailable, steps.result);
+        try std.testing.expect(app.stopping and !app.running);
+    }
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.request_closes >= 2;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 2), f.request_closes);
 }

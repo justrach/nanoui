@@ -75,6 +75,9 @@ pub const Client = struct {
     gpa: std.mem.Allocator = std.heap.page_allocator,
     /// A bind is waiting for the portal: another bind is refused until it ends.
     busy: bool = false,
+    /// The app's quit flag (`App.stopping`): set, a wait for the portal ends
+    /// at once, so a quit while the dialog is open doesn't keep the process.
+    quitting: ?*const bool = null,
 
     pub fn bind(self: *Client, gpa: std.mem.Allocator, id: u32, shortcut: Shortcut, callback: Callback) !void {
         const trigger = Trigger.of(shortcut) orelse return error.UnsupportedShortcut;
@@ -132,6 +135,11 @@ pub const Client = struct {
         callback.func(callback.ctx);
     }
 
+    fn stopping(self: *const Client) bool {
+        const q = self.quitting orelse return false;
+        return q.*;
+    }
+
     fn find(self: *const Client, trigger: []const u8) ?u32 {
         var it = self.entries.iterator();
         while (it.next()) |kv| if (std.mem.eql(u8, kv.value_ptr.trigger.slice(), trigger)) return kv.key_ptr.*;
@@ -153,6 +161,8 @@ pub const Client = struct {
     /// Binds every entry on a new session, then closes the old one. With
     /// `want`, the portal must have bound that trigger.
     fn rebind(self: *Client, want: ?[]const u8) !void {
+        // Quitting, before `run` or during it: the portal isn't asked.
+        if (self.stopping()) return error.ShortcutUnavailable;
         self.busy = true;
         defer self.busy = false;
         const new_session = try self.createSession();
@@ -202,8 +212,10 @@ pub const Client = struct {
 
     /// Calls `method`, then waits for its Request's Response, subscribed to
     /// before the call so an early answer is not missed. Returns the
-    /// results (owned); a refusal or no answer in time is ShortcutUnavailable,
-    /// and a portal without GlobalShortcuts GlobalShortcutsUnsupported.
+    /// results (owned); a refusal, no answer in time, or the app quitting is
+    /// ShortcutUnavailable, and a portal without GlobalShortcuts
+    /// GlobalShortcutsUnsupported. The waits run GLib's loop, nested: a quit
+    /// made meanwhile marks the app's own loop, which ends once this returns.
     fn call(self: *Client, method: [*:0]const u8, params: ?*anyopaque, handle_token: [*:0]const u8) !?*anyopaque {
         const conn = self.conn orelse return error.GlobalShortcutsUnsupported;
         const path = try self.requestPath(handle_token);
@@ -211,17 +223,27 @@ pub const Client = struct {
         var wait: Wait = .{};
         const sub = gio.api.g_dbus_connection_signal_subscribe(conn, bus_name.ptr, request_iface, "Response", path.ptr, null, gio.signal_flags, onResponse, &wait, null);
         defer gio.api.g_dbus_connection_signal_unsubscribe(conn, sub);
+        const cancellable = gio.api.g_cancellable_new();
+        defer gio.api.g_object_unref(cancellable);
         // Asynchronous, so the loop runs meanwhile (the fixture answers on it).
         var c = Call{ .conn = conn };
-        gio.api.g_dbus_connection_call(conn, bus_name.ptr, desktop_path, iface, method, params, null, gio.no_flags, call_timeout_ms, null, @ptrCast(&onCallDone), &c);
-        // GDBus always finishes the call, by its timeout at worst: `c` outlives it.
-        while (!c.done) _ = gio.api.g_main_context_iteration(null, 1);
+        gio.api.g_dbus_connection_call(conn, bus_name.ptr, desktop_path, iface, method, params, null, gio.no_flags, call_timeout_ms, cancellable, @ptrCast(&onCallDone), &c);
+        // GDBus always finishes the call (cancelled on quit, timed out at
+        // worst), and `c` must outlive it: the wait ends only then.
+        var cancelled = false;
+        while (!c.done) {
+            if (!cancelled and self.stopping()) {
+                gio.api.g_cancellable_cancel(cancellable);
+                cancelled = true;
+            }
+            _ = gio.api.g_main_context_iteration(null, 1);
+        }
         if (c.err) |e| {
             const ge: *const extern struct { domain: u32, code: c_int, message: [*:0]u8 } = @ptrCast(@alignCast(e));
-            std.log.scoped(.nanoui).warn("global shortcut portal {s}: {s}", .{ method, std.mem.span(ge.message) });
+            if (!cancelled) std.log.scoped(.nanoui).warn("global shortcut portal {s}: {s}", .{ method, std.mem.span(ge.message) });
             gio.api.g_error_free(e);
             gio.unref(wait.results);
-            return error.GlobalShortcutsUnsupported;
+            return if (cancelled) error.ShortcutUnavailable else error.GlobalShortcutsUnsupported;
         }
         gio.unref(c.reply);
         var timer: Timer = .{};
@@ -229,7 +251,7 @@ pub const Client = struct {
         defer if (!timer.fired) {
             _ = gio.api.g_source_remove(source);
         };
-        while (!wait.done and !timer.fired) _ = gio.api.g_main_context_iteration(null, 1);
+        while (!wait.done and !timer.fired and !self.stopping()) _ = gio.api.g_main_context_iteration(null, 1);
         if (!wait.done) {
             // Unanswered: take the dialog down rather than leave it open.
             closeAt(conn, path, request_iface);

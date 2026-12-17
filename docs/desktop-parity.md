@@ -103,7 +103,8 @@ calls the callback once per press. Registration waits for that answer on a
 nested run of GLib's loop (windows keep drawing and handling input), for two
 minutes at most; a refusal, no answer, or a portal that binds something else
 returns `error.ShortcutUnavailable`, and a second registration made while one
-waits does too. A portal without GlobalShortcuts returns
+waits does too. Quitting the app (before `run` or during it) ends the wait at
+once with the same error, and the app's loop still ends as asked. A portal without GlobalShortcuts returns
 `error.GlobalShortcutsUnsupported`. A shortcut's portal id is its trigger
 (`CTRL+ALT+k`), so a binding the person changed in an earlier launch stays
 with the same chord. An Xwayland grab would see keys only while an Xwayland

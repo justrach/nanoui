@@ -454,6 +454,8 @@ pub const App = struct {
     pub fn registerGlobalShortcut(self: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
         if (self.main_thread != std.Thread.getCurrentId()) return error.WrongThread;
         if (self.headless or self.flags.hidden or self.stopping) return error.GlobalShortcutsUnavailable;
+        // A portal bind waits on the person; a quit meanwhile ends the wait.
+        self.global_shortcuts.portal.quitting = &self.stopping;
         return self.global_shortcuts.register(self.gpa, self.shortcut_session, shortcut, callback);
     }
 
