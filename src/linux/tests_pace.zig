@@ -1,6 +1,7 @@
-//! `time_driven` frames on a GTK surface: a spinner keeps the tick
-//! callback (or a 16 ms timeout while the window is hidden), and a pulse
-//! asks again in 1/24 s. Hidden windows, as `tests_window.zig` uses.
+//! `time_driven` frames on a GTK surface. Shown, a spinner keeps the tick
+//! callback and a pulse asks again in 1/24 s (`next_frame.after`, tested
+//! there). Hidden, as these windows are, neither builds anything: the tick
+//! callback waits for the window to show, and GTK runs none till then.
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("../ui/ui.zig");
@@ -32,7 +33,7 @@ const Spinner = struct {
     }
 };
 
-test "a spinning box keeps asking for frames with nothing else moving" {
+test "a hidden spinning box builds nothing, and is owed a frame when shown" {
     const app = try makeApp(testing.allocator);
     defer app.destroy();
     var p: Spinner = .{};
@@ -42,14 +43,15 @@ test "a spinning box keeps asking for frames with nothing else moving" {
     s.frame();
     try testing.expect(s.ctx.time_driven == .fast);
     try testing.expect(!s.ctx.animating);
-    try testing.expect(s.tick != 0 or s.later != 0);
+    try testing.expect(s.tick != 0);
+    try testing.expectEqual(@as(c_uint, 0), s.later);
     const before = p.builds;
     loop.runFor(0.12);
-    try testing.expect(p.builds > before);
-    try testing.expect(s.tick != 0 or s.later != 0);
+    try testing.expectEqual(before, p.builds);
+    try testing.expect(s.tick != 0);
 }
 
-test "a pulse asks for another frame in 1/24 s" {
+test "a hidden pulse sets no timer, and is owed a frame when shown" {
     const Pulse = struct {
         builds: usize = 0,
         fn view(p: *@This(), c: *ui.Context) void {
@@ -67,9 +69,9 @@ test "a pulse asks for another frame in 1/24 s" {
     s.size = .{ .w = 200, .h = 120 };
     s.frame();
     try testing.expect(s.ctx.time_driven == .slow);
-    try testing.expectEqual(@as(c_uint, 0), s.tick);
-    try testing.expect(s.later != 0);
+    try testing.expect(s.tick != 0);
+    try testing.expectEqual(@as(c_uint, 0), s.later);
     const before = p.builds;
     loop.runFor(0.12);
-    try testing.expect(p.builds > before);
+    try testing.expectEqual(before, p.builds);
 }

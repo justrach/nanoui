@@ -22,6 +22,7 @@ const keys_side = @import("surface_keys.zig");
 const theme_side = @import("surface_theme.zig");
 const ctx_mod = @import("../ui/context.zig");
 const clock = @import("../ui/clock.zig");
+const next_frame = @import("../ui/next_frame.zig");
 const Theme = @import("../ui/theme.zig").Theme;
 const Context = ctx_mod.Context;
 const Window = @import("window.zig").Window;
@@ -44,9 +45,11 @@ pub const Surface = struct {
     last_frame_time: f64 = 0,
     start_time: f64,
     tick: c_uint = 0,
+    /// The tick callback is wanted after this frame (`next_frame.after`).
+    ticking: bool = false,
     idle: c_uint = 0,
     close_idle: c_uint = 0,
-    /// A frame asked for later (`frameIn`).
+    /// A frame asked for later (`frameIn`, or a pulse's next).
     later: c_uint = 0,
     theme_override: ?Theme = null,
     /// The theme the view last picked (`c.theme_chosen`); null: the system's.
@@ -175,23 +178,16 @@ pub const Surface = struct {
             if (gtk.v4) gtk.api.gtk_widget_queue_draw(self.area) else gtk.v3.gtk_widget_queue_draw_area(self.area, @intFromFloat(x0), @intFromFloat(y0), @intFromFloat(x1 - x0), @intFromFloat(y1 - y0));
         }
         self.updateCursor();
-        const more = c.animating or r.hot_changed or c.time_driven == .fast;
+        // A hidden window's spin or pulse waits on the tick callback, which
+        // GTK first runs as the window shows again: nothing runs meanwhile.
+        const seen = gtk.api.gtk_widget_is_visible(self.area) != 0;
+        const next = next_frame.after(c.animating or r.hot_changed, c.frame_in, c.time_driven, seen);
+        self.ticking = next == .beat or next_frame.owed(c.time_driven, seen);
         if (self.later != 0) _ = gtk.api.g_source_remove(self.later);
         self.later = 0;
-        if (more and self.tick == 0) {
-            self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
-        }
-        if (!more) {
-            const delay: ?f32 = if (c.frame_in) |s| s else if (c.time_driven == .slow) 1.0 / 24.0 else null;
-            if (delay) |s| {
-                // Something changes now and then: one frame, that much later.
-                self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, s * 1000)), onLater, self);
-            }
-        } else if (c.time_driven == .fast and gtk.api.gtk_widget_is_visible(self.area) == 0) {
-            // A hidden window's tick callback never runs; 16 ms stands in, as
-            // Windows' timer does when the display link isn't there.
-            self.later = gtk.api.g_timeout_add(16, onLater, self);
-        }
+        if (self.ticking and self.tick == 0) self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
+        // Something changes now and then: one frame, that much later.
+        if (next == .later) self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, next.later * 1000)), onLater, self);
         if (self.pending) self.requestFrame();
         if (!c.animating) self.last_frame_time = 0;
     }
@@ -224,7 +220,7 @@ pub const Surface = struct {
     fn onTick(_: *gtk.Widget, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int {
         const self: *Surface = @ptrCast(@alignCast(data));
         self.frame();
-        if (self.ctx.animating or self.ctx.time_driven == .fast) return 1;
+        if (self.ticking) return 1;
         self.tick = 0;
         return 0;
     }

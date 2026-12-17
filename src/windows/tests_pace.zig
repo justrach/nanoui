@@ -129,7 +129,10 @@ const Spinner = struct {
     }
 };
 
-test "a spinning box keeps the beat with nothing else moving" {
+// Shown, a spinner keeps the beat and a pulse asks again in 1/24 s
+// (`next_frame.after`, tested there). These windows are hidden, as every
+// test's is: neither builds anything until the window shows.
+test "a hidden spinning box keeps no beat and builds nothing" {
     const gpa = testing.allocator;
     const app = try makeApp(gpa);
     defer app.destroy();
@@ -140,16 +143,13 @@ test "a spinning box keeps the beat with nothing else moving" {
     s.frame();
     try testing.expect(s.ctx.time_driven == .fast);
     try testing.expect(!s.ctx.animating);
-    if (s.vclock == null) return error.SkipZigTest;
-    try testing.expect(s.ticking);
+    try testing.expect(!s.ticking);
     const before = s.frames;
-    loop.runFor(0.25);
-    const during = s.frames - before;
-    try testing.expect(during >= 4 and during < 250);
-    try testing.expect(s.ticking);
+    loop.runFor(0.15);
+    try testing.expectEqual(before, s.frames);
 }
 
-test "a pulse asks for another frame in 1/24 s" {
+test "a hidden pulse sets no timer and builds nothing" {
     const Pulse = struct {
         fn view(_: *@This(), c: *ui.Context) void {
             const d = ui.div(c).w(16).h(16).bg(c.theme.accent);
@@ -169,5 +169,5 @@ test "a pulse asks for another frame in 1/24 s" {
     try testing.expect(!s.ticking);
     const before = s.frames;
     loop.runFor(0.15);
-    try testing.expect(s.frames > before);
+    try testing.expectEqual(before, s.frames);
 }

@@ -388,6 +388,7 @@ test {
     _ = @import("apple_window_timer.zig");
     _ = @import("tests_mac_keys.zig");
     _ = @import("tests_mac_layout.zig");
+    _ = @import("tests_mac_spin.zig");
     _ = @import("tests_mac_a11y.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");
