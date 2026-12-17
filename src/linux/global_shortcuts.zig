@@ -139,9 +139,16 @@ fn installHandler() void {
     handler_installed = true;
 }
 
+/// Puts the previous handler back once no connection of ours is open, if
+/// ours is still on top. If a handler set later (one that may chain to
+/// ours) is on top, it stays, and ours keeps passing other displays' errors on.
 fn restoreHandler() void {
     if (!handler_installed or anyTracked()) return;
-    _ = api.XSetErrorHandler(previous_handler);
+    const top = api.XSetErrorHandler(previous_handler);
+    if (top != @as(ErrorHandler, onError)) {
+        _ = api.XSetErrorHandler(top);
+        return;
+    }
     previous_handler = null;
     handler_installed = false;
 }
@@ -265,7 +272,10 @@ pub const Registry = struct {
         if (!load()) return error.GlobalShortcutsUnsupported;
         const d = api.XOpenDisplay(null) orelse return error.GlobalShortcutsUnsupported;
         errdefer _ = api.XCloseDisplay(d);
-        r.watch = try fdwatch.readable(api.XConnectionNumber(d), r, onReadable);
+        r.watch = fdwatch.readable(api.XConnectionNumber(d), r, onReadable) catch |e| switch (e) {
+            error.GtkMissing => return error.GlobalShortcutsUnsupported,
+            else => |other| return other,
+        };
         errdefer r.watch.?.cancel();
         // Repeats arrive as presses alone, so a held chord calls once.
         _ = api.XkbSetDetectableAutoRepeat(d, 1, null);
@@ -388,6 +398,56 @@ test "Linux global shortcuts grab on X11, collide across connections and call on
     owner_live = false;
     const third = try other.register(gpa, .x11, chord, cb);
     other.unregister(third);
+}
+
+test "Linux global shortcuts chain Xlib's error handler: another display's errors reach its own" {
+    const testing = std.testing;
+    const display = std.c.getenv("DISPLAY") orelse return error.SkipZigTest;
+    if (std.mem.span(display).len == 0 or !load()) return error.SkipZigTest;
+    const Theirs = struct {
+        var errors: usize = 0;
+        fn on(_: *Display, _: *ErrorEvent) callconv(.c) c_int {
+            errors += 1;
+            return 0;
+        }
+    };
+    const nop = struct {
+        fn f(_: ?*anyopaque) void {}
+    }.f;
+    const gpa = testing.allocator;
+    // As GDK does: a handler of its own, then its own connection.
+    const before = api.XSetErrorHandler(Theirs.on);
+    defer _ = api.XSetErrorHandler(before);
+    const gdk = api.XOpenDisplay(null) orelse return error.NoDisplay;
+    defer _ = api.XCloseDisplay(gdk);
+    const gdk_root = api.XDefaultRootWindow(gdk);
+
+    // Theirs holds a chord: our grab fails on our connection, and theirs isn't told.
+    const taken: Shortcut = .{ .key = Shortcut.f(11), .ctrl = true, .alt = true, .shift = true };
+    const taken_chord = model.x11Chord(taken).?;
+    const taken_code = api.XKeysymToKeycode(gdk, taken_chord.keysym);
+    _ = api.XGrabKey(gdk, taken_code, taken_chord.modifiers, gdk_root, 0, grab_mode_async, grab_mode_async);
+    _ = api.XSync(gdk, 0);
+    var r: Registry = .{};
+    var live = true;
+    defer if (live) r.deinit(gpa);
+    try testing.expectError(error.ShortcutUnavailable, r.register(gpa, .x11, taken, .{ .func = nop }));
+    try testing.expectEqual(@as(usize, 0), Theirs.errors);
+
+    // We hold one: their failed grab is their error, passed on to their handler.
+    const ours_reg = try r.register(gpa, .x11, .{ .key = Shortcut.f(12), .ctrl = true, .alt = true, .shift = true }, .{ .func = nop });
+    const entry = r.entries.get(ours_reg.id).?;
+    _ = api.XGrabKey(gdk, entry.keycode, entry.modifiers, gdk_root, 0, grab_mode_async, grab_mode_async);
+    _ = api.XSync(gdk, 0);
+    try testing.expectEqual(@as(usize, 1), Theirs.errors);
+
+    // Our last connection closed, theirs is the process's handler again.
+    r.deinit(gpa);
+    live = false;
+    const top = api.XSetErrorHandler(Theirs.on);
+    try testing.expect(top == @as(ErrorHandler, Theirs.on));
+    _ = api.XUngrabKey(gdk, taken_code, taken_chord.modifiers, gdk_root);
+    _ = api.XSync(gdk, 0);
 }
 
 test "Linux global shortcuts are made and released only on the app's thread" {
