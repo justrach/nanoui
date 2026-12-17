@@ -82,21 +82,40 @@ content is laid out outside the owner's normal flow. `Tester.hoverText`,
 
 ## Global shortcuts
 
-On macOS (Carbon `RegisterEventHotKey`) and Windows (`RegisterHotKey`), call
+On macOS (Carbon `RegisterEventHotKey`), Windows (`RegisterHotKey`) and
+Linux under X11 (`XGrabKey` on the root window), call
 `app.registerGlobalShortcut` on the app/main thread with a qualified
 `ui.Shortcut` and a callback. Use Command (macOS), Control, Alt, or Shift to
 qualify the key. The callback runs on the app/main thread even while the
-application's windows are unfocused. Hidden-mode apps (`--nanoui-hidden`)
-reject registration with `error.GlobalShortcutsUnavailable`; duplicate
-chords or system-reserved chords return `error.ShortcutUnavailable`.
+application's windows are unfocused, once per press. Hidden-mode apps
+(`--nanoui-hidden`) reject registration with
+`error.GlobalShortcutsUnavailable`; duplicate chords or system-reserved
+chords return `error.ShortcutUnavailable`.
 
 Keep the callback context alive until `app.unregisterGlobalShortcut` or
 until the app is destroyed (which automatically unregisters remaining chords),
 and retain an in-window route to the same action.
 
-Linux (GTK / Wayland portals), iOS, and Android do not expose a uniform
-window-independent global hotkey API and return
-`error.GlobalShortcutsUnsupported`.
+On Linux the session decides. With `WAYLAND_DISPLAY` set, keys are bound
+through the XDG GlobalShortcuts portal (`CreateSession`, `BindShortcuts`,
+`Activated`): the compositor may ask the person to confirm the chord, then
+calls the callback once per press. Registration waits for that answer on a
+nested run of GLib's loop (windows keep drawing and handling input), for two
+minutes at most; a refusal, no answer, or a portal that binds something else
+returns `error.ShortcutUnavailable`, and a second registration made while one
+waits does too. Quitting the app (before `run` or during it) ends the wait at
+once with the same error, and the app's loop still ends as asked. A portal without GlobalShortcuts returns
+`error.GlobalShortcutsUnsupported`. A shortcut's portal id is its trigger
+(`CTRL+ALT+k`), so a binding the person changed in an earlier launch stays
+with the same chord. An Xwayland grab would see keys only while an Xwayland
+window has focus, so it is never used. Otherwise `DISPLAY`
+names the X server: nanoui opens a connection of its own with libX11
+(loaded at run time, as GTK is), grabs the chord with and without CapsLock
+and NumLock, and reads its events on GLib's main loop, before any window.
+Xlib errors from that connection are handled on that `Display*` only, so
+GDK's handler still sees its own. Without the portal, libX11, or a display,
+registration returns `error.GlobalShortcutsUnsupported`. iOS and Android
+have no system-wide hotkeys and return `error.GlobalShortcutsUnsupported`.
 
 ## Windows UI Automation
 

@@ -34,7 +34,7 @@ records whether the behavior actually works.
 | Android `glyph_fallback` hooks | n/a | n/a | n/a | n/a | yes | yes | |
 | `PageOptions.ipc_policy` | yes | yes | yes | yes | n/a | n/a | |
 | `Page.startFileDrag` | yes | stub | yes | yes | n/a | n/a | iOS has no prepared-file drag session |
-| `App.registerGlobalShortcut` | yes | stub | stub | yes | stub | n/a | #502 (Linux); iOS and Android have no such API |
+| `App.registerGlobalShortcut` | yes | stub | yes | yes | stub | n/a | #502 (iOS, Android); they have no such API |
 | the host's spell checker marks focused text | yes | no | no | no | no | no | only macOS's checker is wired |
 
 Not in the table (host-independent, checked by tests):

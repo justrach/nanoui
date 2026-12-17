@@ -46,7 +46,7 @@ pub const StubFile = struct {
 };
 
 pub const stub_files = [_]StubFile{
-    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "Linux; iOS/Android share the file because they have no OS global shortcut API" },
+    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "iOS and Android have no OS global shortcut API" },
 };
 
 pub const features = [_]Feature{
@@ -216,16 +216,17 @@ pub const features = [_]Feature{
     .{
         .name = "App.registerGlobalShortcut",
         .issue = 502,
-        .why = "Linux is to do; iOS and Android give apps no system-wide shortcuts",
+        .why = "iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,
         .ios = .stub,
-        .linux = .stub,
+        .linux = .yes,
         .windows = .yes,
         .android = .stub,
         .evidence = &.{
             .{ .path = "src/global_shortcuts_mac.zig", .needle = "pub fn register", .want = .present },
             .{ .path = "src/windows/global_shortcuts.zig", .needle = "pub fn register", .want = .present },
-            .{ .path = "src/linux/app.zig", .needle = "global_shortcuts_stub", .want = .present },
+            .{ .path = "src/linux/global_shortcuts.zig", .needle = "pub fn register", .want = .present },
+            .{ .path = "src/linux/app.zig", .needle = "global_shortcuts_stub", .want = .absent },
             .{ .path = "src/ios/app.zig", .needle = "global_shortcuts_stub", .want = .present },
             .{ .path = "src/android/app.zig", .needle = "global_shortcuts_stub", .want = .present },
         },
