@@ -43,8 +43,8 @@ by hosts:
   nodes in the app's provider (nanoui ships no Java; see `docs/android.md`).
   `Action.set_selection` may name a `paragraph` id; that becomes
   `Input.a11y_select` for the editor's next frame.
-- **Windows TextPattern** over a published document is not wired yet; it
-  can reuse range geometry once #519 lands.
+- **Windows TextPattern** over a published document is not wired yet; range
+  geometry (`access_range`) is already used for focused text.
 
 Traversal (`character`, `word`, `line`, `paragraph`) is platform-free in
 `src/ui/access_document.zig`.
