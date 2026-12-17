@@ -9,19 +9,20 @@
 //! realizes and lays the window out, so nanoui empties it again after GTK,
 //! each time. Both reach X11 (the Shape extension) and Wayland alike.
 //!
-//! On X11 the states are asked again every time the window is shown.
+//! On X11 the states are asked again every time the window is shown, and
+//! by client message each time a window manager takes the shown window on
+//! (it writes `WM_STATE`): a manager drops a message about a window it
+//! doesn't hold yet, and one still letting go of a window that was hidden
+//! and shown at once (Openbox) clears the state written for the new show,
+//! and may take a message meant for the new show before it lets go.
 //!
-//! - GTK 3 takes what it last heard from the window manager as it hides a
+//! - GTK 3 takes what it last heard from the manager as it hides a
 //!   window, and a manager that keeps a sticky window's desktop as a number
 //!   (Awesome) makes it forget the window was sticky: nanoui asks again
-//!   after it hides it, and once more by client message when the server
-//!   says it is mapped again, since a manager still letting go of the
-//!   window it hid (Openbox) may clear the state GTK wrote for the next show.
+//!   after it hides it.
 //! - GTK 4 writes the window's state afresh as it maps it, without them:
 //!   nanoui adds them to the property at once, for a manager that reads it
-//!   as it takes the window on, and asks the manager by client message once
-//!   the server says the window is mapped, which with a manager is after
-//!   the manager has taken it on (a message before that is dropped).
+//!   as it takes the window on.
 //!
 //! A window that asks none of this connects nothing and calls nothing here.
 const std = @import("std");
@@ -36,7 +37,7 @@ pub const Widget = struct {
     /// made for an overlay (`model.wantsLayer`).
     layer: bool = false,
     /// The window is followed: GTK 4's realize, unrealize and map, GTK 3's
-    /// unmap, and on X11 the server's map.
+    /// unmap, and on X11 its `WM_STATE`.
     hooked: bool = false,
     /// GTK 4: the surface whose layouts are followed, while it is realized.
     surface: ?*anyopaque = null,
@@ -44,18 +45,19 @@ pub const Widget = struct {
     /// GTK 4: nanoui emptied the input region, and gives it back to GTK
     /// when clicks should reach the window again.
     region_set: bool = false,
-    /// GTK 4 on X11: the display's raw events are watched, for the map.
+    /// GTK 4 on X11: the display's raw events are watched, for `WM_STATE`.
     display: ?*anyopaque = null,
     xevent_id: c_ulong = 0,
     /// GTK 3 on X11: the same, through GDK's event filter.
     filtered: bool = false,
-    /// GTK 4 on X11: the window manager is still to be asked, once the
-    /// server says the window is mapped.
-    owed: bool = false,
+    /// Above was asked for at some time: shown again, or taken on, the
+    /// window is asked for what `want` says now, either way.
+    above_asked: bool = false,
 };
 
 const Api3 = struct {
     gtk_window_stick: *const fn (w: *gtk.Widget) callconv(.c) void,
+    gtk_widget_get_mapped: *const fn (w: *gtk.Widget) callconv(.c) c_int,
     gtk_widget_input_shape_combine_region: *const fn (w: *gtk.Widget, region: ?*anyopaque) callconv(.c) void,
     cairo_region_create: *const fn () callconv(.c) ?*anyopaque,
     cairo_region_destroy: *const fn (region: ?*anyopaque) callconv(.c) void,
@@ -97,6 +99,7 @@ fn table(comptime T: type, lib: *anyopaque, out: *T) bool {
 pub fn setup(self: *Window, win: *gtk.Widget, options: anytype) void {
     const w = &self.widget;
     w.want = model.Want.of(options);
+    w.above_asked = w.want.always_on_top;
     if (model.wantsLayer(w.want)) w.layer = self.setupLayerShell(win, model.layerFor(w.want, options.x, options.y), true);
     if (w.want.ordinary() or !load()) return;
     warnGaps(w);
@@ -128,14 +131,19 @@ fn warnGaps(w: *const Widget) void {
 /// `Window.setAlwaysOnTop`: as the option, at once or the next time the
 /// window is shown. A layer surface is above already, and stays so.
 pub fn setAbove(self: *Window, on: bool) void {
-    self.widget.want.always_on_top = on;
+    const w = &self.widget;
+    w.want.always_on_top = on;
+    w.above_asked = w.above_asked or on;
     const win = self.gtkwindow orelse return;
-    if (self.widget.layer or !load()) return;
-    warnGaps(&self.widget);
+    if (w.layer or !load()) return;
+    warnGaps(w);
     hook(self, win);
     if (!gtk.v4) return gtk.v3.gtk_window_set_keep_above(win, @intFromBool(on));
-    // Mapped: the window manager holds the window, and its state.
-    if (api4.gtk_widget_get_mapped(win) != 0) if (x11.handle(win)) |h| h.requestStates(on, &.{"_NET_WM_STATE_ABOVE"});
+    // Hidden, the next map writes it; shown, the manager that holds the
+    // window owns its state, and is asked now, and again whenever one
+    // takes the window on (`reconcile`).
+    if (api4.gtk_widget_get_mapped(win) == 0) return;
+    if (x11.handle(win)) |h| h.requestStates(on, &.{"_NET_WM_STATE_ABOVE"});
 }
 
 /// `Window.setIgnoresMouse`: clicks and the pointer go through the window
@@ -231,29 +239,45 @@ fn onLayout(_: *anyopaque, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) v
 
 /// GTK 3 has hidden the window, keeping as its state for the next show
 /// what the window manager last said: what the app asked is asked again.
-/// Mapped (`onFilter3`), GTK asks the manager by client message instead.
 fn onUnmap3(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const self: *Window = @ptrCast(@alignCast(data));
-    const want = self.widget.want;
-    if (want.all_spaces) api3.gtk_window_stick(win);
-    if (want.always_on_top) gtk.v3.gtk_window_set_keep_above(win, 1);
+    ask3(&self.widget, win);
 }
 
-/// GTK 3 on X11: the server has mapped the window, so a window manager
-/// holds it: GTK asks it again, by client message now. Every event passes
-/// on to GDK.
+/// GTK 3 asks for what `want` says: while the window is hidden, for the
+/// next show; while a manager holds it, by client message.
+fn ask3(w: *const Widget, win: *gtk.Widget) void {
+    if (w.want.all_spaces) api3.gtk_window_stick(win);
+    if (w.above_asked) gtk.v3.gtk_window_set_keep_above(win, @intFromBool(w.want.always_on_top));
+}
+
+/// GTK 3 on X11: every raw event passes here on its way to GDK, and on.
 fn onFilter3(xevent: *const anyopaque, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Window = @ptrCast(@alignCast(data));
-    const mapped = x11.mappedWindow(xevent) orelse return 0;
-    const win = self.gtkwindow orelse return 0;
-    const h = x11.handle(win) orelse return 0;
-    if (mapped == h.xid) onUnmap3(win, self);
+    if (taken(self, xevent)) |win| ask3(&self.widget, win);
     return 0;
+}
+
+/// A window manager has just taken the shown window on: it holds it, and
+/// acts on what it is asked from now on. Each time: a manager slow to let
+/// go of the window as it was before a hide may take it on twice.
+fn taken(self: *Window, xevent: *const anyopaque) ?*gtk.Widget {
+    const changed = x11.propertyWindow(xevent) orelse return null;
+    const win = self.gtkwindow orelse return null;
+    if (!mapped(win)) return null;
+    const h = x11.handle(win) orelse return null;
+    if (changed != h.xid or !x11.managedBy(xevent, h)) return null;
+    return win;
+}
+
+fn mapped(win: *gtk.Widget) bool {
+    return if (gtk.v4) api4.gtk_widget_get_mapped(win) != 0 else api3.gtk_widget_get_mapped(win) != 0;
 }
 
 /// GTK 4 has just mapped the window and written its `_NET_WM_STATE` afresh
 /// (`set_initial_hints`), without the states it dropped: they are added
-/// back now, every time it is shown, and the manager asked at the map.
+/// back now, every time it is shown, and asked again when a manager takes
+/// the window on.
 fn onMap(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const self: *Window = @ptrCast(@alignCast(data));
     const w = &self.widget;
@@ -261,28 +285,27 @@ fn onMap(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const states = model.ewmhStates(w.want, .gtk4, .x11, w.layer);
     var buf: [4][*:0]const u8 = undefined;
     h.addStates(states.names(&buf));
-    const all = model.ewmhAllDesktops(w.want, .gtk4, .x11, w.layer);
-    if (all) h.setAllDesktops();
-    w.owed = states.any() or all;
+    if (model.ewmhAllDesktops(w.want, .gtk4, .x11, w.layer)) h.setAllDesktops();
 }
 
-/// GTK 4 on X11: the server has mapped the window, so a window manager
-/// holds it now, and is asked for the states nanoui added.
+/// GTK 4 on X11: every raw event of the display passes here, and on to
+/// GDK (false: not handled).
 fn onXEvent(_: *anyopaque, xevent: *const anyopaque, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Window = @ptrCast(@alignCast(data));
-    const w = &self.widget;
-    if (!w.owed) return 0;
-    const mapped = x11.mappedWindow(xevent) orelse return 0;
-    const win = self.gtkwindow orelse return 0;
-    const h = x11.handle(win) orelse return 0;
-    if (mapped != h.xid) return 0;
-    w.owed = false;
+    const win = taken(self, xevent) orelse return 0;
+    if (x11.handle(win)) |h| reconcile(&self.widget, h);
+    return 0;
+}
+
+/// GTK 4: the window manager that now holds the window is asked for what
+/// `want` says: the states, every desktop, and above taken back if it was
+/// asked for and no longer is (written as GTK mapped it, before a change).
+fn reconcile(w: *const Widget, h: x11.Handle) void {
     const states = model.ewmhStates(w.want, .gtk4, .x11, w.layer);
     var buf: [4][*:0]const u8 = undefined;
     h.requestStates(true, states.names(&buf));
+    if (w.above_asked and !w.want.always_on_top) h.requestStates(false, &.{"_NET_WM_STATE_ABOVE"});
     if (model.ewmhAllDesktops(w.want, .gtk4, .x11, w.layer)) h.requestAllDesktops();
-    // Others' handlers (GDK's) see the event too.
-    return 0;
 }
 
 /// The window is going: nothing of GTK's calls back into it any more.

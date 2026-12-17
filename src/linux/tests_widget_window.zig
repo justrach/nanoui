@@ -5,7 +5,8 @@
 //! CI runs these under Xvfb, with no window manager: they check what a
 //! manager reads as it takes a window on, not what one makes of it. Where a
 //! manager does run (`x11.hasWindowManager`), a change while the window is
-//! shown goes to it as a client message, and comes back in the property.
+//! shown goes to it as a client message, and comes back in the property,
+//! and the window is hidden only once the manager holds it (`settle`).
 //! They need an X display (Wayland, or none, skips them).
 
 const std = @import("std");
@@ -98,6 +99,19 @@ fn expectState(h: x11.Handle, name: [*:0]const u8, want: bool) !void {
     try testing.expect(waitState(h, name, want));
 }
 
+/// With a window manager, until it holds the window (its `WM_STATE` says
+/// shown): a window is hidden after it has settled, as an app's would be.
+fn settle(h: x11.Handle) void {
+    if (!x11.hasWindowManager(h)) return;
+    var spins: usize = 0;
+    while (spins < 200) : (spins += 1) {
+        var buf: [2]u64 = undefined;
+        if (h.readCardinals("WM_STATE", h.atom("WM_STATE"), &buf)) |got| if (got.len >= 1 and got[0] == 1) return;
+        _ = gtk.api.g_main_context_iteration(null, 0);
+        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+    }
+}
+
 /// On every desktop, or not, as nanoui (GTK 4) or GTK 3 wrote it. A
 /// manager that holds the window owns `_NET_WM_DESKTOP` and writes what it
 /// keeps there (Awesome: its tag, for a window made sticky by its state),
@@ -135,6 +149,7 @@ test "an overlay is above, on every desktop, out of the taskbar, unframed and le
     w.setSize(300, 140);
     pump();
     try testing.expectEqual(@as(c_int, 0), try inputRects(h));
+    settle(h);
     w.hide();
     pump();
     w.show();
@@ -190,12 +205,14 @@ test "always_on_top follows setAlwaysOnTop, shown or hidden" {
         try testing.expect(waitState(h, "_NET_WM_STATE_ABOVE", true));
     }
     // Hidden, the change is kept for the next time it is shown.
+    settle(h);
     w.hide();
     pump();
     w.setAlwaysOnTop(false);
     w.show();
     pump();
     try expectState(h, "_NET_WM_STATE_ABOVE", false);
+    settle(h);
     w.hide();
     pump();
     w.setAlwaysOnTop(true);

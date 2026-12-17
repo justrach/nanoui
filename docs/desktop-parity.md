@@ -142,16 +142,22 @@ last later, as on the Mac.
   rewrites the window's `_NET_WM_STATE` every time it maps it. nanoui talks
   to the X server itself (libX11, loaded with `dlopen`): once GTK has
   mapped the window it adds the states to the property, which a window
-  manager reads as it takes the window on, and when the server reports the
-  window mapped (with a manager, after the manager has taken it) it sends
-  the EWMH client messages too. A change while the window is shown is a
-  client message only; the manager owns the state then.
+  manager reads as it takes the window on.
 - **GTK 3** has calls for all of it, but as it hides a window it keeps what
   the manager last reported; a manager that records a sticky window's
   desktop as a number (Awesome) makes it forget the window was sticky.
-  nanoui asks again after each hide, so the next show has it, and by
-  client message once the window is mapped: a manager still letting go of
-  the window it hid (Openbox) can clear what GTK wrote for the next show.
+  nanoui asks again after each hide, so the next show has it.
+- **Asked again once held.** A manager drops a client message about a
+  window it doesn't hold yet, and one still letting go of a window that
+  was hidden and shown at once (Openbox) can clear what was written for
+  the new show. So when the manager writes the window's `WM_STATE` (it has
+  taken the window on), nanoui asks once more by the EWMH client messages,
+  under GTK 3 and 4. A change while the window is shown is a client
+  message only; the manager owns the state then. One race is left: a
+  window hidden while the manager is still taking it on from the last
+  show, and shown again at once, could still come back without a state
+  under Openbox in our runs (Awesome kept it); one hidden after it
+  settled did not.
 - **Window managers decide.** These are requests, and no manager is
   obliged to honor them. Under Awesome and Openbox (tested on Xvfb, GTK 3
   and 4) a window is kept above, on every desktop and out of the task list,

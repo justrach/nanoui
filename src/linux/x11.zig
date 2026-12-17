@@ -111,23 +111,38 @@ pub fn isX11() bool {
     return gdk.g_type_check_instance_is_a(display, gdk.gdk_x11_display_get_type()) != 0;
 }
 
-/// XMapEvent's head: what GDK hands `GdkX11Display::xevent` for a map.
-const MapEvent = extern struct {
+/// XPropertyEvent's head: what GDK hands `GdkX11Display::xevent` (or GTK
+/// 3's filter) for a property change.
+const PropertyEvent = extern struct {
     kind: c_int,
     serial: c_ulong,
     send_event: c_int,
     display: ?*anyopaque,
-    event: Xid,
     window: Xid,
+    atom: Atom,
 };
-const map_notify = 19;
+const property_notify = 28;
 
-/// The window `xevent` (an XEvent, from GDK) says the server has mapped,
-/// if it is a MapNotify: with a window manager, once the manager has taken
-/// the window on and shown it.
-pub fn mappedWindow(xevent: *const anyopaque) ?Xid {
-    const ev: *const MapEvent = @ptrCast(@alignCast(xevent));
-    return if (ev.kind == map_notify) ev.window else null;
+/// The window whose property `xevent` (an XEvent, from GDK) changes, if
+/// it is a PropertyNotify: a cheap look at every event before any other.
+pub fn propertyWindow(xevent: *const anyopaque) ?Xid {
+    const ev: *const PropertyEvent = @ptrCast(@alignCast(xevent));
+    return if (ev.kind == property_notify) ev.window else null;
+}
+
+/// `xevent` (an XEvent, from GDK) changes `h`'s `WM_STATE`, which a window
+/// manager writes as it takes the window on (ICCCM) and clears as it lets
+/// it go, and the manager now holds it, shown or iconic. From then on it
+/// acts on client messages about the window; before, it drops them.
+pub fn managedBy(xevent: *const anyopaque, h: Handle) bool {
+    const ev: *const PropertyEvent = @ptrCast(@alignCast(xevent));
+    if (ev.kind != property_notify or ev.window != h.xid) return false;
+    const wm_state = h.atom("WM_STATE");
+    if (ev.atom != wm_state) return false;
+    var buf: [2]u64 = undefined;
+    const got = h.readCardinals("WM_STATE", wm_state, &buf) orelse return false;
+    // NormalState 1, IconicState 3; WithdrawnState 0 is let go.
+    return got.len >= 1 and (got[0] == 1 or got[0] == 3);
 }
 
 /// GDK's display, for `GdkX11Display::xevent`; null off X11.
