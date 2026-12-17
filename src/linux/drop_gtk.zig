@@ -124,7 +124,7 @@ fn appendGFileUri(gpa: std.mem.Allocator, list: *std.ArrayList([]const u8), file
     const raw = common.g_file_get_uri(file) orelse return;
     defer gtk.api.g_free(raw);
     const slice = std.mem.span(raw);
-    if (!page_drop.startsWithFileScheme(slice) or slice.len <= "file://".len) return;
+    if (!page_drop.isFileUrl(slice)) return;
     const copy = gpa.dupe(u8, slice) catch return;
     list.append(gpa, copy) catch gpa.free(copy);
 }
@@ -136,7 +136,7 @@ pub fn readUrls3(gpa: std.mem.Allocator, sel_data: Obj) []const []const u8 {
         var i: usize = 0;
         while (uris[i]) |p| : (i += 1) {
             const s = std.mem.span(p);
-            if (!page_drop.startsWithFileScheme(s) or s.len <= "file://".len) continue;
+            if (!page_drop.isFileUrl(s)) continue;
             const dup = gpa.dupe(u8, s) catch continue;
             list.append(gpa, dup) catch gpa.free(dup);
         }
