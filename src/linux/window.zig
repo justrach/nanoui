@@ -11,6 +11,8 @@ const Page = @import("../page_webkitgtk.zig").Page;
 const page_request = @import("../page_request.zig");
 const window_types = @import("../window_types.zig");
 const ui = @import("../ui/ui.zig");
+const window_widget = @import("window_widget.zig");
+const widget_model = @import("widget_model.zig");
 
 pub const Asset = window_types.Asset;
 pub const PageOptions = window_types.PageOptions;
@@ -71,6 +73,8 @@ pub const Window = struct {
     title: [256:0]u8 = @splat(0),
     /// The layer-shell namespace, kept alive for the surface's lifetime.
     layer_namespace: [128:0]u8 = @splat(0),
+    /// Above others, on every workspace, letting clicks through.
+    widget: window_widget.Widget = .{},
 
     pub fn create(app: *App, options: Options) !*Window {
         const g = &gtk.api;
@@ -83,8 +87,9 @@ pub const Window = struct {
             .view => |v| self.view = v,
         }
         // A layer surface's library must be in the global scope before GTK 4
-        // is loaded (`gtk.layerShellLib`), so say it before GTK comes up.
-        if (options.layer_shell != null) gtk.wants_layer_shell = true;
+        // is loaded (`gtk.layerShellLib`), so say it before GTK comes up. An
+        // overlay may become one on Wayland (`widget_model.wantsLayer`).
+        if (options.layer_shell != null or widget_model.wantsLayer(.of(options))) gtk.wants_layer_shell = true;
         try app.startGtk(page_options != null);
         if (!app.gui) return self;
         const win = if (gtk.v4) gtk.v4api.gtk_window_new() else gtk.v3.gtk_window_new(0);
@@ -108,13 +113,10 @@ pub const Window = struct {
         if (options.transparent and !options.decorations) self.transparent = @import("transparent.zig").setup(win);
         // Before it is realized too, and only then: the surface is a layer
         // of the desktop, and can't become one after it's on screen.
-        if (options.layer_shell) |ls| self.setupLayerShell(win, ls);
-        // Out of the taskbar and the pager. GTK 4 dropped both hints (on
-        // Wayland, a window can't ask), so there it is a no-op.
-        if (options.skip_taskbar and !gtk.v4) {
-            gtk.v3.gtk_window_set_skip_taskbar_hint(win, 1);
-            gtk.v3.gtk_window_set_skip_pager_hint(win, 1);
-        }
+        if (options.layer_shell) |ls| self.widget.layer = self.setupLayerShell(win, ls, false);
+        // Above others, on every workspace, out of the taskbar, letting
+        // clicks through (`window_widget.zig`): before it is realized too.
+        window_widget.setup(self, win, options);
         gtk.connect(win, "destroy", @ptrCast(&onDestroy), self);
         if (gtk.v4) {
             gtk.connect(win, "close-request", @ptrCast(&onCloseRequest), self);
@@ -146,7 +148,6 @@ pub const Window = struct {
             gtk.v4api.gtk_window_set_child(win, child);
         } else gtk.v3.gtk_container_add(win, child);
         if (options.x != null and options.y != null) self.setPosition(options.x.?, options.y.?) else self.center();
-        if (options.always_on_top) self.setAlwaysOnTop(true);
         if (options.opacity < 1) self.setOpacity(options.opacity);
         if (!app.flags.hidden and options.visible) self.show();
         return self;
@@ -155,20 +156,22 @@ pub const Window = struct {
     /// Turns `win` into a Wayland layer surface, before anything realizes it:
     /// a panel or launcher of the desktop rather than a window among windows.
     /// Only where gtk4-layer-shell and the protocol are there; else the
-    /// window stays ordinary, and a warning says what was missing.
-    fn setupLayerShell(self: *Window, win: *gtk.Widget, ls: window_types.LayerShell) void {
+    /// window stays ordinary, and a warning says what was missing (unless
+    /// `quiet`: an overlay that would have been one, which says it itself).
+    /// Whether it became one.
+    pub fn setupLayerShell(self: *Window, win: *gtk.Widget, ls: window_types.LayerShell, quiet: bool) bool {
         if (!gtk.v4) {
-            std.log.warn("nanoui: layer_shell needs GTK 4 and gtk4-layer-shell; this window is ordinary", .{});
-            return;
+            if (!quiet) std.log.warn("nanoui: layer_shell needs GTK 4 and gtk4-layer-shell; this window is ordinary", .{});
+            return false;
         }
         if (!gtk.loadLayerShell()) {
-            std.log.warn("nanoui: no gtk4-layer-shell here; this window is ordinary", .{});
-            return;
+            if (!quiet) std.log.warn("nanoui: no gtk4-layer-shell here; this window is ordinary", .{});
+            return false;
         }
         const l = &gtk.layer_shell;
         if (l.gtk_layer_is_supported() == 0) {
-            std.log.warn("nanoui: no layer-shell protocol on this session (Wayland only); this window is ordinary", .{});
-            return;
+            if (!quiet) std.log.warn("nanoui: no layer-shell protocol on this session (Wayland only); this window is ordinary", .{});
+            return false;
         }
         const n = @min(ls.namespace.len, self.layer_namespace.len - 1);
         @memcpy(self.layer_namespace[0..n], ls.namespace[0..n]);
@@ -197,6 +200,7 @@ pub const Window = struct {
             .exclusive => gtk.keyboard_exclusive,
             .on_demand => gtk.keyboard_on_demand,
         });
+        return true;
     }
 
     fn onCloseRequest(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) c_int {
@@ -223,6 +227,7 @@ pub const Window = struct {
         if (self.closed) return;
         self.closed = true;
         self.drag.detach();
+        window_widget.detach(self);
         // GTK 4 has already let go of the buttons: `on_close` may still call
         // `setResizable` or `setFullScreen`, which must not reach them.
         if (self.controls) |*controls| controls.stop();
@@ -330,9 +335,17 @@ pub const Window = struct {
         if (self.controls) |*controls| controls.update(self);
     }
 
+    /// Kept above other windows: GTK 3's keep-above, or on X11 under GTK 4
+    /// the EWMH state GTK 4 dropped (`window_widget.zig`). Wayland can't
+    /// ask, except as a layer surface, which is above already.
     pub fn setAlwaysOnTop(self: *Window, on: bool) void {
-        const win = self.gtkwindow orelse return;
-        if (!gtk.v4) gtk.v3.gtk_window_set_keep_above(win, @intFromBool(on));
+        window_widget.setAbove(self, on);
+    }
+
+    /// Clicks and the pointer pass through the window to what is behind
+    /// it (an empty input region), on X11 and Wayland alike.
+    pub fn setIgnoresMouse(self: *Window, on: bool) void {
+        window_widget.setClickThrough(self, on);
     }
 
     /// Windows 11's materials are the DWM's; GTK has no counterpart, so this
