@@ -261,6 +261,9 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.
     _ = @import("linux/renderer.zig");
+    // Linux widget-style windows (above, every workspace, click-through):
+    // what each toolkit and session is asked, platform-free.
+    _ = @import("linux/widget_model.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
     _ = @import("android/ui_jobs.zig");
