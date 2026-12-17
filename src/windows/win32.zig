@@ -4,7 +4,7 @@
 const std = @import("std");
 
 pub const HWND = *opaque {};
-/// A dropped-files list (`WM_DROPFILES.wParam`), freed with `DragFinish`.
+/// A file list. WM_DROPFILES transfers ownership; the clipboard only lends it.
 pub const HDROP = *opaque {};
 pub const HINSTANCE = *opaque {};
 pub const HDC = *opaque {};
