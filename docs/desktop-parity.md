@@ -117,3 +117,60 @@ Automation on the window's UI thread (`UseComThreading | ServerSideProvider`):
   Range step actions are checked against the latest tree and rejected with
   disabled or element-not-available statuses if the element is disabled,
   removed, or its window has closed.
+
+## Widget-style windows on Linux
+
+An overlay (a voice assistant's bubble, a clean feed on a second display)
+asks for `always_on_top`, `all_spaces`, `decorations = false` and
+`ignores_mouse`; `skip_taskbar` keeps it out of the task list.
+`Window.setAlwaysOnTop` and `Window.setIgnoresMouse` change the first and
+last later, as on the Mac.
+
+| | X11, GTK 3 | X11, GTK 4 | Wayland |
+| --- | --- | --- | --- |
+| `ignores_mouse` | empty input shape | empty input region | empty input region |
+| `always_on_top` | `_NET_WM_STATE_ABOVE` (GTK) | `_NET_WM_STATE_ABOVE` (nanoui) | layer surface only |
+| `all_spaces` | sticky, `_NET_WM_DESKTOP` all (GTK) | the same (nanoui) | layer surface only |
+| `skip_taskbar` | skip-taskbar, skip-pager (GTK) | the same (nanoui) | not possible |
+| `decorations = false` | Motif hints (GTK) | Motif hints (GTK) | no client-side frame |
+
+- **Click-through** is an empty input region, which X11 (the Shape
+  extension) and Wayland both honor. It is set again after GTK's own
+  region (GTK 4 sets one around a decorated window's shadow as it lays the
+  window out), so it survives resizing and hiding and showing.
+- **GTK 4 on X11** dropped keep-above, stick and the skip hints, and
+  rewrites the window's `_NET_WM_STATE` every time it maps it. nanoui talks
+  to the X server itself (libX11, loaded with `dlopen`): once GTK has
+  mapped the window it adds the states to the property, which a window
+  manager reads as it takes the window on, and when the server reports the
+  window mapped (with a manager, after the manager has taken it) it sends
+  the EWMH client messages too. A change while the window is shown is a
+  client message only; the manager owns the state then.
+- **GTK 3** has calls for all of it, but as it hides a window it keeps what
+  the manager last reported; a manager that records a sticky window's
+  desktop as a number (Awesome) makes it forget the window was sticky.
+  nanoui asks again after each hide, so the next show has it, and by
+  client message once the window is mapped: a manager still letting go of
+  the window it hid (Openbox) can clear what GTK wrote for the next show.
+- **Window managers decide.** These are requests, and no manager is
+  obliged to honor them. Under Awesome and Openbox (tested on Xvfb, GTK 3
+  and 4) a window is kept above, on every desktop and out of the task list,
+  shown and shown again. A tiling manager may still draw its own border
+  around a window that asked for no decorations (Awesome's comes from its
+  theme, whatever the Motif hints say), and may tile it: a fixed-size
+  window (`resizable = false`) floats in Awesome by default, and a rule in
+  the manager's configuration removes its border. nanoui does not make the
+  window override-redirect, which would take it from the manager
+  altogether: it could then never take the keyboard, could be stacked
+  under a window the manager raises, and could not change back.
+- **Wayland** gives a window no way to ask to stay above others, be on
+  every workspace, or leave the task list: xdg-shell has no such request,
+  and the compositor decides. A layer surface is above ordinary windows and
+  on every workspace, so a window that asks for `always_on_top` and
+  `all_spaces` with `decorations = false` becomes one (in the overlay
+  layer, at `x`, `y` from the output's top left when both are given,
+  centered otherwise, taking no keyboard when it ignores the mouse) where
+  GTK 4, gtk4-layer-shell and the compositor's layer-shell protocol are
+  there (`Options.layer_shell` for anything else). GNOME's compositor has
+  no layer-shell protocol; there, and on GTK 3, the window stays ordinary
+  and a warning says what was left to the compositor.

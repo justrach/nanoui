@@ -36,6 +36,13 @@ records whether the behavior actually works.
 | `Page.startFileDrag` | yes | stub | yes | yes | n/a | n/a | iOS has no prepared-file drag session |
 | `App.registerGlobalShortcut` | yes | stub | stub | yes | stub | n/a | #502 (Linux); iOS and Android have no such API |
 | the host's spell checker marks focused text | yes | no | no | no | no | no | only macOS's checker is wired |
+| `Options.ignores_mouse` lets clicks through | yes | n/a | yes | no | n/a | n/a | Windows is not wired yet |
+| `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface |
+| `Options.all_spaces` shows it on every workspace | yes | n/a | yes | no | n/a | n/a | Windows has no public call; Wayland: only as a layer surface |
+
+What Linux asks of GTK, the X server or the compositor for the last three,
+and what a window manager may still decide, is in
+[desktop-parity.md](desktop-parity.md#widget-style-windows-on-linux).
 
 Not in the table (host-independent, checked by tests):
 
