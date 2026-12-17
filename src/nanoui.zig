@@ -366,6 +366,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
         _ = @import("windows/clipboard_image.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_clipboard.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // X11 grabs: collisions, once per press, release on teardown (Xvfb in CI).
