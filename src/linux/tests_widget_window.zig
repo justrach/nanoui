@@ -237,3 +237,37 @@ test "an ordinary window is left as it was" {
     try expectAllDesktops(h, false);
     try testing.expectEqual(@as(c_int, 1), try inputRects(h));
 }
+
+test "GDK's error traps and the global shortcuts' handler leave each other's errors alone" {
+    if (!gtk.ready() or !x11.isX11()) return error.SkipZigTest;
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var p: Page = .{};
+    const w = try app.newWindow(.{ .title = "traps", .width = 200, .height = 100, .visible = false, .always_on_top = true, .content = .{ .view = .init(&p, Page.view) } });
+    w.show();
+    const h = try handleOf(w);
+    const nop = struct {
+        fn f(_: ?*anyopaque) void {}
+    }.f;
+    const Shortcut = @import("../ui/input.zig").Shortcut;
+    // Our connection is open, and its Xlib handler on top of GDK's.
+    const chord: Shortcut = .{ .key = Shortcut.f(9), .ctrl = true, .alt = true, .shift = true };
+    const reg = &app.global_shortcuts;
+    _ = reg.register(testing.allocator, .x11, chord, .{ .func = nop }) catch |e| switch (e) {
+        error.GlobalShortcutsUnsupported => return error.SkipZigTest,
+        else => return e,
+    };
+    defer reg.deinit(testing.allocator);
+    // A grab that fails on our connection is ours: GDK is not told, or it would abort.
+    try testing.expectError(error.ShortcutUnavailable, reg.register(testing.allocator, .x11, chord, .{ .func = nop }));
+    _ = h.atom("_NET_WM_STATE");
+    // A request GDK trapped, for a window that is gone, fails on GDK's
+    // connection and is ignored there, though our handler is on top.
+    const gone: x11.Handle = .{ .display = h.display, .dpy = h.dpy, .xid = 0x7ffffff0 };
+    gone.requestAllDesktops();
+    gone.setAllDesktops();
+    _ = h.atom("_NET_WM_STATE");
+    pump();
+    // Still standing, and the window is still ours.
+    try expectState(h, "_NET_WM_STATE_ABOVE", true);
+}
