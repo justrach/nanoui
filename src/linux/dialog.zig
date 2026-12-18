@@ -20,6 +20,8 @@ pub const PromptResult = dialog_types.PromptResult;
 pub const OpenCallback = dialog_types.OpenCallback;
 pub const SaveCallback = dialog_types.SaveCallback;
 pub const PromptCallback = dialog_types.PromptCallback;
+pub const MessageSheetResult = dialog_types.MessageSheetResult;
+pub const MessageCallback = dialog_types.MessageCallback;
 
 fn z(buf: []u8, s: []const u8) [*:0]const u8 {
     const n = @min(s.len, buf.len - 1);
