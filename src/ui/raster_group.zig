@@ -125,7 +125,7 @@ fn composite(
             if (s[3] == 0) continue;
             const local = raster.unmatrix(end_inst, wx, wy);
             const fade = scroll_fade.alpha(end_inst.border_color, local[1]);
-            const k = alpha * fade * raster.clipCover(end_inst, wx, wy, inv) / 255.0;
+            const k = alpha * fade * raster.clipAndPulse(end_inst, wx, wy, inv) / 255.0;
             const r: f32 = @floatFromInt(s[2]);
             const g: f32 = @floatFromInt(s[1]);
             const bl: f32 = @floatFromInt(s[0]);

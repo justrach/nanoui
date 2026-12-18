@@ -362,7 +362,7 @@ Android's SDK and NDK). On a Mac, `zig build -Dtarget=x86_64-linux-gnu` or
 | menus | the menu bar | a keyboard's shortcuts | a keyboard's shortcuts | accelerators | accelerators |
 | HTTP (`nanoui.http`) | NSURLSession | NSURLSession | http-zig, names looked up by Android | [http-zig](https://github.com/justrach/http-zig): HTTP/2 over TLS, a thread per request | the same |
 | input methods that compose text | NSTextInputClient: marked text, the text around the caret, the edit menu | UITextInput: marked text (pinyin), autocorrect, ⌘C ⌘X ⌘V | not yet: a software keyboard types keys | GTK's input method, its preedit | not yet: only what arrives as `WM_CHAR` |
-| accessibility | VoiceOver: the same tree as iOS (`ui.access`): controls, text, headings, boxes that take clicks, `nanoui.kit`; announcements, Increase Contrast | VoiceOver: controls, text, headings, boxes that take clicks (`ui.access`); Dynamic Type, Increase Contrast | not yet | not yet | not yet |
+| accessibility | VoiceOver: the same tree as iOS (`ui.access`): controls, text, headings, boxes that take clicks, `nanoui.kit`; announcements, Increase Contrast | VoiceOver: controls, text, headings, boxes that take clicks (`ui.access`); Dynamic Type, Increase Contrast | not yet | not yet | Narrator: controls, text and text fields, boxes that take clicks (`ui.access`); announcements |
 
 The CPU renderer matches the Metal one pixel for pixel, and a test compares
 them; others compare the OpenGL renderer with the CPU one, with OpenGL 3.3
@@ -383,6 +383,8 @@ surface — a panel, a bar or a launcher, in a layer above (or below) them,
 placed by its anchors — through gtk4-layer-shell, installed separately,
 which nanoui loads ahead of GTK 4 so the library's libwayland shim is the
 one the symbol lookups find (`Options.layer_shell`, `src/linux/gtk.zig`).
+Overlays (`always_on_top`, `all_spaces`, `ignores_mouse`) work on X11 under
+GTK 3 and 4, and on Wayland as far as the compositor allows: [desktop-parity.md](docs/desktop-parity.md#widget-style-windows-on-linux).
 On Windows, frames reach the screen through a Direct3D 11 device (hardware, else WARP)
 and a flip-sequential swap chain, so resizing stays smooth and content
 stays anchored (`src/windows/d3d.zig`).
@@ -564,7 +566,7 @@ sh tools/version.sh 0.2.1                                             # set the 
 
 To release, set the version, commit, and push its tag (`git tag v0.2.1 && git push origin v0.2.1`). The release workflow checks that the tag matches `build.zig.zon`, runs the tests, and opens the GitHub release. Rules for working here, by hand or with an agent, are in [AGENTS.md](AGENTS.md).
 
-nanoui is a subset of what full frameworks offer. Pages work on macOS, Windows and Linux so far, accessibility is only on iOS and macOS's built-in controls, there are no notifications, channels or plugins yet, and bundling is only for iOS and Android. Apps update themselves from GitHub releases on macOS, even restarting unseen (`nanoui.Updater`). Bound methods run on the main thread.
+nanoui is a subset of what full frameworks offer. Pages work on macOS, Windows and Linux so far, accessibility is on macOS, iOS and Windows (Linux has no AT-SPI path yet), there are no notifications, channels or plugins yet, and bundling is only for iOS and Android. Apps update themselves from GitHub releases on macOS, even restarting unseen (`nanoui.Updater`). Bound methods run on the main thread.
 
 ## License
 

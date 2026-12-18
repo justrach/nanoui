@@ -191,7 +191,9 @@ export fn nanoui_web_snapshot() usize {
     }
     pictures.textures = s.ctx.textures.items;
     pictures.gradients = s.ctx.gradients.items;
-    @import("../ui/raster.zig").draw(snapshot.?, s.instances.items, s.text.atlas.mask(), pictures, s.scale, s.theme.background);
+    const raster = @import("../ui/raster.zig");
+    raster.time = @floatCast(s.ctx.time);
+    raster.draw(snapshot.?, s.instances.items, s.text.atlas.mask(), pictures, s.scale, s.theme.background);
     return @intFromPtr(pixels.ptr);
 }
 

@@ -23,19 +23,26 @@ records whether the behavior actually works.
 | Feature | macOS | iOS | Linux | Windows | Android | Web | Open gap |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `App.Options.on_open_urls` | yes | yes | yes | yes | no | n/a | #490 |
-| `time_driven` pacing | yes | no | no | no | no | yes | #489 |
-| shader applies `spin` from time | yes | yes | yes | no | yes | yes | #489 |
+| `time_driven` pacing | yes | yes | yes | yes | yes | yes | |
+| shader applies `spin` from time | yes | yes | yes | yes | yes | yes | |
 | `ui.access.announce` reaches the OS | yes | yes | no | yes | yes | yes | no AT-SPI provider on Linux |
 | UIA text range line rectangles | n/a | n/a | n/a | yes | n/a | n/a | |
-| UIA spelling annotations on text ranges | n/a | n/a | n/a | no | n/a | n/a | #492 |
+| UIA spelling annotations on text ranges | n/a | n/a | n/a | yes | n/a | n/a | |
 | `access.document` reaches the host | no | no | no | no | yes | no | only Android's `Snapshot` carries documents |
-| Android IME selection range | n/a | n/a | n/a | n/a | no | n/a | #494 |
+| Android IME selection range | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android keyboard after window focus | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android `glyph_fallback` hooks | n/a | n/a | n/a | n/a | yes | yes | |
 | `PageOptions.ipc_policy` | yes | yes | yes | yes | n/a | n/a | |
 | `Page.startFileDrag` | yes | stub | yes | yes | n/a | n/a | iOS has no prepared-file drag session |
-| `App.registerGlobalShortcut` | yes | stub | stub | yes | stub | n/a | #502 (Linux); iOS and Android have no such API |
+| `App.registerGlobalShortcut` | yes | stub | yes | yes | stub | n/a | #502 (iOS, Android); they have no such API |
 | the host's spell checker marks focused text | yes | no | no | no | no | no | only macOS's checker is wired |
+| `Options.ignores_mouse` lets clicks through | yes | n/a | yes | no | n/a | n/a | Windows is not wired yet |
+| `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface |
+| `Options.all_spaces` shows it on every workspace | yes | n/a | yes | no | n/a | n/a | Windows has no public call; Wayland: only as a layer surface |
+
+What Linux asks of GTK, the X server or the compositor for the last three,
+and what a window manager may still decide, is in
+[desktop-parity.md](desktop-parity.md#widget-style-windows-on-linux).
 
 Not in the table (host-independent, checked by tests):
 

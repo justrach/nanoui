@@ -43,8 +43,8 @@ by hosts:
   nodes in the app's provider (nanoui ships no Java; see `docs/android.md`).
   `Action.set_selection` may name a `paragraph` id; that becomes
   `Input.a11y_select` for the editor's next frame.
-- **Windows TextPattern** over a published document is not wired yet; it
-  can reuse range geometry once #519 lands.
+- **Windows TextPattern** over a published document is not wired yet; range
+  geometry (`access_range`) is already used for focused text.
 
 Traversal (`character`, `word`, `line`, `paragraph`) is platform-free in
 `src/ui/access_document.zig`.
@@ -110,9 +110,7 @@ one rectangle per visual line the UTF-8 byte range covers, in view points.
 returns these rectangles in screen pixels, cut to the element's visible box
 (lines scrolled out of view are left out). For an element that is not
 focused it returns the element's bounds. Password fields report the caret
-or the whole selection, not their characters' places. Still to come on
-Windows: spelling-error annotations, and per-range text attributes (UIA's
-mixed value) for custom editors.
+or the whole selection, not their characters' places.
 
 ### Scrolling a range into view
 
@@ -148,9 +146,13 @@ in one style, so these hold for every range of it.
   fields have no read-only or disabled state, so they are always editable.
 - It returns null for an element that is not the focused text.
 
-There is no source of per-range styles yet: built-in fields have one style,
-and a custom editor has no way to publish runs. When one does, a range over
-several of them reports UIA's mixed value.
+A custom editor that draws its text in more than one style tells its runs
+through `services.style_run`: given a byte, the run in one style that holds
+it, and that style. `access_range.runs(c, element_id, range)` walks a range
+in those runs, cut to it (a field's whole range is one run), and
+`access_range.attributesAt(c, element_id, offset, name_buf)` gives the
+attributes at one byte. An answer that does not hold the byte asked about
+is left for `FocusedText.style`.
 
 **Windows (UI Automation):** `ITextRangeProvider::GetAttributeValue`
 answers `UIA_FontNameAttributeId` (a BSTR), `UIA_FontSizeAttributeId` (in
@@ -158,10 +160,34 @@ typographic points: view points are 1/96 inch on Windows, so 14 is 10.5),
 `UIA_FontWeightAttributeId`, `UIA_IsItalicAttributeId`,
 `UIA_ForegroundColorAttributeId` (a COLORREF, 0x00BBGGRR) and
 `UIA_IsReadOnlyAttributeId` (also true where the Value pattern is
-read-only). Any other attribute, and any but read-only for text that is not
-focused, is `UiaGetReservedNotSupportedValue`'s object.
-`FindAttribute` returns the whole range when the attribute has the value
-over it, and no range otherwise (nor for an empty range).
+read-only). A font attribute that differs between the range's runs is
+`UiaGetReservedMixedAttributeValue`'s object. Any other attribute, and any
+but read-only for text that is not focused, is
+`UiaGetReservedNotSupportedValue`'s object. `FindAttribute` returns the
+first run (or searching backward the last) where the attribute has the
+value, adjacent runs that share it together, and no range when none has
+it (nor for an empty range).
+
+### Spelling
+
+`access_range.spelling(c, element_id, range)` says how much of a range of
+the focused text is misspelled, by its misspellings
+(`FocusedText.misspellings`, none of a password's): `all`, `none`, or
+`mixed` when part of it is. An empty range is misspelled inside a
+misspelled word. `access_range.spellingRun(c, element_id, range, misspelled,
+backward)` finds the first run of the range that is misspelled (or spelled
+right), cut to the range; with `backward`, the last. Both are null for an
+element that is not the focused text.
+
+**Windows (UI Automation):** `UIA_AnnotationTypesAttributeId` is a list of
+`AnnotationType_SpellingError` over misspelled text, an empty list over
+text spelled right, and `UiaGetReservedMixedAttributeValue`'s object over
+both. `FindAttribute` for it, with `AnnotationType_SpellingError` (alone or
+in a list) or an empty list, returns that run, searching backward when
+asked. Misspellings are annotated by type alone: `RangeFromAnnotation` has
+no annotation element to take. Windows has no host spell checker of its own
+yet: a built-in field's misspellings there come from a checker the app
+sets (`Context.spell_check`), and a custom editor publishes its own.
 
 ### The caret
 
@@ -182,7 +208,7 @@ an empty range at the caret, in UTF-16 units, with `isActive` true when
 the field has the keyboard focus (as `HasKeyboardFocus`); a password's is
 at its start. `GetSelection` already returns one empty range at the caret
 when nothing is selected in the focused field; an unfocused field returns
-none. `RangeFromAnnotation` fails with `E_INVALIDARG`: nothing is
-annotated. `UIA_CaretPositionAttributeId` is `caretPosition`'s and
+none. `RangeFromAnnotation` fails with `E_INVALIDARG`: no element is an
+annotation of the text. `UIA_CaretPositionAttributeId` is `caretPosition`'s and
 `UIA_CaretBidiModeAttributeId` is `CaretBidiMode_LTR`, as nanoui's own text
 lays every line out left to right; both only for the focused text.

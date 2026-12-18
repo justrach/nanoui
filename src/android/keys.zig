@@ -30,8 +30,9 @@ pub const State = struct {
 
     /// The text last known to be in the EditText (mirrored there from the
     /// field, or read back from it): the base the IME composed on. C heap,
-    /// as the field's text may be long.
+    /// as the field's text may be long. Its selection likewise.
     mirror: std.ArrayList(u8) = .empty,
+    mirror_selection: ime.Selection = ime_sync_model.caretAt(0),
     have_mirror: bool = false,
     /// A tap while the first write is still waiting: treat the window as
     /// focused so `nextWriteKind` can open the keyboard.
@@ -43,11 +44,14 @@ pub const State = struct {
     read_in_flight: ?ime.ReadId = null,
     read_epoch: u32 = 0,
     sync: ime_sync_model.Model = .{},
-    /// Ops to give the focused field next frame (the IME's text), and the
-    /// text they insert (owned, kept alive until the frame runs).
+    /// Ops to give the focused field next frame (the IME's text and
+    /// selection), the text they insert (owned, kept alive until the frame
+    /// runs), and the selection they leave.
     sync_field: u64 = 0,
-    sync_ops: [2]ctx_mod.TextOp = undefined,
+    sync_ops: [3]ctx_mod.TextOp = undefined,
+    sync_op_count: usize = 0,
     sync_text: std.ArrayList(u8) = .empty,
+    sync_selection: ime.Selection = ime_sync_model.caretAt(0),
 
     /// Editing keys from a visible IME wait for a read requested after the key.
     deferred_keys: std.ArrayList(DeferredKey) = .empty,
@@ -314,11 +318,12 @@ pub fn cancelComposition(s: *Surface) void {
 pub fn deliverPending(st: *State, in: *input.Input) void {
     if (in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0 or in.ops.len != 0) return;
     if (st.sync_field == 0) return;
-    in.ops = &st.sync_ops;
+    in.ops = st.sync_ops[0..st.sync_op_count];
     in.ops_field = st.sync_field;
     st.sync_field = 0;
     st.mirror.clearRetainingCapacity();
     st.mirror.appendSliceAssumeCapacity(st.sync_text.items);
+    st.mirror_selection = st.sync_selection;
 }
 
 /// Keeps the hidden EditText and the focused nanoui field in step, so an
@@ -348,14 +353,18 @@ pub fn syncText(s: *Surface) void {
 
     // A field edit or composition cancel takes precedence over an older queued
     // read. Bump the epoch before considering anything the IME sent back.
+    // A caret moved in the field (a tap) goes to the IME, which types there.
     const changed = !std.mem.eql(u8, f.text, st.mirror.items);
-    if (st.sync.nextWriteKind(st.show_on_sync, s.app.focused() or st.tap_opens, st.have_mirror, changed)) |kind| {
+    const selection: ime.Selection = .{ .anchor = f.anchor, .caret = f.caret };
+    const moved = ime_sync_model.selectionMoved(st.sync_field != 0, selection, st.mirror_selection);
+    if (st.sync.nextWriteKind(st.show_on_sync, s.app.focused() or st.tap_opens, st.have_mirror, changed, moved)) |kind| {
         st.tap_opens = false;
         st.sync_field = 0;
         st.mirror.ensureTotalCapacity(c_alloc, f.text.len) catch return;
-        st.write_in_flight = ime.postWrite(f.text, f.caret, kind, st.keyboard_multiline) orelse return;
+        st.write_in_flight = ime.postWrite(f.text, selection, kind, st.keyboard_multiline) orelse return;
         st.mirror.clearRetainingCapacity();
         st.mirror.appendSliceAssumeCapacity(f.text);
+        st.mirror_selection = selection;
         st.sync.markWritePosted();
         st.key_read = false;
         st.key_ready = false;
@@ -385,7 +394,7 @@ pub fn syncText(s: *Surface) void {
             st.key_read = false;
             const text = read.text orelse return;
             defer c_alloc.free(text);
-            if (!stageRead(st, f.id, text)) return;
+            if (!stageRead(st, f.id, text, read.selection)) return;
             if (for_key) st.key_ready = true;
             if (st.key_ready or st.sync_field != 0) {
                 s.app.wantFrame();
@@ -404,15 +413,28 @@ pub fn syncText(s: *Surface) void {
     }
 }
 
-fn stageRead(st: *State, field: u64, text: []const u8) bool {
+/// Stages a read for the field: the IME's text in place of the field's,
+/// then the IME's selection, where the insert would not leave it.
+fn stageRead(st: *State, field: u64, text: []const u8, selection: ?ime.Selection) bool {
     if (!st.sync.acceptRead(st.read_epoch)) return false;
-    if (std.mem.eql(u8, text, st.mirror.items)) return true;
+    const change = ime_sync_model.syncRead(st.mirror.items, st.mirror_selection, text, selection) orelse return true;
     const a = std.heap.c_allocator;
     st.mirror.ensureTotalCapacity(a, text.len) catch return false;
     st.sync_text.ensureTotalCapacity(a, text.len) catch return false;
     st.sync_text.clearRetainingCapacity();
     st.sync_text.appendSliceAssumeCapacity(text);
-    st.sync_ops = .{ .{ .command = .select_all }, .{ .insert = st.sync_text.items } };
+    st.sync_op_count = 0;
+    if (change.text) {
+        st.sync_ops[0] = .{ .command = .select_all };
+        st.sync_ops[1] = .{ .insert = st.sync_text.items };
+        st.sync_op_count = 2;
+        st.sync_selection = ime_sync_model.caretAt(text.len);
+    }
+    if (change.select) |sel| {
+        st.sync_ops[st.sync_op_count] = .{ .select = sel };
+        st.sync_op_count += 1;
+        st.sync_selection = sel;
+    }
     st.sync_field = field;
     return true;
 }
@@ -480,7 +502,8 @@ test "Android IME holds a queued read through a newer edit and keeps its field I
     try state.sync_text.appendSlice(std.heap.c_allocator, "IME text");
     try state.mirror.ensureTotalCapacity(std.heap.c_allocator, state.sync_text.items.len);
     state.sync_field = 7;
-    state.sync_ops = .{ .{ .command = .select_all }, .{ .insert = state.sync_text.items } };
+    state.sync_ops[0..2].* = .{ .{ .command = .select_all }, .{ .insert = state.sync_text.items } };
+    state.sync_op_count = 2;
 
     const paste: []const input.TextOp = &.{.{ .insert = "paste" }};
     var event: input.Input = .{ .ops = paste };
@@ -500,16 +523,66 @@ test "Android IME stages committed text before a deferred key can replay" {
     var state: State = .{};
     defer state.deinit(std.heap.c_allocator);
     state.sync.epoch = 1;
-    try testing.expect(!stageRead(&state, 7, "stale"));
+    try testing.expect(!stageRead(&state, 7, "stale", null));
     state.read_epoch = state.sync.epoch;
-    try testing.expect(stageRead(&state, 7, "cat"));
+    try testing.expect(stageRead(&state, 7, "cat", ime_sync_model.caretAt(3)));
     try testing.expectEqual(@as(u64, 7), state.sync_field);
     var in: input.Input = .{};
     deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 2), in.opsFor(7).len);
     try testing.expectEqualStrings("cat", in.opsFor(7)[1].insert);
     try testing.expectEqual(@as(?Key, null), in.key);
     try testing.expectEqual(@as(u64, 0), state.sync_field);
     try testing.expectEqualStrings("cat", state.mirror.items);
+}
+
+test "Android IME gives the field the IME's caret after its text" {
+    const testing = std.testing;
+    const a = std.heap.c_allocator;
+    var state: State = .{};
+    defer state.deinit(a);
+    var in: input.Input = .{};
+
+    // Mid-paragraph edit: type "x" in "ab|cd".
+    try state.mirror.appendSlice(a, "abcd");
+    state.mirror_selection = ime_sync_model.caretAt(2);
+    try testing.expect(stageRead(&state, 7, "abxcd", ime_sync_model.caretAt(3)));
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
+    try testing.expectEqualStrings("abxcd", in.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7)[2].select.caret);
+
+    // Gboard suggestion mid-paragraph: "fery" → "ferry", caret after the word.
+    in.clearEdges();
+    state.mirror.clearRetainingCapacity();
+    try state.mirror.appendSlice(a, "harbor fery dock");
+    state.mirror_selection = ime_sync_model.caretAt(11);
+    try testing.expect(stageRead(&state, 7, "harbor ferry dock", ime_sync_model.caretAt(12)));
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
+    try testing.expectEqual(@as(usize, 12), in.opsFor(7)[2].select.caret);
+
+    // Return splits a paragraph: the caret starts the new one.
+    in.clearEdges();
+    state.mirror.clearRetainingCapacity();
+    try state.mirror.appendSlice(a, "red ferry");
+    state.mirror_selection = ime_sync_model.caretAt(3);
+    try testing.expect(stageRead(&state, 7, "red\n ferry", ime_sync_model.caretAt(4)));
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
+    try testing.expectEqualStrings("red\n ferry", in.opsFor(7)[1].insert);
+    try testing.expectEqual(@as(usize, 4), in.opsFor(7)[2].select.caret);
+
+    // Select-word: selection only, no text replace.
+    in.clearEdges();
+    state.mirror.clearRetainingCapacity();
+    try state.mirror.appendSlice(a, "red ferry dock");
+    state.mirror_selection = ime_sync_model.caretAt(4);
+    try testing.expect(stageRead(&state, 7, "red ferry dock", .{ .anchor = 4, .caret = 9 }));
+    deliverPending(&state, &in);
+    try testing.expectEqual(@as(usize, 1), in.opsFor(7).len);
+    try testing.expectEqual(@as(usize, 4), in.opsFor(7)[0].select.anchor);
+    try testing.expectEqual(@as(usize, 9), in.opsFor(7)[0].select.caret);
 }
 
 test "Android IME discards that editor's queued Backspace when Return moves focus" {

@@ -9,7 +9,7 @@ access to the system picker, filesystem and drag session.
 | Native `dialog.open` | Files and folders | Files and folders | Files and folders | Files copied into the sandbox, folders opened in place | One file copied into app cache with NanoUIActivity | Use the DOM picker |
 | `dialog.save` | System panel returns a path | System panel returns a path | GTK chooser returns a path | App-local destination | App-local destination | Use a browser-managed download |
 | `file_picker` bounded single-file read | `open` | `open` | `open` | Follow-up | Follow-up | `bind` on a semantic button |
-| Inbound file drop on a native view | `Context.acceptDrop` / `dropAt` | `Context.acceptDrop` / `dropAt` | Follow-up | Follow-up | Follow-up | DOM events in the embedding page |
+| Inbound file drop on a native view | `Context.acceptDrop` / `dropAt` | `Context.acceptDrop` / `dropAt` | `Context.acceptDrop` / `dropAt` | Follow-up | Follow-up | DOM events in the embedding page |
 | Host interception over an embedded page | WKWebView | WebView2 | WebKitGTK | UIKit provider support needed | No embedded page backend | See DOM events above |
 | Prepared-file drag from an embedded page | WKWebView, copy only | WebView2 `CF_HDROP`, copy only | WebKitGTK `text/uri-list`, copy only | Follow-up (`UIDragInteraction`) | No embedded page backend | Browser-managed download |
 | `PageOptions.download` | WKWebView | WebView2 | WebKitGTK | WKWebView | No embedded page backend | Browser-managed download |
@@ -20,6 +20,11 @@ See the [page drop guide](page-file-drop.md) and [browser host guide](../tools/w
 
 ## Choosing a transfer path
 
+- For a native desktop view, call `c.acceptDrop(index)` on the receiving
+  box and read `c.dropAt(index)` in the same view. Copy any file URLs you
+  need beyond that frame, as in [the drop example](../examples/drop/main.zig).
+  Linux accepts copies of file URLs via GTK 3 URI lists or GTK 4 file
+  objects. GTK 4 versions before 4.6 support only a single file.
 - For small imports use the bounded picker where available. Always
   validate content after selection. On desktop, a native path also lets
   the app open a file through Zig's streaming reader. Copying a path or
