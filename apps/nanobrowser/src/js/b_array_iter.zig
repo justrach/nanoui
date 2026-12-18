@@ -22,12 +22,9 @@ const iter = @import("iter.zig");
 const typed = @import("b_typed.zig");
 
 pub fn makeArrayIter(vm: *Vm, target: Value, kind: u8) Error!Value {
-    const data = try vm.gpa.create(objmod.IterData);
+    const data = try vm.heap.allocAux(objmod.IterData);
     data.* = .{ .target = target, .kind = kind };
-    const o = objmod.create(vm, vm.protos.array_iter, .array_iter) catch |e| {
-        vm.gpa.destroy(data);
-        return e;
-    };
+    const o = try objmod.create(vm, vm.protos.array_iter, .array_iter);
     o.payload = .{ .iter = data };
     return o.value();
 }

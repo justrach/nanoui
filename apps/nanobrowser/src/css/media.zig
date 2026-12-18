@@ -341,8 +341,8 @@ fn featureId(name: []const u8) ?Feature {
         .{ "scripting", .always_true },                     .{ "update", .always_true },                .{ "overflow-block", .always_true },
         .{ "overflow-inline", .always_true },               .{ "monochrome", .always_false },           .{ "grid", .always_false },
         .{ "forced-colors", .always_false },                .{ "prefers-contrast", .always_false },     .{ "inverted-colors", .always_false },
-        .{ "prefers-reduced-transparency", .always_false }, .{ "prefers-reduced-data", .always_false },
-        .{ "inline-size", .width },                         .{ "block-size", .height },
+        .{ "prefers-reduced-transparency", .always_false }, .{ "prefers-reduced-data", .always_false }, .{ "inline-size", .width },
+        .{ "block-size", .height },
     });
     var buf: [40]u8 = undefined;
     if (name.len > buf.len) return null;

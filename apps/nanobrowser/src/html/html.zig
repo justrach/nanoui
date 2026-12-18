@@ -9,6 +9,7 @@ const tags = @import("tags.zig");
 const encoding = @import("encoding.zig");
 const serializer = @import("serialize.zig");
 const fast_fragment = @import("fast_fragment.zig");
+const fragment_cache = @import("fragment_cache.zig");
 
 pub const tokenizer = @import("tokenizer.zig");
 pub const entities = @import("entities.zig");
@@ -42,8 +43,12 @@ pub fn parseFragment(doc: *dom.Document, context: *dom.Node, source: []const u8)
 pub fn parseFragmentWith(doc: *dom.Document, context: *dom.Node, source: []const u8, options: Options) Allocator.Error!*dom.Node {
     const t0 = @import("../perf_rules.zig").nowNs();
     defer @import("../perf_rules.zig").prof_html_ns += @import("../perf_rules.zig").nowNs() -| t0;
+    if (try fragment_cache.lookup(doc, context, source, options.scripting)) |cached| return cached;
     if (options.scripting) {
-        if (try fast_fragment.tryParseFragment(doc, context, source)) |fast| return fast;
+        if (try fast_fragment.tryParseFragment(doc, context, source)) |fast| {
+            try fragment_cache.store(doc, context, source, fast, options.scripting);
+            return fast;
+        }
     }
     const fragment = try doc.createFragment();
     var b = try tree.Builder.init(doc, source, fragment);
@@ -87,6 +92,8 @@ pub fn parseFragmentWith(doc: *dom.Document, context: *dom.Node, source: []const
     fragment.has_insertion_work = root.has_insertion_work;
     fragment.subtree_class_bloom = root.subtree_class_bloom;
     fragment.subtree_attr_bloom = root.subtree_attr_bloom;
+    fragment.subtree_tag_bloom = root.subtree_tag_bloom;
+    try fragment_cache.store(doc, context, source, fragment, options.scripting);
     return fragment;
 }
 

@@ -20,6 +20,7 @@ const Ctx = values.Ctx;
 const Cur = values.Cur;
 const Token = values.Token;
 const Style = style.Style;
+const property_owners = @import("property_owners.zig");
 
 /// Sets `field` when the value is one keyword of its enum.
 fn setKw(comptime T: type, field: *T, t: []const Token) bool {
@@ -27,19 +28,8 @@ fn setKw(comptime T: type, field: *T, t: []const Token) bool {
     return true;
 }
 
-pub fn apply(ctx: *Ctx, p: Prop, t: []const Token) bool {
-    if (t.len == 0) return false;
-    const s = ctx.style;
-    if (svg.apply(ctx, p, t)) |r| return r;
-    if (box.apply(ctx, p, t)) |r| return r;
-    if (text.apply(ctx, p, t)) |r| return r;
-    if (paint.apply(ctx, p, t)) |r| return r;
-    if (effects.apply(ctx, p, t)) |r| return r;
-    if (motion.apply(ctx, p, t)) |r| return r;
-    if (layout.apply(ctx, p, t)) |r| return r;
-    if (flow.apply(ctx, p, t)) |r| return r;
+fn applySelf(s: *Style, ctx: *Ctx, p: Prop, t: []const Token) bool {
     return switch (p) {
-        .custom, .all => false,
         .display => display(s, t),
         .position => setKw(style.Position, &s.position, t),
         .float => setKw(style.Float, &s.float, inlineSide(t)),
@@ -61,7 +51,62 @@ pub fn apply(ctx: *Ctx, p: Prop, t: []const Token) bool {
         .object_fit => setKw(style.ObjectFit, &s.object_fit, t),
         .object_position => objectPosition(ctx, t),
         .color_scheme => colorScheme(ctx, t),
-        // Known, with no effect on a `Style`.
+        else => unreachable,
+    };
+}
+
+pub fn apply(ctx: *Ctx, p: Prop, t: []const Token) bool {
+    if (t.len == 0) return false;
+    return switch (property_owners.table[@backingInt(p)]) {
+        .self => applySelf(ctx.style, ctx, p, t),
+        .svg_mod => svg.apply(ctx, p, t).?,
+        .box_mod => box.apply(ctx, p, t).?,
+        .text_mod => text.apply(ctx, p, t).?,
+        .paint_mod => paint.apply(ctx, p, t).?,
+        .effects_mod => effects.apply(ctx, p, t).?,
+        .motion_mod => motion.apply(ctx, p, t).?,
+        .layout_mod => layout.apply(ctx, p, t).?,
+        .flow_mod => flow.apply(ctx, p, t).?,
+        .svg_paint => svg.apply(ctx, p, t) orelse paint.apply(ctx, p, t).?,
+        .svg_effects => svg.apply(ctx, p, t) orelse effects.apply(ctx, p, t).?,
+        .effects_flow => effects.apply(ctx, p, t) orelse flow.apply(ctx, p, t).?,
+        .noop_true => true,
+        .noop_false => false,
+    };
+}
+
+/// Reference sequential chain kept for exhaustive dispatch tests.
+pub fn applyReference(ctx: *Ctx, p: Prop, t: []const Token) bool {
+    if (t.len == 0) return false;
+    const s = ctx.style;
+    if (svg.apply(ctx, p, t)) |r| return r;
+    if (box.apply(ctx, p, t)) |r| return r;
+    if (text.apply(ctx, p, t)) |r| return r;
+    if (paint.apply(ctx, p, t)) |r| return r;
+    if (effects.apply(ctx, p, t)) |r| return r;
+    if (motion.apply(ctx, p, t)) |r| return r;
+    if (layout.apply(ctx, p, t)) |r| return r;
+    if (flow.apply(ctx, p, t)) |r| return r;
+    return switch (p) {
+        .custom, .all => false,
+        .display,
+        .position,
+        .float,
+        .clear,
+        .box_sizing,
+        .visibility,
+        .opacity,
+        .z_index,
+        .overflow,
+        .overflow_x,
+        .overflow_y,
+        .cursor,
+        .pointer_events,
+        .aspect_ratio,
+        .object_fit,
+        .object_position,
+        .color_scheme,
+        => applySelf(s, ctx, p, t),
         else => @backingInt(p) >= @backingInt(Prop.accent_color) or p == .text_decoration_style or p == .text_decoration_thickness,
     };
 }

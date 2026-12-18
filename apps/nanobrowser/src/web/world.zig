@@ -199,10 +199,20 @@ pub const World = struct {
         vm.setRootsHook(w, markRoots);
         vm.setRejectionHook(w, rejected);
         vm.setDynamicImportHook(w, modules.dynamicImport);
+        const api_frames = @import("api_frames.zig");
+        vm.remote_get = api_frames.fastRemoteGet;
+        vm.remote_set = api_frames.fastRemoteSet;
+        vm.remote_call = api_frames.fastRemoteCall;
+        vm.remote_construct = api_frames.fastRemoteConstruct;
         try classes.install(w);
         try prelude.install(w);
         p.js = w;
         return w;
+    }
+
+    pub fn detachMainThread(w: *World) void {
+        w.timers.stopAll(w);
+        w.vm.detachThreadLocal();
     }
 
     pub fn destroy(w: *World) void {
@@ -288,11 +298,12 @@ pub const World = struct {
 
     fn leaveInner(w: *World, prev_caller: ?*Page) void {
         const vm = w.vm;
+        const p = w.page;
         const caller_page = w.caller;
         const has_caller = caller_page != null;
         w.caller = prev_caller;
         // Microtasks are still this task: for them, JS is running.
-        if (@import("../perf_rules.zig").isAgentMicrotaskCheckpoint(w.depth, has_caller)) {
+        if (!p.dead and !w.stopped and @import("../perf_rules.zig").isAgentMicrotaskCheckpoint(w.depth, has_caller)) {
             w.drainAgentJobs();
         }
         w.depth -= 1;
@@ -302,27 +313,31 @@ pub const World = struct {
             w.task_t0 = 0;
         }
         vm.setDeadline(0);
-        if (!has_caller and vm.bytesAllocated() > w.gc_next) {
+        if (!p.dead and !has_caller and vm.bytesAllocated() > w.gc_next) {
             const t0 = @import("../perf_rules.zig").nowNs();
             vm.collect();
             @import("../perf_rules.zig").prof_gc_ns += @import("../perf_rules.zig").nowNs() -| t0;
             w.gc_next = @max(first_collection, vm.bytesAllocated() * 2);
         }
-        const p = w.page;
         if (w.pending_nav) |to| {
             w.pending_nav = null;
-            p.navigate(to);
+            if (!p.dead) p.navigate(to);
             w.gpa.free(to.url);
             w.gpa.free(to.body);
         }
         if (w.pending_history != 0) {
             const by = w.pending_history;
             w.pending_history = 0;
-            p.host.history(p.host.ctx, p, by);
+            if (!p.dead) p.host.history(p.host.ctx, p, by);
         }
         if (w.redraw_due) {
             if (caller_page) |cp| {
-                if (cp.js) |cw| {
+                if (cp.dead) {
+                    if (!w.in_frame) {
+                        w.redraw_due = false;
+                        w.redraw_asked = false;
+                    }
+                } else if (cp.js) |cw| {
                     if (!w.in_frame) {
                         w.redraw_due = false;
                         w.redraw_asked = false;
@@ -344,11 +359,15 @@ pub const World = struct {
     }
 
     fn drainAgentJobs(w: *World) void {
+        if (w.page.dead or w.stopped) return;
         w.vm.runJobs();
-        const top = @import("../frames.zig").topOf(w.page);
+        if (w.page.dead or w.stopped) return;
+        var top = @import("../frames.zig").topOf(w.page);
         if (top == w.page and top.frames.list.items.len == 0) return;
-        while (drainFrameTree(w, top)) {
+        while (!w.page.dead and !w.stopped and drainFrameTree(w, top)) {
             w.vm.runJobs();
+            if (w.page.dead or w.stopped) break;
+            top = @import("../frames.zig").topOf(w.page);
         }
     }
 

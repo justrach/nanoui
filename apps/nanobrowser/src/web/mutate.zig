@@ -35,6 +35,10 @@ fn inPage(w: *const World, n: *const Node) bool {
 
 fn adoptTree(n: *Node, doc: *dom.Document) void {
     if (n.doc == doc) return;
+    n.doc.tree_generation +%= 1;
+    n.doc.class_generation +%= 1;
+    doc.tree_generation +%= 1;
+    doc.class_generation +%= 1;
     n.doc = doc;
     var at = n.first_child;
     while (at) |k| : (at = k.nextInTree(n)) k.doc = doc;
@@ -42,9 +46,7 @@ fn adoptTree(n: *Node, doc: *dom.Document) void {
 
 /// An inline `<svg>` is drawn from its markup: what changes in it asks for that again.
 fn svgChanged(n: *Node) void {
-    if (n.ns != .svg) return;
-    n.doc.svg_version +%= 1;
-    n.doc.svg_dirty = true;
+    if (n.ns == .svg) @import("../dom_flags.zig").bumpSvgRoot(n);
 }
 
 /// Moves `child` to before `ref` in `parent`, a fragment giving its children.
@@ -309,6 +311,13 @@ pub fn setAttr(w: *World, n: *Node, name: []const u8, value: []const u8) Error!v
     try recordAttr(w, n, name, old);
     svgChanged(n);
     try n.setAttr(name, value);
+    if (old == null and name.len > 2 and name[0] == 'o' and name[1] == 'n') {
+        w.listen(name[2..]);
+        if (w.dispatch_depth > 0) {
+            const ep_v = try w.internals.get(w.vm, "ep");
+            if (ep_v.isInt()) try w.internals.set(w.vm, "ep", Value.fromInt(ep_v.asInt() +| 1));
+        }
+    }
     w.changed();
     try attrChanged(w, n, name, old, value);
     if (old == null and n.isTag("details") and std.mem.eql(u8, name, "open")) web.detailsToggled(w.page, n);
@@ -329,9 +338,8 @@ fn recordAttr(w: *World, n: *Node, name: []const u8, old: ?[]const u8) Error!voi
         if (!o.attributes or !(o.node == n or (o.subtree and o.node.contains(n)))) continue;
         if (o.filter.isObject() and !try filterHas(w, o.filter, name)) continue;
         const args = [_]Value{
-            o.observer,                   try w.vm.newString("attributes"),                      try bind.wrap(w.vm, n), Value.null, Value.null,
-            Value.null,                   Value.null,                                            try w.vm.newString(name),
-            if (o.old_attr) try bind.optStr(w.vm, old) else Value.null,
+            o.observer, try w.vm.newString("attributes"), try bind.wrap(w.vm, n),   Value.null,                                                 Value.null,
+            Value.null, Value.null,                       try w.vm.newString(name), if (o.old_attr) try bind.optStr(w.vm, old) else Value.null,
         };
         _ = try w.vm.call(w.h.moRecord, Value.undefined, &args);
     }
@@ -373,7 +381,7 @@ fn attrChanged(w: *World, n: *Node, name: []const u8, old: ?[]const u8, value: ?
             // not on the next layout scan after timers may already have fired.
             if ((std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "srcdoc")) and inPage(w, n)) frames.note(w.page, n);
         } else if (n.isTag("link")) {
-            if (std.mem.eql(u8, name, "href") or std.mem.eql(u8, name, "rel")) loader.forget(w.page, n);
+            if ((std.mem.eql(u8, name, "href") or std.mem.eql(u8, name, "rel")) and inPage(w, n)) loader.forget(w.page, n);
         } else if (n.isTag("input")) {
             if (std.mem.eql(u8, name, "value") and n.value == null) {
                 if (n.editor) |e| @import("api_forms.zig").editorSet(e, value orelse "");
@@ -391,9 +399,8 @@ pub fn setData(w: *World, n: *Node, s: []const u8) Error!void {
         for (w.observed.items) |o| {
             if (!o.character_data or !(o.node == n or (o.subtree and o.node.contains(n)))) continue;
             const args = [_]Value{
-                o.observer, try w.vm.newString("characterData"), try bind.wrap(w.vm, n), Value.null, Value.null,
-                Value.null, Value.null,                         Value.null,
-                if (o.old_data) try w.vm.newString(n.data) else Value.null,
+                o.observer, try w.vm.newString("characterData"), try bind.wrap(w.vm, n), Value.null,                                                 Value.null,
+                Value.null, Value.null,                          Value.null,             if (o.old_data) try w.vm.newString(n.data) else Value.null,
             };
             _ = try w.vm.call(w.h.moRecord, Value.undefined, &args);
         }
@@ -402,16 +409,16 @@ pub fn setData(w: *World, n: *Node, s: []const u8) Error!void {
     w.changed();
     if (n.parent) |p| if (p.isTag("title")) {
         w.page.title_stale = true;
-    } else if (p.isTag("style")) p.doc.touchStyle();
+    };
 }
 
 fn recordChildren(w: *World, target: *Node, added: []const *Node, gone: []const *Node, prev: ?*Node, next: ?*Node) Error!void {
     for (w.observed.items) |o| {
         if (!o.child_list or !(o.node == target or (o.subtree and o.node.contains(target)))) continue;
         const args = [_]Value{
-            o.observer,              try w.vm.newString("childList"), try bind.wrap(w.vm, target),
-            try nodeArray(w, added), try nodeArray(w, gone),          try bind.wrap(w.vm, prev),
-            try bind.wrap(w.vm, next), Value.null,                    Value.null,
+            o.observer,                try w.vm.newString("childList"), try bind.wrap(w.vm, target),
+            try nodeArray(w, added),   try nodeArray(w, gone),          try bind.wrap(w.vm, prev),
+            try bind.wrap(w.vm, next), Value.null,                      Value.null,
         };
         _ = try w.vm.call(w.h.moRecord, Value.undefined, &args);
     }

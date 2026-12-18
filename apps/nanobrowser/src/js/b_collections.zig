@@ -21,7 +21,7 @@ const iter = @import("iter.zig");
 const coroutine = @import("coroutine.zig");
 const big = @import("b_bigint.zig");
 
-fn hashValue(vm: *Vm, v: Value) Error!u64 {
+pub fn hashValue(vm: *Vm, v: Value) Error!u64 {
     if (v.isString()) {
         return std.hash.Wyhash.hash(0, try v.asString().flat(vm));
     }
@@ -69,7 +69,7 @@ pub const MapData = struct {
         }
     }
 
-    fn find(d: *MapData, vm: *Vm, key: Value, hash: u64) ?u32 {
+    pub fn find(d: *MapData, vm: *Vm, key: Value, hash: u64) ?u32 {
         if (d.index.len == 0) return null;
         const mask = d.index.len - 1;
         var h: usize = @intCast(hash & mask);
@@ -82,7 +82,7 @@ pub const MapData = struct {
         }
     }
 
-    fn put(d: *MapData, vm: *Vm, key_in: Value, val: Value) Error!void {
+    pub fn put(d: *MapData, vm: *Vm, key_in: Value, val: Value) Error!void {
         // -0 normalizes to +0, per spec.
         const key = if (key_in.isDouble() and key_in.asDouble() == 0) Value.fromInt(0) else key_in;
         const hash = try hashValue(vm, key);
@@ -102,7 +102,7 @@ pub const MapData = struct {
         }
     }
 
-    fn remove(d: *MapData, vm: *Vm, key: Value) Error!bool {
+    pub fn remove(d: *MapData, vm: *Vm, key: Value) Error!bool {
         const hash = try hashValue(vm, key);
         const i = d.find(vm, key, hash) orelse return false;
         const e = &d.entries.items[i];
@@ -123,7 +123,7 @@ pub const MapData = struct {
     }
 };
 
-fn thisData(vm: *Vm, this: Value, class: objmod.Class) Error!*MapData {
+pub fn thisData(vm: *Vm, this: Value, class: objmod.Class) Error!*MapData {
     if (this.isObject() and this.asObject().class == class) return this.asObject().payload.map;
     return vm.throwError(.TypeError, if (class == .map) "Method Map.prototype called on incompatible receiver" else "Method Set.prototype called on incompatible receiver");
 }
@@ -245,12 +245,9 @@ fn forEachFn(comptime class: objmod.Class) objmod.NativeFn {
 }
 
 fn makeIter(vm: *Vm, this: Value, kind: u8, proto: *Object, class: objmod.Class) Error!Value {
-    const data = try vm.gpa.create(objmod.IterData);
+    const data = try vm.heap.allocAux(objmod.IterData);
     data.* = .{ .target = this, .kind = kind };
-    const o = objmod.create(vm, proto, class) catch |e| {
-        vm.gpa.destroy(data);
-        return e;
-    };
+    const o = try objmod.create(vm, proto, class);
     o.payload = .{ .iter = data };
     return o.value();
 }
@@ -479,12 +476,16 @@ pub fn init(vm: *Vm) Error!void {
     try u.method(vm, mc, "groupBy", 2, groupByMap);
     try u.toStringTag(vm, p.map, "Map");
     try u.method(vm, p.map, "get", 1, mapGet);
+    try vm.setPropIntrinsic(p.map, "get", .map_get);
     try u.method(vm, p.map, "set", 2, mapSet);
+    try vm.setPropIntrinsic(p.map, "set", .map_set);
     try u.method(vm, p.map, "has", 1, hasFn(.map));
+    try vm.setPropIntrinsic(p.map, "has", .map_has);
     try u.method(vm, p.map, "delete", 1, deleteFn(.map));
     try u.method(vm, p.map, "clear", 0, clearFn(.map));
     try u.method(vm, p.map, "forEach", 1, forEachFn(.map));
     try u.getter(vm, p.map, "size", sizeFn(.map));
+    try vm.setPropIntrinsic(p.map, "size", .map_size);
     try u.method(vm, p.map, "keys", 0, iterFn(.map, 0));
     try u.method(vm, p.map, "values", 0, iterFn(.map, 1));
     try u.method(vm, p.map, "entries", 0, iterFn(.map, 2));
@@ -497,11 +498,14 @@ pub fn init(vm: *Vm) Error!void {
     try u.symGetter(vm, sc, vm.sym.species, "get [Symbol.species]", speciesGetter);
     try u.toStringTag(vm, p.set, "Set");
     try u.method(vm, p.set, "add", 1, setAdd);
+    try vm.setPropIntrinsic(p.set, "add", .set_add);
     try u.method(vm, p.set, "has", 1, hasFn(.set));
+    try vm.setPropIntrinsic(p.set, "has", .set_has);
     try u.method(vm, p.set, "delete", 1, deleteFn(.set));
     try u.method(vm, p.set, "clear", 0, clearFn(.set));
     try u.method(vm, p.set, "forEach", 1, forEachFn(.set));
     try u.getter(vm, p.set, "size", sizeFn(.set));
+    try vm.setPropIntrinsic(p.set, "size", .set_size);
     try u.method(vm, p.set, "values", 0, iterFn(.set, 0));
     try u.method(vm, p.set, "entries", 0, iterFn(.set, 2));
     const values = try props.get(vm, p.set, try str.keyFromBytes(vm, "values"));

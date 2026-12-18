@@ -16,6 +16,7 @@ const hints = @import("hints.zig");
 const parser = @import("parser.zig");
 const cascade = @import("cascade.zig");
 const motion = @import("properties_motion.zig");
+const perf = @import("../perf_rules.zig");
 
 const Engine = cascade.Engine;
 const Style = style.Style;
@@ -71,6 +72,7 @@ pub fn frameStyle(e: *Engine, n: *dom.Node, parent: *const Style, scope: ?*const
         .vw = e.viewport.width,
         .vh = e.viewport.height,
         .viewport_read = &e.viewport_read,
+        .font_units_read = &e.font_units_read,
         .viewport_dark = e.viewport.dark,
         .node = n,
         .arena = e.genArena(),
@@ -88,7 +90,7 @@ pub fn frameStyle(e: *Engine, n: *dom.Node, parent: *const Style, scope: ?*const
 }
 
 /// Computes `n`'s style into `out`.
-pub fn element(e: *Engine, n: *dom.Node, parent: *const Style, parent_scope: ?*const vars.Scope, out: *Style) Allocator.Error!Result {
+pub fn element(e: *Engine, n: *dom.Node, parent: *const Style, parent_scope: ?*const vars.Scope, old_scope: ?*const vars.Scope, out: *Style) Allocator.Error!Result {
     const gpa = e.gpa;
     e.pseudo_before.clearRetainingCapacity();
     e.pseudo_after.clearRetainingCapacity();
@@ -115,14 +117,10 @@ pub fn element(e: *Engine, n: *dom.Node, parent: *const Style, parent_scope: ?*c
         }
     }
     const matched = e.collected.items[0..w];
-    if (matched.len == 2) {
-        if (entryLess({}, matched[1], matched[0])) std.mem.swap(Entry, &matched[0], &matched[1]);
-    } else if (matched.len > 2) {
-        std.mem.sort(Entry, matched, {}, entryLess);
-    }
-    const inline_d = if (n.attrs.items.len > 0) try inlineDecls(n) else null;
+    sortEntries(matched);
+    const inline_d = if (n.attrs.items.len > 0 and (n.attr_filter & comptime perf.attrBit("style")) != 0) try inlineDecls(n) else null;
 
-    const scope = try customProperties(e, matched, inline_d, parent_scope);
+    const scope = try customProperties(e, matched, inline_d, parent_scope, old_scope);
     var run: Run = .{
         .e = e,
         .node = n,
@@ -134,7 +132,7 @@ pub fn element(e: *Engine, n: *dom.Node, parent: *const Style, parent_scope: ?*c
     };
     _ = try run.compute(out);
     if (e.pseudo_placeholder.items.len > 0 and (n.isTag("input") or n.isTag("textarea"))) {
-        std.mem.sort(Entry, e.pseudo_placeholder.items, {}, entryLess);
+        sortEntries(e.pseudo_placeholder.items);
         var ph: Run = .{ .e = e, .node = n, .matched = e.pseudo_placeholder.items, .inline_d = null, .parent = out, .scope = scope, .is_element = false };
         var made: Style = undefined;
         _ = try ph.compute(&made);
@@ -149,6 +147,24 @@ pub fn element(e: *Engine, n: *dom.Node, parent: *const Style, parent_scope: ?*c
     };
 }
 
+fn sortEntries(items: []Entry) void {
+    if (items.len <= 1) return;
+    if (items.len == 2) {
+        if (entryLess({}, items[1], items[0])) std.mem.swap(Entry, &items[0], &items[1]);
+        return;
+    }
+    if (items.len <= 20) {
+        for (1..items.len) |i| {
+            const x = items[i];
+            var j = i;
+            while (j > 0 and entryLess({}, x, items[j - 1])) : (j -= 1) items[j] = items[j - 1];
+            items[j] = x;
+        }
+        return;
+    }
+    std.mem.sort(Entry, items, {}, entryLess);
+}
+
 fn hasContent(list: []const Entry) bool {
     for (list) |m| if (m.decls.has_content) return true;
     return false;
@@ -156,8 +172,8 @@ fn hasContent(list: []const Entry) bool {
 
 /// Computes a pseudo-element's style; null if it comes to nothing to show.
 pub fn pseudo(e: *Engine, n: *dom.Node, list: []Entry, parent: *const Style, parent_scope: ?*const vars.Scope, out: *Style, used_attr: ?*bool) Allocator.Error!bool {
-    std.mem.sort(Entry, list, {}, entryLess);
-    const scope = try customProperties(e, list, null, parent_scope);
+    sortEntries(list);
+    const scope = try customProperties(e, list, null, parent_scope, null);
     var run: Run = .{
         .e = e,
         .node = n,
@@ -174,7 +190,7 @@ pub fn pseudo(e: *Engine, n: *dom.Node, list: []Entry, parent: *const Style, par
     return (shows or always) and out.display != .none;
 }
 
-fn customProperties(e: *Engine, list: []const Entry, inline_d: ?*const Declarations, parent: ?*const vars.Scope) Allocator.Error!?*const vars.Scope {
+fn customProperties(e: *Engine, list: []const Entry, inline_d: ?*const Declarations, parent: ?*const vars.Scope, old_scope: ?*const vars.Scope) Allocator.Error!?*const vars.Scope {
     var any = false;
     for (list) |m| if (m.decls.has_custom) {
         any = true;
@@ -203,7 +219,7 @@ fn customProperties(e: *Engine, list: []const Entry, inline_d: ?*const Declarati
     if (inline_d) |id| for (id.items) |*d| {
         if (d.prop == .custom and d.important) try b.add(gpa, d, parent);
     };
-    return b.finish(e.genArena(), parent, &e.registered);
+    return b.finish(e.genArena(), parent, &e.registered, old_scope);
 }
 
 /// One computation over one list of rules. The UA-only form, for `revert`, is
@@ -219,10 +235,36 @@ const Run = struct {
     ua_only: bool = false,
     phase2_borders: bool = false,
     has_ua_style: bool = false,
+    ua_end: u32 = 0,
+    ua_phase_mask: u8 = 0,
+    phase_union: u8 = 0,
+    imp_union: u8 = 0,
     ctx: values.Ctx = undefined,
 
     fn compute(r: *Run, out: *Style) Allocator.Error!bool {
         const e = r.e;
+        var ua_end: usize = 0;
+        var ua_pm: u8 = 0;
+        var pm: u8 = 0;
+        var im: u8 = 0;
+        while (ua_end < r.matched.len and r.matched[ua_end].ua) : (ua_end += 1) {
+            const d = r.matched[ua_end].decls;
+            ua_pm |= d.phase_mask;
+            pm |= d.phase_mask;
+            im |= d.important_phase_mask;
+        }
+        for (r.matched[ua_end..]) |x| {
+            pm |= x.decls.phase_mask;
+            im |= x.decls.important_phase_mask;
+        }
+        if (r.inline_d) |d| {
+            pm |= d.phase_mask;
+            im |= d.important_phase_mask;
+        }
+        r.ua_end = @intCast(ua_end);
+        r.ua_phase_mask = ua_pm;
+        r.phase_union = pm;
+        r.imp_union = im;
         wide.inheritInto(out, r.parent);
         if (r.parent == &e.root_parent) out.dark_scheme = e.meta_dark;
         r.ctx = .{
@@ -233,6 +275,7 @@ const Run = struct {
             .vw = e.viewport.width,
             .vh = e.viewport.height,
             .viewport_read = &e.viewport_read,
+            .font_units_read = &e.font_units_read,
             .viewport_dark = e.viewport.dark,
             .node = r.node,
             .arena = e.genArena(),
@@ -240,11 +283,16 @@ const Run = struct {
             .gpa = e.gpa,
         };
 
-        try r.pass(0);
+        const any_phase = r.phase_union | r.imp_union;
+        if ((any_phase & 1) != 0 or (r.is_element and !r.ua_only and hints.mayApplyEarly(r.node, 0))) {
+            try r.pass(0);
+        }
         fontQuirk(out, r.parent, r.ctx.font_size_set, r.ctx.font_size_keyword);
         if (out.line_height_factor > 0) out.line_height = out.line_height_factor * out.font_size;
 
-        try r.pass(1);
+        if ((any_phase & 2) != 0 or (r.is_element and !r.ua_only and hints.mayApplyEarly(r.node, 1))) {
+            try r.pass(1);
+        }
 
         // Borders and outlines start at `medium` and the current color;
         // `finish` zeroes the ones with no style.
@@ -253,7 +301,9 @@ const Run = struct {
             b.* = .{ .width = 3, .style = .none, .color = out.color };
         }
 
-        try r.pass(2);
+        if ((any_phase & 4) != 0 or (r.is_element and !r.ua_only and (hints.mayApplyLate(r.node) or (!r.e.scripting and r.node.isTag("noscript"))))) {
+            try r.pass(2);
+        }
         r.finish(out);
         return r.ctx.has_content;
     }
@@ -281,35 +331,42 @@ const Run = struct {
         return s;
     }
 
+    inline fn applyHints(r: *Run, ph: u2) void {
+        if (!r.is_element) return;
+        if (ph < 2) {
+            if (hints.mayApplyEarly(r.node, ph)) hints.early(r.node, &r.ctx, ph);
+        } else {
+            if (hints.mayApplyLate(r.node)) hints.late(r.node, &r.ctx);
+            if (!r.e.scripting and r.node.isTag("noscript")) r.ctx.style.display = .inline_;
+        }
+    }
+
     /// Everything of one phase: the UA's rules, presentational hints, author
     /// rules, inline style, then the same in reverse for `!important`.
     fn pass(r: *Run, ph: u2) Allocator.Error!void {
         const m = r.matched;
-        var ua_end: usize = 0;
-        while (ua_end < m.len and m[ua_end].ua) ua_end += 1;
-        for (m[0..ua_end]) |x| try r.applyList(x.decls, ph, false);
-        if (r.ua_only) return;
-        if (r.is_element) {
-            if (ph < 2) {
-                hints.early(r.node, &r.ctx, ph);
-            } else {
-                hints.late(r.node, &r.ctx);
-                if (!r.e.scripting and r.node.isTag("noscript")) r.ctx.style.display = .inline_;
-            }
-        }
-        for (m[ua_end..]) |x| try r.applyList(x.decls, ph, false);
-        if (r.inline_d) |d| try r.applyList(d, ph, false);
-        // `!important`: author rules with the layer order turned over.
+        const ua_end: usize = r.ua_end;
         const bit = @as(u8, 1) << ph;
-        var any = false;
-        for (m) |x| if ((x.decls.important_phase_mask & bit) != 0) {
-            any = true;
-            break;
-        };
-        if (r.inline_d) |d| if ((d.important_phase_mask & bit) != 0) {
-            any = true;
-        };
-        if (!any) return;
+        if (r.ua_only) {
+            if ((r.ua_phase_mask & bit) != 0) {
+                for (m[0..ua_end]) |x| try r.applyList(x.decls, ph, false);
+            }
+            return;
+        }
+        if (((r.phase_union | r.imp_union) & bit) == 0) {
+            r.applyHints(ph);
+            return;
+        }
+        if ((r.ua_phase_mask & bit) != 0) {
+            for (m[0..ua_end]) |x| try r.applyList(x.decls, ph, false);
+        }
+        r.applyHints(ph);
+        if ((r.phase_union & bit) != 0) {
+            for (m[ua_end..]) |x| try r.applyList(x.decls, ph, false);
+            if (r.inline_d) |d| try r.applyList(d, ph, false);
+        }
+        // `!important`: author rules with the layer order turned over.
+        if ((r.imp_union & bit) == 0) return;
         var layer_order: std.ArrayList(Entry) = .empty;
         defer layer_order.deinit(r.e.gpa);
         for (m[ua_end..]) |x| if ((x.decls.important_phase_mask & bit) != 0) try layer_order.append(r.e.gpa, x);
@@ -404,7 +461,7 @@ const Run = struct {
         if (out_of_flow) s.float = .none;
         const is_root = r.parent == &r.e.root_parent;
         s.was_block = !(s.display == .inline_ or s.display == .inline_block or s.display == .inline_flex or s.display == .inline_grid or s.display == .inline_table);
-        if (r.parent.inert or (r.is_element and r.node.hasAttr("inert"))) s.inert = true;
+        if (r.parent.inert or (r.is_element and r.node.attrs.items.len > 0 and (r.node.attr_filter & comptime perf.attrBit("inert")) != 0 and r.node.hasAttr("inert"))) s.inert = true;
         if (s.inert) s.pointer_events = false;
         if (s.container_type == .size) s.contain_size = true;
         if (s.container_type == .inline_size) s.contain_inline_size = true;
@@ -437,6 +494,7 @@ const Run = struct {
         if (is_root and s.dark_scheme and s.background.a == 0 and s.background_image.len == 0) {
             s.background = .{ .r = 18.0 / 255.0, .g = 18.0 / 255.0, .b = 18.0 / 255.0 };
         }
+        @import("../layout/box.zig").cacheStyleFont(s);
     }
 
     /// Whether the box's container is a flex or grid box, looking through

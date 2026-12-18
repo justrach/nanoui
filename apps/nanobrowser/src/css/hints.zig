@@ -9,8 +9,18 @@ const colors = @import("colors.zig");
 const properties = @import("properties.zig");
 const parser = @import("parser.zig");
 const prop = @import("prop.zig");
+const perf = @import("../perf_rules.zig");
 
 const Node = dom.Node;
+
+inline fn hintAttr(node: *const Node, comptime name: []const u8) ?[]const u8 {
+    if ((node.attr_filter & comptime perf.attrBit(name)) == 0) return null;
+    return node.attr(name);
+}
+
+inline fn hasHintAttr(node: *const Node, comptime name: []const u8) bool {
+    return (node.attr_filter & comptime perf.attrBit(name)) != 0 and node.hasAttr(name);
+}
 const Style = style.Style;
 const Len = style.Len;
 const Color = style.Color;
@@ -93,22 +103,40 @@ fn fontSizeAttr(raw: []const u8) ?f32 {
     return sizes[@intCast(std.math.clamp(idx, 1, 7) - 1)];
 }
 
+const early0_mask: u64 = perf.attrBit("dir") | perf.attrBit("size") | perf.attrBit("face");
+const early1_mask: u64 = perf.attrBit("color") | perf.attrBit("text");
+
+pub inline fn mayApplyEarly(node: *const Node, phase: u2) bool {
+    if (phase == 0) {
+        return node.ns == .html and node.attrs.items.len != 0 and (node.attr_filter & early0_mask) != 0;
+    }
+    return (node.ns == .svg and (node.attr_filter & perf.attrBit("color")) != 0) or
+        (node.ns == .html and node.attrs.items.len != 0 and (node.attr_filter & early1_mask) != 0);
+}
+
+pub inline fn mayApplyLate(node: *const Node) bool {
+    if (node.ns == .svg) return true;
+    if (node.ns != .html) return false;
+    return (node.attrs.items.len != 0 and (node.attr_filter & late_attr_mask) != 0) or node.isTag("td") or node.isTag("th");
+}
+
 /// Text style hints, applied in the cascade's early passes.
 pub fn early(node: *Node, ctx: *values.Ctx, phase: u2) void {
-    if (node.ns == .svg and phase == 1) if (node.attr("color")) |v| presentation(ctx, "color", v);
+    if (node.ns == .svg and phase == 1) if (hintAttr(node, "color")) |v| presentation(ctx, "color", v);
     if (node.ns != .html or node.attrs.items.len == 0) return;
     const s = ctx.style;
     if (phase == 0) {
-        if (node.attr("dir")) |d| {
+        if ((node.attr_filter & early0_mask) == 0) return;
+        if (hintAttr(node, "dir")) |d| {
             if (eqCi(d, "rtl")) s.rtl = true;
             if (eqCi(d, "ltr")) s.rtl = false;
         }
         if (node.isTag("font")) {
-            if (node.attr("size")) |v| if (fontSizeAttr(v)) |px| {
+            if (hintAttr(node, "size")) |v| if (fontSizeAttr(v)) |px| {
                 s.font_size = px;
                 ctx.font_size_set = true;
             };
-            if (node.attr("face")) |face| {
+            if (hintAttr(node, "face")) |face| {
                 // The attribute is a list as `font-family` is, in plain text.
                 var tok: [32]values.Token = undefined;
                 var n: usize = 0;
@@ -126,10 +154,11 @@ pub fn early(node: *Node, ctx: *values.Ctx, phase: u2) void {
             }
         }
     } else if (phase == 1) {
-        if (node.isTag("font")) if (node.attr("color")) |v| if (legacyColor(ctx, v)) |c| {
+        if ((node.attr_filter & early1_mask) == 0) return;
+        if (node.isTag("font")) if (hintAttr(node, "color")) |v| if (legacyColor(ctx, v)) |c| {
             s.color = c;
         };
-        if (node.isTag("body")) if (node.attr("text")) |v| if (legacyColor(ctx, v)) |c| {
+        if (node.isTag("body")) if (hintAttr(node, "text")) |v| if (legacyColor(ctx, v)) |c| {
             s.color = c;
         };
     }
@@ -140,6 +169,13 @@ fn tableAncestor(node: *const Node) ?*const Node {
     while (at) |n| : (at = n.parent) if (n.isTag("table")) return n;
     return null;
 }
+
+const late_attr_mask: u64 = perf.attrBit("bgcolor") | perf.attrBit("background") |
+    perf.attrBit("width") | perf.attrBit("height") | perf.attrBit("align") |
+    perf.attrBit("valign") | perf.attrBit("nowrap") | perf.attrBit("cellspacing") |
+    perf.attrBit("border") | perf.attrBit("type") | perf.attrBit("hspace") |
+    perf.attrBit("vspace") | perf.attrBit("color") | perf.attrBit("noshade") |
+    perf.attrBit("size") | perf.attrBit("frameborder");
 
 /// Box hints, applied before author rules in the last pass.
 pub fn late(node: *Node, ctx: *values.Ctx) void {
@@ -155,13 +191,13 @@ pub fn late(node: *Node, ctx: *values.Ctx) void {
     const is_cell = is(tag, "td") or is(tag, "th");
     // Cell padding comes from the table, so a cell has a hint with no attribute.
     if (is_cell) if (tableAncestor(node)) |t| {
-        if (t.attr("cellpadding")) |v| if (dimension(v)) |d| {
+        if (hintAttr(t, "cellpadding")) |v| if (dimension(v)) |d| {
             s.padding_top = d;
             s.padding_right = d;
             s.padding_bottom = d;
             s.padding_left = d;
         };
-        if (t.attr("border")) |v| if (dimension(v)) |d| if (d.px > 0) {
+        if (hintAttr(t, "border")) |v| if (dimension(v)) |d| if (d.px > 0) {
             const b: style.Border = .{ .width = 1, .style = .inset, .color = .{ .r = 0.5, .g = 0.5, .b = 0.5 } };
             s.border_top = b;
             s.border_right = b;
@@ -169,20 +205,20 @@ pub fn late(node: *Node, ctx: *values.Ctx) void {
             s.border_left = b;
         };
     };
-    if (node.attrs.items.len == 0) return;
-    if (node.attr("bgcolor")) |v| if (legacyColor(ctx, v)) |c| {
+    if (node.attrs.items.len == 0 or (node.attr_filter & late_attr_mask) == 0) return;
+    if (hintAttr(node, "bgcolor")) |v| if (legacyColor(ctx, v)) |c| {
         s.background = c;
     };
-    if (node.attr("background")) |v| if (is(tag, "body") or is_cell or is(tag, "table")) {
+    if (hintAttr(node, "background")) |v| if (is(tag, "body") or is_cell or is(tag, "table")) {
         s.background_image = v;
     };
-    if (node.attr("width")) |v| if (widthHolder(tag)) if (dimension(v)) |d| {
+    if (hintAttr(node, "width")) |v| if (widthHolder(tag)) if (dimension(v)) |d| {
         s.width = d;
     };
-    if (node.attr("height")) |v| if (heightHolder(tag)) if (dimension(v)) |d| {
+    if (hintAttr(node, "height")) |v| if (heightHolder(tag)) if (dimension(v)) |d| {
         s.height = d;
     };
-    if (node.attr("align")) |v| {
+    if (hintAttr(node, "align")) |v| {
         if (is_cell or is(tag, "tr") or is(tag, "thead") or is(tag, "tbody") or is(tag, "tfoot") or is(tag, "div") or is(tag, "p") or is(tag, "h1") or is(tag, "h2") or is(tag, "h3") or is(tag, "h4") or is(tag, "h5") or is(tag, "h6") or is(tag, "caption")) {
             alignText(s, v);
         } else if (is(tag, "table")) {
@@ -202,19 +238,19 @@ pub fn late(node: *Node, ctx: *values.Ctx) void {
             if (eqCi(v, "bottom")) s.vertical_align = .baseline;
         }
     }
-    if (node.attr("valign")) |v| {
+    if (hintAttr(node, "valign")) |v| {
         if (eqCi(v, "top")) s.vertical_align = .top;
         if (eqCi(v, "middle")) s.vertical_align = .middle;
         if (eqCi(v, "bottom")) s.vertical_align = .bottom;
         if (eqCi(v, "baseline")) s.vertical_align = .baseline;
     }
-    if (is_cell and node.hasAttr("nowrap")) s.white_space = .nowrap;
+    if (is_cell and hasHintAttr(node, "nowrap")) s.white_space = .nowrap;
     if (is(tag, "table")) tableHints(node, s);
     if (is(tag, "ol") or is(tag, "ul") or is(tag, "li")) listHints(node, s);
     if (is(tag, "img") or is(tag, "object") or is(tag, "embed")) imageHints(node, s);
     if (is(tag, "hr")) hrHints(node, ctx);
     // Whatever doesn't read as a nonzero number turns it off (`0`, `no`).
-    if (is(tag, "iframe")) if (node.attr("frameborder")) |v| {
+    if (is(tag, "iframe")) if (hintAttr(node, "frameborder")) |v| {
         const on = std.fmt.parseInt(i32, std.mem.trim(u8, v, " \t\r\n"), 10) catch 0;
         if (on == 0) {
             s.border_top.width = 0;
@@ -345,11 +381,11 @@ fn heightHolder(tag: []const u8) bool {
 }
 
 fn tableHints(node: *Node, s: *Style) void {
-    if (node.attr("cellspacing")) |v| if (dimension(v)) |d| {
+    if (hintAttr(node, "cellspacing")) |v| if (dimension(v)) |d| {
         s.border_spacing = d.px;
         s.border_spacing_y = d.px;
     };
-    if (node.attr("border")) |v| if (dimension(v)) |d| if (d.px > 0) {
+    if (hintAttr(node, "border")) |v| if (dimension(v)) |d| if (d.px > 0) {
         const b: style.Border = .{ .width = d.px, .style = .outset, .color = .{ .r = 0.5, .g = 0.5, .b = 0.5 } };
         s.border_top = b;
         s.border_right = b;
@@ -359,7 +395,7 @@ fn tableHints(node: *Node, s: *Style) void {
 }
 
 fn listHints(node: *Node, s: *Style) void {
-    const v = node.attr("type") orelse return;
+    const v = hintAttr(node, "type") orelse return;
     if (std.mem.eql(u8, v, "1")) s.list_style = .decimal;
     if (std.mem.eql(u8, v, "a")) s.list_style = .lower_alpha;
     if (std.mem.eql(u8, v, "A")) s.list_style = .upper_alpha;
@@ -371,15 +407,15 @@ fn listHints(node: *Node, s: *Style) void {
 }
 
 fn imageHints(node: *Node, s: *Style) void {
-    if (node.attr("hspace")) |v| if (dimension(v)) |d| {
+    if (hintAttr(node, "hspace")) |v| if (dimension(v)) |d| {
         s.margin_left = d;
         s.margin_right = d;
     };
-    if (node.attr("vspace")) |v| if (dimension(v)) |d| {
+    if (hintAttr(node, "vspace")) |v| if (dimension(v)) |d| {
         s.margin_top = d;
         s.margin_bottom = d;
     };
-    if (node.attr("border")) |v| if (dimension(v)) |d| {
+    if (hintAttr(node, "border")) |v| if (dimension(v)) |d| {
         const b: style.Border = .{ .width = d.px, .style = .solid, .color = s.color };
         s.border_top = b;
         s.border_right = b;
@@ -387,21 +423,21 @@ fn imageHints(node: *Node, s: *Style) void {
         s.border_left = b;
     };
     // The intrinsic ratio the attributes promise, until the image arrives.
-    const w = dimension(node.attr("width") orelse return) orelse return;
-    const h = dimension(node.attr("height") orelse return) orelse return;
+    const w = dimension(hintAttr(node, "width") orelse return) orelse return;
+    const h = dimension(hintAttr(node, "height") orelse return) orelse return;
     if (w.pct == 0 and h.pct == 0 and h.px > 0) s.aspect_ratio = w.px / h.px;
 }
 
 fn hrHints(node: *Node, ctx: *values.Ctx) void {
     const s = ctx.style;
-    if (node.attr("color")) |v| if (legacyColor(ctx, v)) |c| {
+    if (hintAttr(node, "color")) |v| if (legacyColor(ctx, v)) |c| {
         s.background = c;
         s.border_top.color = c;
         s.border_right.color = c;
         s.border_bottom.color = c;
         s.border_left.color = c;
     };
-    if (node.hasAttr("noshade") and !node.hasAttr("color")) {
+    if (hasHintAttr(node, "noshade") and !hasHintAttr(node, "color")) {
         const gray: style.Color = .{ .r = 169.0 / 255.0, .g = 169.0 / 255.0, .b = 169.0 / 255.0 };
         for ([_]*style.Border{ &s.border_top, &s.border_right, &s.border_bottom, &s.border_left }) |e| {
             e.style = .solid;
@@ -410,7 +446,7 @@ fn hrHints(node: *Node, ctx: *values.Ctx) void {
         s.background = gray;
     }
     // `size` counts its borders; at 1 only the top one is left.
-    if (node.attr("size")) |v| if (dimension(v)) |d| if (d.pct == 0) {
+    if (hintAttr(node, "size")) |v| if (dimension(v)) |d| if (d.pct == 0) {
         if (d.px <= 1) {
             s.border_bottom.width = 0;
         } else {

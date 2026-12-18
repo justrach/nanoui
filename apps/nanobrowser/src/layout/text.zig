@@ -38,7 +38,7 @@ inline fn textFlags(s: *const css.Style, nowrap: bool, after_space: bool) u16 {
         (@as(u16, @intFromBool(s.serif)) << 2) |
         (@as(u16, @intFromBool(s.tabular)) << 3) |
         (@as(u16, @intFromBool(s.letter_spacing == 0)) << 4) |
-        (@as(u16, @intFromEnum(s.white_space)) << 5) |
+        (@as(u16, @backingInt(s.white_space)) << 5) |
         (@as(u16, @intFromBool(nowrap)) << 8) |
         (@as(u16, @intFromBool(after_space)) << 9);
 }
@@ -158,12 +158,17 @@ fn addText(b: *Builder, raw: []const u8, node: ?*dom.Node, s: *const css.Style, 
     }
     const c = b.c;
     const nowrap_hint = b.root.lay.nowrap;
-    const can_cache = node != null and s.text_transform == .none and (b.out.items.len == 0 or b.out.items[b.out.items.len - 1].tag != .space);
+    const can_cache = node != null and s.text_transform == .none;
     const in_after_space = b.after_space;
     if (can_cache) if (node.?.text_cache) |raw_tc| {
         const tc: *const TextPieceCache = @ptrCast(@alignCast(raw_tc));
         if (matchTextCache(tc, raw, node.?, s, c, nowrap_hint, in_after_space)) {
             if (tc.pieces_len > 0) {
+                if (tc.pieces_ptr[0].tag == .word and b.out.items.len > 0 and b.out.items[b.out.items.len - 1].tag == .space) {
+                    var fk = tc.pieces_ptr[0].font;
+                    fk.family = s.font_family;
+                    try kernSpace(b, tc.pieces_ptr[0].text, fk);
+                }
                 const base = b.out.items.len;
                 try b.out.appendSlice(c.arena, tc.pieces_ptr[0..tc.pieces_len]);
                 for (b.out.items[base..]) |*pc| {

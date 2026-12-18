@@ -33,10 +33,13 @@ pub fn self(b: *Builder, x: *const Box, at: At, list: *List) !void {
     const shows = st.visibility == .visible;
     const node = if (st.pointer_events and shows) x.node else null;
     const rects: []const Rect = if (x.kind == .inline_box and x.frags.len > 0) x.frags else &.{x.borderRect()};
+    const bg_covers_border_box = st.mask_image.len == 0 and st.background.a > 0 and layerClip(st, st.background_more.len) == .border_box;
     for (rects) |r0| {
-        const r = shifted(r0, at);
-        if (shows) try b.add(list, .{ .kind = .hit, .rect = r, .clip = at.clip, .xform = at.xform, .node = node });
         if (!shows) continue;
+        const r = shifted(r0, at);
+        if (node != null and !bg_covers_border_box) {
+            try b.add(list, .{ .kind = .hit, .rect = r, .clip = at.clip, .xform = at.xform, .node = node });
+        }
         try paintRect(b, x, r, at, node, list);
     }
     if (!shows) return;

@@ -23,6 +23,7 @@ test {
     _ = @import("page_view.zig");
     _ = @import("page_input.zig");
     _ = @import("loader.zig");
+    _ = @import("loader_images.zig");
     _ = @import("webfonts.zig");
     _ = @import("tests_webfonts.zig");
     _ = @import("css/font_family.zig");

@@ -121,9 +121,14 @@ pub const Shape = struct {
     is_dict: bool,
     /// In the separate tree for exotic objects, whose lookups must never be cached.
     exotic_tree: bool = false,
+    /// Not registered in `parent.single` / `parent.many`.
+    detached: bool = false,
     /// True iff `!is_dict and !exotic_tree` and every entry in `0..count` is a
     /// non-symbol, non-index property with `PropFlags.all` (Theorem 21).
     all_plain_str: bool = true,
+    /// True iff `!is_dict and !exotic_tree` and every entry in `0..count` is
+    /// configurable or a writable data property (cannot fail Proxy get/set invariants).
+    no_trap_check: bool = true,
     proto: ?*Object,
     table: *Table,
     /// Entries valid for this shape; in a dictionary, includes tombstones.
@@ -152,16 +157,20 @@ pub const Shape = struct {
 
     /// Called before an unmarked shape is freed: its live parent must forget it.
     pub fn unlink(s: *Shape, vm: *Vm) void {
+        if (s.detached) return;
         if (s.parent) |p| {
             if (p.cell.marked) {
                 if (p.single == s) p.single = null;
-                if (p.many) |t| _ = t.remove(.{ .key = s.key.bits, .flags = @bitCast(s.flags) });
+                if (p.many) |t| {
+                    const edge: TransKey = .{ .key = s.key.bits, .flags = @bitCast(s.flags) };
+                    if (t.get(edge) == s) _ = t.remove(edge);
+                }
             }
         } else if (!s.is_dict) {
             if (s.exotic_tree) {
-                _ = vm.exotic_root_shapes.remove(s.proto);
+                if (vm.exotic_root_shapes.get(s.proto) == s) _ = vm.exotic_root_shapes.remove(s.proto);
             } else {
-                _ = vm.root_shapes.remove(s.proto);
+                if (vm.root_shapes.get(s.proto) == s) _ = vm.root_shapes.remove(s.proto);
             }
         }
     }
@@ -179,18 +188,17 @@ pub const Shape = struct {
 
 fn newShape(vm: *Vm, proto: ?*Object, table: *Table, count: u32) Error!*Shape {
     const s = try vm.heap.create(Shape, .shape);
-    s.is_dict = false;
-    s.exotic_tree = false;
-    s.all_plain_str = true;
-    s.proto = proto;
-    s.table = table;
-    s.count = count;
-    s.live = count;
-    s.parent = null;
-    s.key = PropKey.none;
-    s.flags = .{};
-    s.single = null;
-    s.many = null;
+    s.* = .{
+        .cell = s.cell,
+        .is_dict = false,
+        .proto = proto,
+        .table = table,
+        .count = count,
+        .live = count,
+        .parent = null,
+        .key = PropKey.none,
+        .flags = .{},
+    };
     return s;
 }
 
@@ -215,6 +223,7 @@ pub fn exoticRootFor(vm: *Vm, proto: ?*Object) Error!*Shape {
     const s = try newShape(vm, proto, t, 0);
     s.exotic_tree = true;
     s.all_plain_str = false;
+    s.no_trap_check = false;
     try vm.exotic_root_shapes.put(vm.gpa, proto, s);
     return s;
 }
@@ -245,6 +254,8 @@ pub fn transition(vm: *Vm, s: *Shape, key: PropKey, flags: PropFlags) Error!*Sha
     c.key = key;
     c.flags = flags;
     c.all_plain_str = s.all_plain_str and !key.isSymbol() and !key.isIndex() and fbits == @as(u8, @bitCast(PropFlags.all));
+    const pf: PropFlags = @bitCast(fbits);
+    c.no_trap_check = s.no_trap_check and (pf.configurable or (!pf.accessor and pf.writable));
     if (s.single == null and s.many == null) {
         s.single = c;
     } else {
@@ -258,6 +269,28 @@ pub fn transition(vm: *Vm, s: *Shape, key: PropKey, flags: PropFlags) Error!*Sha
     return c;
 }
 
+/// Non-dict shape matching `s` with slot `slot`'s flags replaced by `nf`.
+pub fn cloneWithFlags(vm: *Vm, s: *Shape, slot: u32, nf: PropFlags) Error!*Shape {
+    const EntryT = @TypeOf(s.table.entries.items[0]);
+    const tail = try vm.gpa.dupe(EntryT, s.table.entries.items[slot..s.count]);
+    defer vm.gpa.free(tail);
+    var cur: *Shape = s;
+    var rem: u32 = s.count - slot;
+    while (rem > 0) : (rem -= 1) cur = cur.parent orelse {
+        const all = try vm.gpa.dupe(EntryT, s.table.entries.items[0..s.count]);
+        defer vm.gpa.free(all);
+        cur = if (s.exotic_tree) try exoticRootFor(vm, s.proto) else try rootFor(vm, s.proto);
+        for (all, 0..) |e, i| {
+            cur = try transition(vm, cur, e.key, if (i == slot) nf else e.flags);
+        }
+        return cur;
+    };
+    for (tail, 0..) |e, i| {
+        cur = try transition(vm, cur, e.key, if (i == 0) nf else e.flags);
+    }
+    return cur;
+}
+
 /// A private dictionary shape with the same layout as s, for one object to own.
 pub fn toDict(vm: *Vm, s: *Shape, proto: ?*Object) Error!*Shape {
     if (proto) |p| p.flags.is_proto = true;
@@ -269,6 +302,7 @@ pub fn toDict(vm: *Vm, s: *Shape, proto: ?*Object) Error!*Shape {
     const d = try newShape(vm, proto, t, s.count);
     d.is_dict = true;
     d.all_plain_str = false;
+    d.no_trap_check = false;
     d.live = s.live;
     return d;
 }
@@ -288,6 +322,37 @@ pub fn dictRemove(d: *Shape, i: u32) void {
 
 pub fn dictSetFlags(d: *Shape, i: u32, flags: PropFlags) void {
     d.table.entries.items[i].flags = flags;
+}
+
+/// Deletes `slot` from a non-dictionary object via parent pop or small-shape transition replay.
+pub fn tryDeleteNonDict(vm: *Vm, o: *Object, slot: u32) Error!bool {
+    const sh = o.shape;
+    if (sh.is_dict or sh.count == 0) return false;
+    if (slot + 1 == sh.count) {
+        if (sh.parent) |p| if (p.count == slot) {
+            o.shape = p;
+            o.slots[slot] = Value.undefined;
+            return true;
+        };
+        return false;
+    }
+    if (sh.count > 16) return false;
+    var anc: *Shape = sh;
+    var steps: u32 = sh.count - slot;
+    while (steps > 0) : (steps -= 1) {
+        anc = anc.parent orelse return false;
+    }
+    if (anc.count != slot) return false;
+    // Copy trailing entries before `transition` because `sh.table` can alias `anc.table`.
+    var tail: [16]Entry = undefined;
+    const tail_len = sh.count - (slot + 1);
+    @memcpy(tail[0..tail_len], sh.table.entries.items[slot + 1 .. sh.count]);
+    var cur = anc;
+    for (tail[0..tail_len]) |ent| cur = try transition(vm, cur, ent.key, ent.flags);
+    std.mem.copyForwards(Value, o.slots[slot .. slot + tail_len], o.slots[slot + 1 .. sh.count]);
+    o.slots[sh.count - 1] = Value.undefined;
+    o.shape = cur;
+    return true;
 }
 
 /// Drops tombstones from a dictionary, moving the object's slots to match.
