@@ -533,13 +533,13 @@ pub noinline fn animationFrame(c: *Context) void {
     c.animating = true;
 }
 
-/// This frame only slid a clip (a sidebar seam). The next display-link tick
-/// may translate the last scene by `dx` instead of rebuilding.
+/// Was meant to let the next frame slide a clip (a sidebar seam) over the
+/// last scene, but nothing ever read what it recorded: the next frame is
+/// built again, as after `animationFrame`. Kept for apps that call it.
 pub fn clipShift(c: *Context, slot: f32, dx: f32) void {
-    c.retain.clip_shift = true;
-    c.retain.clip_slot = slot;
-    c.retain.clip_dx = dx;
-    c.animating = true;
+    _ = slot;
+    _ = dx;
+    animationFrame(c);
 }
 
 /// From any thread (a decoder's, a worker's): a frame is wanted, drawn at the
