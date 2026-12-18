@@ -1,6 +1,7 @@
 # nanoui Benchmarks
 
-Baseline: **[`v0.14.8`](https://github.com/justrach/nanoui/releases/tag/v0.14.8)** (2026-11-20).
+Measured on: **[`v0.14.7`](https://github.com/justrach/nanoui/releases/tag/v0.14.7)** (hillclimb frame tables, binary sizes) and **[`v0.14.8`](https://github.com/justrach/nanoui/releases/tag/v0.14.8)** (Linux startup, 2026-11-20).
+These numbers have not been measured again for `v0.15.0` or `v0.16.0`: the last run recorded in `hillclimb/history.jsonl` is from 2026-11-14 (`nanomon-ranking-framework-control-B`). Its last mygo comparison is from 2026-10-19 (`Clay joins the comparison`), against mygo before its 1.0 rewrite to retained views.
 See [Roadmap](roadmap.md) for upcoming performance work, [hillclimb/README.md](../hillclimb/README.md) for scene definitions, and [docs/linux-perf.md](linux-perf.md) for Linux x86_64 framework comparisons against GPUI, egui, iced, Slint, and Clay.
 
 ## Method
