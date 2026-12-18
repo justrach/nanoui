@@ -28,6 +28,7 @@ pub const tween = motion_legacy.tween;
 pub const jump = motion_legacy.jump;
 pub const Interaction = ctx_mod.Interaction;
 pub const FrameStats = ctx_mod.FrameStats;
+pub const WorkCounts = ctx_mod.WorkCounts;
 pub const frame_log = @import("frame_log.zig");
 pub const FrameLog = frame_log.FrameLog;
 pub const Surface = if (@import("builtin").os.tag == .macos) @import("surface.zig").Surface else void;
@@ -535,6 +536,7 @@ test {
     _ = @import("layout_wrap.zig");
     _ = @import("tests_layout.zig");
     _ = @import("tests_after_frame.zig");
+    _ = @import("tests_retain_gates.zig");
     _ = @import("tests_theme_rebuild.zig");
     if (@import("builtin").os.tag == .macos) {
         _ = @import("tests_menu.zig");

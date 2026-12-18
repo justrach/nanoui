@@ -179,6 +179,26 @@ test "studio folded tool timeline expands and composer appends note" {
     try testing.expect(t.hasText("Queued note: ship it"));
 }
 
+/// Scrolls the page until the text `s` is in the window: how far down the
+/// page it sits depends on the fonts, which differ by platform. The wheel
+/// goes to the page's right margin, which no card covers.
+fn scrollIntoView(t: *ui.Tester, s: []const u8) !void {
+    const x = t.size.w - 8;
+    const y = t.size.h / 2;
+    for (0..20) |_| {
+        const r = t.findText(s) orelse return error.TextNotFound;
+        // Room below for the row the text heads, a text field included.
+        if (r.y >= 0 and r.y + r.h + 64 <= t.size.h) return;
+        t.scroll(x, y, y - r.y);
+        t.settle(1);
+        const moved = t.findText(s) orelse return error.TextNotFound;
+        // At the end of the page: enough if the text itself is shown.
+        if (moved.y == r.y) break;
+    }
+    const r = t.findText(s) orelse return error.TextNotFound;
+    if (r.y < 0 or r.y + r.h > t.size.h) return error.NotInView;
+}
+
 test "controls password field has caption label and redacts value in accessibility tree" {
     var g: Gallery = .{ .page = 0 };
     defer g.deinit();
@@ -187,6 +207,7 @@ test "controls password field has caption label and redacts value in accessibili
     try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 960 });
     defer t.deinit();
     t.settle(1);
+    try scrollIntoView(&t, "Password");
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -222,6 +243,7 @@ test "controls scroll probe reports received and consumed deltas" {
     defer t.deinit();
     t.settle(1);
 
+    try scrollIntoView(&t, "Mouse wheel or two-finger trackpad.");
     const prompt = t.findText("Mouse wheel or two-finger trackpad.").?;
     const x = prompt.x + prompt.w / 2;
     const y = prompt.y + prompt.h / 2;
