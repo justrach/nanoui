@@ -50,6 +50,60 @@ fn sym(comptime name: [:0]const u8, comptime T: type) !*const T {
     return @ptrCast(@alignCast(std.c.dlsym(null, name.ptr) orelse return error.MissingSymbol));
 }
 
+/// GValue: a GType and two data unions, zeroed before `g_value_init`.
+const Value = extern struct { g_type: usize = 0, data: [2]u64 = @splat(0) };
+const g_type_double: usize = 15 << 2;
+const static_scope: usize = 1; // G_SIGNAL_TYPE_STATIC_SCOPE, in a signal's types
+
+/// Emits a GTK 4 drop target's `drag-enter` or `drag-motion` at (x, y) with
+/// no drop and returns the action it offers. The arguments travel in GValues
+/// (`g_signal_emitv`), not C varargs (`g_signal_emit_by_name`): a variadic
+/// callee only saves the doubles in vector registers when %al says it should,
+/// and not every compiler's indirect call leaves %al as it set it.
+fn dragAt(target: Obj, signal: [*:0]const u8, x: f64, y: f64) !c_uint {
+    const Query = extern struct {
+        id: c_uint,
+        name: ?[*:0]const u8,
+        itype: usize,
+        flags: c_uint,
+        return_type: usize,
+        n_params: c_uint,
+        param_types: [*]const usize,
+    };
+    const lookup = try sym("g_signal_lookup", fn ([*:0]const u8, usize) callconv(.c) c_uint);
+    const query = try sym("g_signal_query", fn (c_uint, *Query) callconv(.c) void);
+    const emitv = try sym("g_signal_emitv", fn ([*]const Value, c_uint, u32, *Value) callconv(.c) void);
+    const init = try sym("g_value_init", fn (*Value, usize) callconv(.c) *Value);
+    const unset = try sym("g_value_unset", fn (*Value) callconv(.c) void);
+    const setObject = try sym("g_value_set_object", fn (*Value, ?Obj) callconv(.c) void);
+    const setDouble = try sym("g_value_set_double", fn (*Value, f64) callconv(.c) void);
+    const getFlags = try sym("g_value_get_flags", fn (*const Value) callconv(.c) c_uint);
+    // G_TYPE_FROM_INSTANCE: an instance starts with its class, a class with its type.
+    const itype = @as(*const *const usize, @ptrCast(@alignCast(target))).*.*;
+    const id = lookup(signal, itype);
+    if (id == 0) return error.NoSuchSignal;
+    var q: Query = undefined;
+    query(id, &q);
+    // (GdkDrop *drop, double x, double y) -> GdkDragAction
+    if (q.n_params != 3 or q.param_types[1] & ~static_scope != g_type_double or
+        q.param_types[2] & ~static_scope != g_type_double) return error.UnexpectedSignature;
+    var args: [4]Value = @splat(.{});
+    _ = init(&args[0], itype);
+    setObject(&args[0], target);
+    _ = init(&args[1], q.param_types[0] & ~static_scope);
+    _ = init(&args[2], g_type_double);
+    setDouble(&args[2], x);
+    _ = init(&args[3], g_type_double);
+    setDouble(&args[3], y);
+    var result: Value = .{};
+    _ = init(&result, q.return_type & ~static_scope);
+    emitv(&args, id, 0, &result);
+    const action = getFlags(&result);
+    for (&args) |*v| unset(v);
+    unset(&result);
+    return action;
+}
+
 // Use real GTK file values and control when the drag source replies.
 const Source4 = struct {
     var offered: Obj = undefined;
@@ -100,13 +154,10 @@ test "GTK 4 native file drop reads GFile and GdkFileList and finishes after deli
     dnd.v4_api.gdk_drop_read_value_finish = Source4.value;
     dnd.v4_api.gdk_drop_finish = Source4.finish;
 
-    var action: c_uint = 0;
     try testing.expect(!s.ctx.acceptsDropAt(inside));
-    emit(target, "drag-enter", @as(?Obj, null), @as(f64, 70), @as(f64, 30), &action);
-    try testing.expectEqual(dnd.copy4, action);
+    try testing.expectEqual(dnd.copy4, try dragAt(target, "drag-enter", 70, 30));
     try testing.expectEqual(inside, s.ctx.input.drag_over.?);
-    emit(target, "drag-motion", @as(?Obj, null), @as(f64, 180), @as(f64, 30), &action);
-    try testing.expectEqual(0, action);
+    try testing.expectEqual(0, try dragAt(target, "drag-motion", 180, 30));
     try testing.expect(s.ctx.input.drag_over != null);
     emit(target, "drag-leave", @as(?Obj, null));
     s.frame();
@@ -118,13 +169,11 @@ test "GTK 4 native file drop reads GFile and GdkFileList and finishes after deli
     _ = init(&value, dnd.common.g_file_get_type());
     set(&value, a);
     try testing.expectEqual(0, files.drop4(target, a, 180, 30, s));
-    emit(target, "drag-enter", @as(?Obj, null), @as(f64, 70), @as(f64, 30), &action);
-    try testing.expectEqual(dnd.copy4, action);
+    try testing.expectEqual(dnd.copy4, try dragAt(target, "drag-enter", 70, 30));
     try testing.expectEqual(1, files.drop4(target, a, 70, 30, s));
     try testing.expectEqual(dnd.common.g_file_get_type(), Source4.requested);
     emit(target, "drag-leave", @as(?Obj, null));
-    emit(target, "drag-motion", @as(?Obj, null), @as(f64, 70), @as(f64, 30), &action);
-    try testing.expectEqual(0, action);
+    try testing.expectEqual(0, try dragAt(target, "drag-motion", 70, 30));
     s.frame();
     Source4.ready(a, &value, null);
     try testing.expectEqual(1, Source4.finished);
