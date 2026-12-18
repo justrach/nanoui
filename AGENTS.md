@@ -85,12 +85,14 @@ src/page_webview2_profile.zig  WebView2's profile folder
 src/windows/webview2.zig  WebView2's COM interfaces, by vtable slot
 src/tests_page.zig    the page's platform-free parts, tested
 src/ipc.zig           bound services, calls, typed events, page messages
+src/page_ipc.zig      who in a page may call the app's services (PageOptions.ipc_policy)
 src/tsgen.zig         comptime TypeScript declarations and JS client
 src/bridge.js         the page runtime (window.nanoui)
 src/menu.zig          menus from templates: roles, accelerators, checkboxes
 src/tray.zig          status bar icons (Windows: windows/tray.zig, the notification area;
                       windows/tray_model.zig, its menu model, tested everywhere)
-src/dialog.zig        open/save panels, message boxes
+src/dialog.zig        open/save panels, message boxes; dialog_sheet.zig: a Mac window's sheets
+                      (open, save, prompt, messageSheet)
 src/desktop.zig       clipboard, shell (open, reveal, trash), paths, appearance
 src/update.zig        updates from GitHub releases: check, verify, swap the bundle
 src/ui/ui.zig         native UI's public API and View
@@ -140,11 +142,15 @@ src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
                       global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
-                      global_shortcuts_model: tested everywhere);
+                      global_shortcuts_model: tested everywhere), window_widget
+                      (widget-style windows; widget_model: what each session is asked),
+                      drop_files (files dropped on native views);
                       webkit: WebKitGTK, loaded with dlopen
 src/windows/          Win32 backend: app, window, surface (events, frames) +
                       surface_gpu (paint, D3D11 present), d3d (swap chain),
                       ime (IMM32), win32 (the extern layer), desktop, dialog,
+                      automation (UI Automation: the tree, text ranges, attributes,
+                      annotations), drop_files (WM_DROPFILES),
                       vblank (the display's beat: WaitForVBlank on a thread),
                       surface_pace (frames on it, gathered moves, the frame log),
                       surface_win_keys, surface_win_mouse (the left and
@@ -179,6 +185,8 @@ apps/nanocua/         computer use for agents: MCP over a socket, the accessibil
                       there (VENDORED.md), not here
 site/                 the website (its own repo): Next.js on Cloudflare Workers, a gallery
 tools/lines.zig       the 600-line check
+tools/platform_matrix.zig  the platform matrix: each feature's cells and evidence (`zig build platform`;
+                      docs/platform-matrix.md)
 tools/version.sh      set or check the version (build.zig.zon) for a release
 .agents/skills/nanoui-app/  how to build, test and ship a full app on nanoui (from Harness)
 .github/workflows/    CI (tests on macOS and Linux) and releases from v* tags

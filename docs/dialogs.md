@@ -1,16 +1,16 @@
 # Dialog Lifetimes, Filters, and Secure Prompts
 
-nanoui provides synchronous modal system dialogs (`nanoui.dialog.open`, `save`, `message`, `prompt`), shared window-owned session state (`nanoui.dialog_session.Session`), and window-owned asynchronous macOS sheets (`openSheet`, `saveSheet`, `promptSheet`, `cancelForWindow`).
+nanoui provides synchronous modal system dialogs (`nanoui.dialog.open`, `save`, `message`, `prompt`), shared window-owned session state (`nanoui.dialog_session.Session`), and window-owned asynchronous macOS sheets (`openSheet`, `saveSheet`, `promptSheet`, `messageSheet`, `cancelForWindow`).
 
 ## Modal vs Window-Owned Async Lifetimes
 
 - **Call outside view building:** Never block a frame callback in a modal event loop. Trigger dialogs from a button/menu handler or schedule them with `App.soon` (required on macOS/iOS when invoked from a view action).
-- **Modal dialogs:** `dialog.open`, `dialog.save`, and `dialog.message` run a modal main-thread loop and return directly. On Linux, `openForWindow` and `saveForWindow` tie a `GtkFileChooserNative` modal dialog (`ChooserWait`) to a live `Window` so closing the window sends `GTK_RESPONSE_CANCEL`; GTK 4 choosers defer `gtk_native_dialog_destroy` by `chooser_release_ms` (`2000ms`) to avoid GTK path-bar disposal races.
+- **Modal dialogs:** `dialog.open`, `dialog.save`, and `dialog.message` run a modal main-thread loop and return directly. On Linux, `openForWindow` and `saveForWindow` tie a `GtkFileChooserNative` modal dialog (`ChooserWait`) to a live `Window` so closing the window sends `GTK_RESPONSE_CANCEL`; GTK 4 choosers defer `gtk_native_dialog_destroy` by `chooser_release_ms` (`2000ms`) to avoid GTK path-bar disposal races. On Windows, `openForWindow` and `saveForWindow` make `window` the dialog's owner whether or not it is the active one; `open` and `save` are owned by the app's active window.
 - **Window-owned async lifecycle (`dialog_session.Session`):**
   - **Single-flight per owner:** Starting a second dialog while one is active returns `error.DialogBusy`. Starting one after `ownerClosed()` returns `error.OwnerClosed`.
   - **Monotonic tokens:** Each `begin*` increments a `u64` generation token. OS completion blocks or async handlers holding stale tokens are ignored.
   - **Exactly-once cancellation:** `Session.cancel` and `Session.ownerClosed` transition `active = .none` *before* invoking the callback, so Escape, Cancel, sheet dismissal, or closing the owning window delivers `.cancelled` at most once.
-- **macOS sheets (`dialog_sheet.zig`):** `openSheet`, `saveSheet`, and `promptSheet` attach an AppKit sheet to `Window.nswindow`, duplicate `Filter` groups into a request-owned arena for the sheet's lifetime, and hook `Window.teardown()` via `ownerClosed(win)` so closing the window dismisses the sheet and detaches late OS callbacks safely.
+- **macOS sheets (`dialog_sheet.zig`):** `openSheet`, `saveSheet`, `promptSheet`, and `messageSheet` (the `dialog.message` alert, answered with a `MessageSheetResult`) attach an AppKit sheet to `Window.nswindow`, duplicate `Filter` groups into a request-owned arena for the sheet's lifetime, and hook `Window.teardown()` via `ownerClosed(win)` so closing the window dismisses the sheet and detaches late OS callbacks safely.
 
 ## Compound-Extension Filter Matching
 

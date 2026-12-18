@@ -27,11 +27,6 @@ pub const ScrollOffset = struct {
 pub const State = struct {
     /// `applyScroll` moved an offset. A quiet next frame may shift the scene.
     scroll_delta: bool = false,
-    /// The app says this animation only moved a clip. The next frame may
-    /// reuse the last scene instead of rebuilding the window.
-    clip_shift: bool = false,
-    clip_dx: f32 = 0,
-    clip_slot: f32 = 0,
     /// `ui.list` built this frame: its rows are not all in the tree.
     virtual_list: bool = false,
     /// Last painted scene, for a scroll that only moved.
@@ -54,13 +49,19 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme)
     // as one rebuilds the window on every wheel event.
     // A picture left out (no room in the atlas) would show missing when shifted in.
     if (rs.virtual_list or c.animating or c.changed or c.text.images.skipped) return;
-    if (cannotRetain(c, 0)) return;
-    rs.scroll_scene.clearRetainingCapacity();
-    rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;
+    // Every node hangs from the root (`addNode`), so one pass over the nodes
+    // finds every scroll box; one that cannot be shifted keeps the whole
+    // scene from being stored. A window without one has nothing a later
+    // scroll could shift: it stores nothing, rather than copying every
+    // instance on every idle frame.
     var i: u32 = 0;
     while (i < c.nodes.items.len) : (i += 1) {
         const n = c.node(i);
         if (!n.style.scroll) continue;
+        if (scrollCannotRetain(c, i)) {
+            rs.scroll_offsets.clearRetainingCapacity();
+            return;
+        }
         const y = c.scroll.get(n.id) orelse 0;
         rs.scroll_offsets.append(c.gpa, .{
             .id = n.id,
@@ -69,6 +70,10 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme)
             .view = n.rect,
         }) catch return;
     }
+    if (rs.scroll_offsets.items.len == 0) return;
+    rs.scroll_scene.clearRetainingCapacity();
+    rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;
+    c.work.scenes_stored += 1;
     rs.host_theme = theme;
     rs.scroll_scene_ok = true;
 }
@@ -127,6 +132,7 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     c.stats.nodes = c.nodes.items.len;
     c.stats.instances = instances.items.len;
     c.stats.passes = 0;
+    c.work.retained += 1;
     return true;
 }
 
@@ -201,14 +207,11 @@ fn clipInView(clip: [4]f32, view: types.Rect) bool {
     return @abs(clip[0] - view.x) < 0.6 and @abs(clip[1] - view.y) < 0.6 and clip[2] > view.x and clip[2] <= view.x + view.w + 0.6 and @abs(clip[3] - (view.y + view.h)) < 0.6;
 }
 
-fn cannotRetain(c: *Context, index: u32) bool {
+/// A scroll box whose scene cannot be shifted: it fades its edges, hides an
+/// idle bar, stands a spacer in for rows, or clips again inside.
+fn scrollCannotRetain(c: *Context, index: u32) bool {
     const n = c.node(index);
-    if (n.style.scroll and n.rect.h > 0 and (n.style.scroll_edge_fade > 0 or n.style.scroll_bar_idle > 0 or spacer(c, index, n.rect.h) or nestedClip(c, index))) return true;
-    var child = n.first_child;
-    while (child != none) : (child = c.node(child).next) {
-        if (cannotRetain(c, child)) return true;
-    }
-    return false;
+    return n.rect.h > 0 and (n.style.scroll_edge_fade > 0 or n.style.scroll_bar_idle > 0 or spacer(c, index, n.rect.h) or nestedClip(c, index));
 }
 
 fn nestedClip(c: *Context, root: u32) bool {

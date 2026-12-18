@@ -152,7 +152,7 @@ fn parseArgs(init: std.process.Init) !Options {
             if (!(scale > 0)) return error.InvalidArgument;
             i += 1;
         } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
-            std.debug.print("usage: hillclimb [--scene boxes,text,scroll,list,dashboard,springs,letters] [--frames N] [--repeat N] [--only nanoui|mygo|clay] [--width N] [--height N] [--scale F] [--label NAME] [--cheap-shadow] [--no-history]\n", .{});
+            std.debug.print("usage: hillclimb [--scene boxes,text,scroll,list,dashboard,springs,letters,tree] [--frames N] [--repeat N] [--only nanoui|mygo|clay] [--width N] [--height N] [--scale F] [--label NAME] [--cheap-shadow] [--no-history]\n", .{});
             std.process.exit(0);
         } else return error.UnknownArgument;
     }
@@ -190,6 +190,7 @@ pub fn main(init: std.process.Init) !void {
                 report.status(try std.fmt.allocPrint(arena, "nanoui · {s} · run {d}/{d}…", .{ @tagName(scene), rep + 1, opts.repeat }));
                 n_best = better(n_best, try runNanoui(gpa, scene, opts.frames));
             }
+            if (scene == .tree) continue; // nanoui's own scene: no twin to compare
             if (want(opts, "mygo") and has_mygo and mygo.ready) {
                 report.status(try std.fmt.allocPrint(arena, "mygo · {s} · run {d}/{d}…", .{ @tagName(scene), rep + 1, opts.repeat }));
                 if (mygo.run(init, scene, opts.frames)) |r| {
