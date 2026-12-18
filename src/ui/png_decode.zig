@@ -25,7 +25,26 @@ fn be32(b: []const u8) u32 {
     return std.mem.readInt(u32, b[0..4], .big);
 }
 
+/// A fixed-size check before copying a borrowed PNG. The full stream
+/// still needs validation once the clipboard is released.
+pub fn validHeader(bytes: []const u8) bool {
+    if (bytes.len < 33 or !std.mem.startsWith(u8, bytes, signature)) return false;
+    if (be32(bytes[8..]) != 13 or !std.mem.eql(u8, bytes[12..16], "IHDR")) return false;
+    const pixels = @as(u64, be32(bytes[16..])) * be32(bytes[20..]);
+    return pixels > 0 and pixels <= max_pixels and std.hash.Crc32.hash(bytes[12..29]) == be32(bytes[29..]);
+}
+
 pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
+    return parse(gpa, bytes, false);
+}
+
+/// Validate a PNG embedded in a larger allocation. Return its length
+/// through IEND without allocating scanlines or converting pixels.
+pub fn validatedLength(gpa: std.mem.Allocator, bytes: []const u8) Error!usize {
+    return parse(gpa, bytes, true);
+}
+
+fn parse(gpa: std.mem.Allocator, bytes: []const u8, comptime check_only: bool) Error!(if (check_only) usize else Decoded) {
     if (!std.mem.startsWith(u8, bytes, signature)) return error.NotPng;
     var pos: usize = signature.len;
     var width: u32 = 0;
@@ -46,6 +65,7 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
         const kind = bytes[pos + 4 .. pos + 8];
         if (pos == signature.len and !std.mem.eql(u8, kind, "IHDR")) return error.Corrupt;
         const data = bytes[pos + 8 .. pos + 8 + len];
+        if (check_only and std.hash.Crc32.hash(bytes[pos + 4 .. pos + 8 + len]) != be32(bytes[pos + 8 + len ..])) return error.Corrupt;
         pos += 12 + @as(usize, len);
         if (std.mem.eql(u8, kind, "IHDR")) {
             if (len != 13 or width != 0) return error.Corrupt;
@@ -128,6 +148,18 @@ pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) Error!Decoded {
     var input: std.Io.Reader = .fixed(idat.items);
     var window: [std.compress.flate.max_window_len]u8 = undefined;
     var z: std.compress.flate.Decompress = .init(&input, .zlib, &window);
+    if (check_only) {
+        for (passes[0..pass_count]) |sub| {
+            const stride = rowBytes(sub.width, bits_pp);
+            for (0..sub.height) |_| {
+                const filter = z.reader.takeByte() catch return error.Corrupt;
+                if (filter > 4) return error.Corrupt;
+                z.reader.discardAll(stride) catch return error.Corrupt;
+            }
+        }
+        if ((z.reader.discardShort(1) catch return error.Corrupt) != 0) return error.Corrupt;
+        return pos;
+    }
     const raw = z.reader.allocRemaining(gpa, .limited(scan_bytes + 1)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.Corrupt,

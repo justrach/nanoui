@@ -7,7 +7,7 @@ pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 const helpers = @import("tools/build_helpers.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "frameless", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "ios-open-urls", "document-input", "custom-editor" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "frameless", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "clipboard", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "ios-open-urls", "document-input", "custom-editor" };
 const frameworks = [_][]const u8{ "AppKit", "Carbon", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -31,6 +31,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "tester_shares_caches", b.option(bool, "tester-shares-caches", "Lend every Tester in a test binary one renderer and text system, kept warm (tests only)") orelse false);
 
     const os = target.result.os.tag;
+    const desktop = os == .macos or os == .windows or (os == .linux and !target.result.abi.isAndroid());
     const nanoui = b.addModule("nanoui", .{
         .root_source_file = b.path("src/nanoui.zig"),
         .target = target,
@@ -167,11 +168,10 @@ pub fn build(b: *std.Build) void {
         if ((os == .ios or target.result.abi.isAndroid()) and std.mem.eql(u8, name, "frameless")) continue;
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .ios and std.mem.startsWith(u8, name, "ios-")) continue;
-        if (os != .macos and os != .windows and os != .linux and std.mem.eql(u8, name, "page-drag")) continue;
-        if (target.result.abi.isAndroid() and std.mem.eql(u8, name, "page-drag")) continue;
+        if (!desktop and (std.mem.eql(u8, name, "page-drag") or std.mem.eql(u8, name, "clipboard"))) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
         // macOS and iOS, WebView2 on Windows, WebKitGTK on Linux.
-        const has_pages = os == .macos or os == .ios or os == .windows or (os == .linux and !target.result.abi.isAndroid());
+        const has_pages = desktop or os == .ios;
         if (!has_pages and (std.mem.eql(u8, name, "hello") or std.mem.eql(u8, name, "browser") or std.mem.eql(u8, name, "page-auth") or std.mem.eql(u8, name, "page-drop"))) continue;
         if (os == .ios) {
             addIosExample(b, name, target, optimize, nanoui);
@@ -198,6 +198,8 @@ pub fn build(b: *std.Build) void {
             b.step("frameless", "Build the desktop frameless example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "counter"))
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "clipboard"))
+            b.step("clipboard", "Build the desktop clipboard example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drop"))
             b.step("page-drop", "Build the inbound webview file drop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drag"))
@@ -271,7 +273,8 @@ pub fn build(b: *std.Build) void {
     }
 
     if (!target.result.abi.isAndroid()) {
-        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor" }) |name| {
+        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor", "clipboard" }) |name| {
+            if (!desktop and std.mem.eql(u8, name, "clipboard")) continue;
             const example_test = b.addTest(.{ .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,
@@ -280,6 +283,8 @@ pub fn build(b: *std.Build) void {
             }) });
             const run_example_test = b.addRunArtifact(example_test);
             test_step.dependOn(&run_example_test.step);
+            if (std.mem.eql(u8, name, "clipboard"))
+                b.step("test-clipboard", "Test the desktop clipboard example offscreen").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "custom-editor"))
                 b.step("test-custom-editor", "Test the custom editor text services fixture").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "document-input"))

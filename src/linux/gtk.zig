@@ -18,6 +18,14 @@ pub const GList = extern struct { data: ?*anyopaque, next: ?*GList, prev: ?*GLis
 
 pub const Rectangle = extern struct { x: c_int, y: c_int, width: c_int, height: c_int };
 pub const Requisition = extern struct { width: c_int, height: c_int };
+/// Prefix of GTK 3's GdkEventOwnerChange.
+pub const EventOwnerChange = extern struct {
+    kind: c_int,
+    window: ?*Widget,
+    send_event: i8,
+    owner: ?*Widget,
+    reason: c_int,
+};
 
 /// What GTK 3 and 4 both have, alike: GLib, GObject, cairo, and the GTK
 /// calls that didn't change.
@@ -176,6 +184,8 @@ pub const Api3 = struct {
     gtk_im_context_set_client_window: *const fn (im: *anyopaque, window: ?*anyopaque) callconv(.c) void,
     gtk_im_context_filter_keypress: *const fn (im: *anyopaque, event: *Event) callconv(.c) c_int,
     gtk_clipboard_get: *const fn (selection: ?*anyopaque) callconv(.c) *anyopaque,
+    gdk_display_supports_selection_notification: *const fn (display: *anyopaque) callconv(.c) c_int,
+    gdk_selection_owner_get: *const fn (selection: ?*anyopaque) callconv(.c) ?*Widget,
     gtk_clipboard_set_text: *const fn (cb: *anyopaque, text: [*]const u8, len: c_int) callconv(.c) void,
     gtk_clipboard_wait_for_text: *const fn (cb: *anyopaque) callconv(.c) ?[*:0]u8,
     gtk_dialog_run: *const fn (dialog: *Widget) callconv(.c) c_int,
@@ -327,6 +337,31 @@ pub var v4 = false;
 pub var force3 = false;
 var loaded = false;
 var display: ?bool = null;
+var startup_envp_checked = false;
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+/// Run before dlopen. GTK 4 can shorten envp at load time, GTK 3 at init.
+/// Zig 0.17 uses the old length and can panic on the first stderr write.
+/// https://codeberg.org/ziglang/zig/issues/35512
+/// Remove after https://codeberg.org/ziglang/zig/pulls/36817 ships.
+pub fn protectStartupEnvp() void {
+    if (startup_envp_checked) return;
+    startup_envp_checked = true;
+
+    // GTK clears these to prevent inheritance by child processes.
+    // DESKTOP_STARTUP_ID tracks launch notifications.
+    // XDG_ACTIVATION_TOKEN requests Wayland window activation.
+    // DESKTOP_AUTOSTART_ID identifies the session manager's client.
+    if (std.c.getenv("DESKTOP_STARTUP_ID") == null and
+        std.c.getenv("XDG_ACTIVATION_TOKEN") == null and
+        std.c.getenv("DESKTOP_AUTOSTART_ID") == null) return;
+
+    // A temporary entry makes glibc copy the table, leaving Zig's envp intact.
+    const key = "NANOUI_GTK_ENV_PROBE";
+    if (std.c.getenv(key) == null and setenv(key, "1", 0) == 0) _ = unsetenv(key);
+}
 
 /// `NANOUI_GTK=3` asks for GTK 3.
 pub fn wantsThree() bool {
@@ -349,6 +384,7 @@ pub fn ready() bool {
 /// Enough for GLib's timers and watches: `ready` starts it for windows.
 pub fn load() bool {
     if (loaded) return true;
+    protectStartupEnvp();
     if (!wantsThree() and !force3) {
         // Ahead of GTK 4, when a layer surface is coming: see `layerShellLib`.
         if (wants_layer_shell) _ = layerShellLib();

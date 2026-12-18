@@ -85,6 +85,7 @@ pub const Window = struct {
     on_key: ?Callback = null,
     on_fullscreen: ?Callback = null,
     closed: bool = false,
+    close_pending: bool = false,
     full_screen: bool = false,
     view: ?ui.View = null,
     /// The page, when the window shows one instead of native UI.
@@ -276,12 +277,6 @@ pub const Window = struct {
         chrome.applyBackdrop(self);
     }
 
-    fn of(hwnd: w.HWND) ?*Window {
-        const p = w.GetWindowLongPtrW(hwnd, w.GWLP_USERDATA);
-        if (p == 0) return null;
-        return @ptrFromInt(@as(usize, @bitCast(p)));
-    }
-
     fn wndProc(hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) callconv(.winapi) w.LRESULT {
         const self = of(hwnd) orelse return w.DefWindowProcW(hwnd, msg, wp, lp);
         if (@import("automation.zig").message(self, msg, wp, lp)) |result| return result;
@@ -296,6 +291,12 @@ pub const Window = struct {
         // the window open — an unsaved-document question, or a window that only
         // hides.
         if (msg == w.WM_CLOSE) {
+            // A clipboard provider can pump messages inside the view.
+            // Repost only once the frame is over, outside that nested loop.
+            if (self.surface) |s| if (s.in_frame) {
+                self.close_pending = true;
+                return 0;
+            };
             if (self.should_close) |sc| {
                 if (!sc.func(sc.ctx, self)) return 0;
             }
@@ -338,6 +339,7 @@ pub const Window = struct {
         }
         if (self.surface) |s| {
             const handled = s.handle(hwnd, msg, wp, lp);
+            if ((msg == w.WM_KEYDOWN or msg == w.WM_SYSKEYDOWN) and of(hwnd) != self) return 0;
             if (handled) |r| {
                 // After the surface has taken the size: the app hears about a
                 // resize once, when it is done — a drag reports at its end
@@ -520,3 +522,18 @@ pub const Window = struct {
         }
     }
 };
+
+pub fn of(hwnd: w.HWND) ?*Window {
+    const p = w.GetWindowLongPtrW(hwnd, w.GWLP_USERDATA);
+    if (p == 0) return null;
+    return @ptrFromInt(@as(usize, @bitCast(p)));
+}
+
+pub fn endFrame(surface: *Surface) void {
+    surface.in_frame = false;
+    const self = surface.window;
+    if (self.close_pending) {
+        self.close_pending = false;
+        self.close();
+    }
+}
