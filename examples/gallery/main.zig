@@ -46,6 +46,10 @@ pub const Gallery = struct {
     filter: ui.TextBuffer = .{},
     items: [64]Item = undefined,
     count: usize = 0,
+    /// The task last removed and where it was, for Edit ▸ Undo Remove Task;
+    /// where it went back, for Redo.
+    removed: ?struct { item: Item, at: usize } = null,
+    restored_at: ?usize = null,
     /// The rows of the List page that match `filter`, as indices into the
     /// 100 000. Rebuilt only when the filter text changes: it used to be built
     /// every frame, which is 100 000 `print` allocations and appends per frame,
@@ -363,11 +367,36 @@ pub const Gallery = struct {
             if (it.done) ui.badge(c, "done", c.theme.success);
             if (ui.button(c, "Remove", .{ .variant = .ghost, .size = 12 }).clicked) remove = i;
         }
-        if (remove) |i| {
-            std.mem.copyForwards(Item, g.items[i .. g.count - 1], g.items[i + 1 .. g.count]);
-            g.count -= 1;
+        if (remove) |i| g.removeTask(i);
+        // Edit ▸ Undo Remove Task, ⌘Z: the field above takes it while focused.
+        c.offerUndo(.{
+            .undo = if (g.removed != null) "Remove Task" else null,
+            .redo = if (g.restored_at != null) "Remove Task" else null,
+        });
+        if (c.shortcut(ui.undoShortcut(.undo))) g.restoreTask();
+        if (c.shortcut(ui.undoShortcut(.redo))) {
+            if (g.restored_at) |at| g.removeTask(at);
         }
         if (g.count == 0) ui.text(c, "Nothing to do.", .{ .color = c.theme.muted });
+    }
+
+    fn removeTask(g: *Gallery, i: usize) void {
+        if (i >= g.count) return;
+        g.removed = .{ .item = g.items[i], .at = i };
+        g.restored_at = null;
+        std.mem.copyForwards(Item, g.items[i .. g.count - 1], g.items[i + 1 .. g.count]);
+        g.count -= 1;
+    }
+
+    fn restoreTask(g: *Gallery) void {
+        const r = g.removed orelse return;
+        if (g.count == g.items.len) return;
+        const at = @min(r.at, g.count);
+        std.mem.copyBackwards(Item, g.items[at + 1 .. g.count + 1], g.items[at..g.count]);
+        g.items[at] = r.item;
+        g.count += 1;
+        g.removed = null;
+        g.restored_at = at;
     }
 
     /// Rebuilds `matches` only when the filter text is not the one they were
