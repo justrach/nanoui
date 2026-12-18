@@ -1,56 +1,10 @@
-//! The desktop around the app on Windows: the clipboard (as UTF-16 text),
+//! The desktop around the app on Windows: the clipboard,
 //! opening URLs and files with the shell, the known folders, the theme.
 const std = @import("std");
 const w = @import("win32.zig");
 const open_url = @import("../open_url.zig");
 
-const CF_UNICODETEXT = 13;
-
-pub const clipboard = struct {
-    pub fn readText(gpa: std.mem.Allocator) !?[]u8 {
-        if (w.OpenClipboard(null) == 0) return null;
-        defer _ = w.CloseClipboard();
-        const mem = w.GetClipboardData(CF_UNICODETEXT) orelse return null;
-        const p: [*:0]const u16 = @ptrCast(@alignCast(w.GlobalLock(mem) orelse return null));
-        defer _ = w.GlobalUnlock(mem);
-        return try std.unicode.utf16LeToUtf8Alloc(gpa, std.mem.span(p));
-    }
-
-    pub fn writeText(text: []const u8) void {
-        const n = std.unicode.calcUtf16LeLen(text) catch return;
-        // GMEM_MOVEABLE: the clipboard owns the block once `SetClipboardData`
-        // has taken it. Until then — a lock that fails, a clipboard that will
-        // not open, a set that fails — it is ours to free.
-        const mem = w.GlobalAlloc(0x0002, (n + 1) * 2) orelse return;
-        var owned = true;
-        defer if (owned) {
-            _ = w.GlobalFree(mem);
-        };
-        const p: [*]u16 = @ptrCast(@alignCast(w.GlobalLock(mem) orelse return));
-        _ = std.unicode.utf8ToUtf16Le(p[0..n], text) catch {};
-        p[n] = 0;
-        _ = w.GlobalUnlock(mem);
-        if (w.OpenClipboard(null) == 0) return;
-        defer _ = w.CloseClipboard();
-        _ = w.EmptyClipboard();
-        if (w.SetClipboardData(CF_UNICODETEXT, mem) == null) return;
-        owned = false;
-    }
-
-    pub fn changeCount() isize {
-        return 0;
-    }
-
-    /// Images on the clipboard: not read here yet.
-    pub fn readImage(_: std.mem.Allocator) !?[]u8 {
-        return null;
-    }
-
-    /// Files on the clipboard: not read here yet.
-    pub fn readFiles(_: std.mem.Allocator) !?[][]u8 {
-        return null;
-    }
-};
+pub const clipboard = @import("clipboard.zig");
 
 fn shellOpen(target: []const u8) bool {
     var buf: [4096]u16 = undefined;

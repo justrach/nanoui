@@ -416,7 +416,7 @@ pub fn paint(self: *Surface, h: w.HWND) void {
     if (self.size_dirty and !self.in_frame) {
         self.size_dirty = false;
         self.in_frame = true;
-        defer self.in_frame = false;
+        defer @import("window.zig").endFrame(self);
         self.buildFrame();
     }
     if (self.window.transparent) return presentLayered(self, h);

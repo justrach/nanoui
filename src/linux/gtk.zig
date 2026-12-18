@@ -15,6 +15,14 @@ pub const WeakNotify = *const fn (data: ?*anyopaque, where_the_object_was: *anyo
 
 pub const Rectangle = extern struct { x: c_int, y: c_int, width: c_int, height: c_int };
 pub const Requisition = extern struct { width: c_int, height: c_int };
+/// Prefix of GTK 3's GdkEventOwnerChange.
+pub const EventOwnerChange = extern struct {
+    kind: c_int,
+    window: ?*Widget,
+    send_event: i8,
+    owner: ?*Widget,
+    reason: c_int,
+};
 
 /// What GTK 3 and 4 both have, alike: GLib, GObject, cairo, and the GTK
 /// calls that didn't change.
@@ -167,6 +175,8 @@ pub const Api3 = struct {
     gtk_im_context_set_client_window: *const fn (im: *anyopaque, window: ?*anyopaque) callconv(.c) void,
     gtk_im_context_filter_keypress: *const fn (im: *anyopaque, event: *Event) callconv(.c) c_int,
     gtk_clipboard_get: *const fn (selection: ?*anyopaque) callconv(.c) *anyopaque,
+    gdk_display_supports_selection_notification: *const fn (display: *anyopaque) callconv(.c) c_int,
+    gdk_selection_owner_get: *const fn (selection: ?*anyopaque) callconv(.c) ?*Widget,
     gtk_clipboard_set_text: *const fn (cb: *anyopaque, text: [*]const u8, len: c_int) callconv(.c) void,
     gtk_clipboard_wait_for_text: *const fn (cb: *anyopaque) callconv(.c) ?[*:0]u8,
     gtk_dialog_run: *const fn (dialog: *Widget) callconv(.c) c_int,
