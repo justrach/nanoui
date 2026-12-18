@@ -325,6 +325,20 @@ pub const features = [_]Feature{
             .{ .path = "src/windows/window.zig", .needle = "all_spaces", .want = .absent },
         },
     },
+    .{
+        .name = "the Edit menu's Undo and Redo show Context.offerUndo",
+        .why = "nanoui builds no menu bar there (menu_accel.zig keeps accelerators only); Ctrl+Z and Ctrl+Shift+Z reach the view either way",
+        .macos = .yes,
+        .ios = .no,
+        .linux = .no,
+        .windows = .no,
+        .android = .no,
+        .evidence = &.{
+            .{ .path = "src/menu.zig", .needle = "menuWillOpen", .want = .present },
+            .{ .path = "src/ui/textinput.zig", .needle = "undoItemFor", .want = .present },
+            .{ .path = "src/menu_accel.zig", .needle = "undoItem", .want = .absent },
+        },
+    },
 };
 
 pub fn kindOf(f: Feature, host: Host) Kind {

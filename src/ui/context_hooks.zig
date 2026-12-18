@@ -477,6 +477,7 @@ pub fn begin(c: *Context) void {
     c.traffic_lights = null;
     c.title_bar_insets = .{};
     c.focused_text = null;
+    @import("undo_offer.zig").beginFrame(c);
     c.focused_multiline = false;
     c.focused_password = false;
     c.wants_wheel = false;
@@ -505,6 +506,7 @@ pub fn rebuild(c: *Context) void {
 
 pub fn finish(c: *Context) void {
     c.building = false;
+    @import("undo_offer.zig").finishFrame(c);
     @import("access_document.zig").seal(c);
     if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
     c.focus_is_text = c.focus != 0 and c.focused_text != null;
