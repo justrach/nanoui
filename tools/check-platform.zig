@@ -54,14 +54,18 @@ fn checkEvidence(io: std.Io, gpa: std.mem.Allocator) !usize {
                 continue;
             };
             defer gpa.free(src);
-            const found = if (isIdentLike(ev.needle)) containsIdent(src, ev.needle) else std.mem.indexOf(u8, src, ev.needle) != null;
-            const want = ev.want == .present;
+            const found = switch (ev.want) {
+                .called, .not_called => callsHook(src, ev.needle),
+                .present, .absent => if (isIdentLike(ev.needle)) containsIdent(src, ev.needle) else std.mem.indexOf(u8, src, ev.needle) != null,
+            };
+            const want = ev.want == .present or ev.want == .called;
             if (found != want) {
                 const issue = if (f.issue) |n| n else 0;
+                const calls = ev.want == .called or ev.want == .not_called;
                 std.debug.print("platform: {s}: {s} {s} {s}", .{
                     f.name,
                     ev.path,
-                    if (want) "missing" else "now contains",
+                    if (want) (if (calls) "never calls" else "missing") else (if (calls) "now calls" else "now contains"),
                     ev.needle,
                 });
                 if (issue != 0) {
@@ -72,6 +76,37 @@ fn checkEvidence(io: std.Io, gpa: std.mem.Allocator) !usize {
         }
     }
     return fail;
+}
+
+/// Whether `src` calls the `App.Options` hook `name`: reads
+/// `options.<name>` to call it — `orelse` (then `f(...)`), `) |f|`, or
+/// `.?(`. A declaration (`name: ?*const fn …`), a test against null, or
+/// an assignment is not a call.
+fn callsHook(src: []const u8, name: []const u8) bool {
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, src, pos, "options.")) |at| {
+        pos = at + "options.".len;
+        if (!std.mem.startsWith(u8, src[pos..], name)) continue;
+        const rest = src[pos + name.len ..];
+        if (rest.len > 0 and isIdentChar(rest[0])) continue;
+        if (std.mem.startsWith(u8, rest, ".?(") or std.mem.startsWith(u8, rest, ") |")) return true;
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, rest, " \t\r\n"), "orelse")) return true;
+    }
+    return false;
+}
+
+test "a hook is called when it is read to be called, not when it is declared" {
+    const cases = [_]struct { src: []const u8, called: bool }{
+        .{ .src = "const f = app.options.on_active orelse return;", .called = true },
+        .{ .src = "const f = app.options.on_active\n        orelse return;", .called = true },
+        .{ .src = "if (self.options.on_active) |f| f(self.options.ctx, now);", .called = true },
+        .{ .src = "app.options.on_active.?(app.options.ctx);", .called = true },
+        .{ .src = "on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,", .called = false },
+        .{ .src = "if (self.options.on_active == null) return;", .called = false },
+        .{ .src = "self.options.on_active = null;", .called = false },
+        .{ .src = "if (self.options.on_active_late) |f| f(ctx, true);", .called = false },
+    };
+    for (cases) |case| try std.testing.expectEqual(case.called, callsHook(case.src, "on_active"));
 }
 
 fn isIdentLike(s: []const u8) bool {

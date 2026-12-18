@@ -32,8 +32,12 @@ that claims this API actually implement it?”
 | #501 | `Page.startFileDrag` is implemented for WKWebView (`src/page_webkit.zig`), WebView2 (`src/page_webview2_file_drag.zig`) and WebKitGTK (`src/page_webkitgtk_file_drag.zig`). | `startFileDrag` in `page_webkit*.zig`, `page_webview2.zig`, `page_webkitgtk.zig` |
 | #502 | macOS, Windows and Linux register global shortcuts (Linux: X11 grabs, and the GlobalShortcuts portal on Wayland, `src/linux/global_shortcuts*.zig`). iOS and Android call `src/global_shortcuts_stub.zig` and return `error.GlobalShortcutsUnsupported`; they have no such API. | `global_shortcuts_stub` imports in `src/ios/app.zig`, `src/android/app.zig` |
 
-The same pattern shows up as “accepted here and not called yet” comments on
+The same pattern showed up as “accepted here and not called yet” comments on
 Linux and Windows `Options` hooks: the type-checks, the behavior does not.
+Those hooks are now called where the host has an equivalent (`on_active`,
+and `on_open_urls` on Linux) and marked not applicable where it has none
+(`on_reopen`, `on_continue_activity`); a hook's `yes` in the matrix needs a
+call site, not a field.
 
 **Guardrail:** a per-host feature matrix (`tools/platform_matrix.zig`) whose
 evidence is grep’d on every PR. A `stub` or `no` cell needs an issue
