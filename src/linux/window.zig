@@ -213,6 +213,12 @@ pub const Window = struct {
     }
 
     fn canClose(self: *Window) bool {
+        // Clipboard reads and dialogs may run a nested GTK loop. Keep the
+        // view and its context alive until the frame has returned.
+        if (self.surface) |s| if (s.in_frame) {
+            s.close_pending = true;
+            return false;
+        };
         if (self.should_close) |callback| return callback.func(callback.ctx, self);
         return true;
     }

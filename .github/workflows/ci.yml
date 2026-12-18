@@ -110,8 +110,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-3-0t64 libgtk-4-1 libwebkit2gtk-4.1-0 libwebkitgtk-6.0-4 libegl1 libegl-mesa0 libgles2 libgl1-mesa-dri fonts-dejavu-core fonts-noto-core dbus xvfb xauth zsh
       - run: zig build test-bin --prefix zig-out/linux
       # GTK 4 with WebKitGTK 6.0; the page's test then runs under GTK 3 with 4.1.
-      - run: NANOUI_TEST_NATIVE_FILE_CHOOSER=1 xvfb-run -a dbus-run-session -- zig-out/linux/bin/nanoui-tests
-      - run: NANOUI_TEST_NATIVE_FILE_CHOOSER=1 NANOUI_GTK=3 xvfb-run -a dbus-run-session -- zig-out/linux/bin/nanoui-tests
+      - run: GDK_BACKEND=x11 NANOUI_TEST_PRIVATE_CLIPBOARD=1 NANOUI_TEST_NATIVE_FILE_CHOOSER=1 xvfb-run -a dbus-run-session -- zig-out/linux/bin/nanoui-tests
+      - run: GDK_BACKEND=x11 NANOUI_TEST_PRIVATE_CLIPBOARD=1 NANOUI_TEST_NATIVE_FILE_CHOOSER=1 NANOUI_GTK=3 xvfb-run -a dbus-run-session -- zig-out/linux/bin/nanoui-tests
       # A live window under each GTK and renderer mode: default (auto CPU on
       # llvmpipe/Xvfb) and explicit NANOUI_RENDERER=gl under both GTK 4 and GTK 3.
       - name: The counter under GTK 4 and GTK 3
@@ -119,7 +119,8 @@ jobs:
           zig build
           for v in 4 3; do
             for mode in auto gl; do
-              NANOUI_GTK=$v NANOUI_RENDERER=$mode NANOUI_DEBUG=1 timeout 4 xvfb-run -a zig-out/bin/counter > gtk${v}_${mode}.txt 2>&1 || true
+              # GTK unsets this before the first debug print scans the environment.
+              DESKTOP_STARTUP_ID=nanoui_TIME42 NANOUI_GTK=$v NANOUI_RENDERER=$mode NANOUI_DEBUG=1 timeout 4 xvfb-run -a zig-out/bin/counter > gtk${v}_${mode}.txt 2>&1 || true
               grep -q "nanoui: GTK $v" gtk${v}_${mode}.txt && grep -q "nanoui: first-frame" gtk${v}_${mode}.txt && ! grep -qi "panic\|exception" gtk${v}_${mode}.txt || { cat gtk${v}_${mode}.txt; exit 1; }
             done
           done
@@ -209,6 +210,7 @@ jobs:
           }
       - run: zig-out/windows/bin/nanoui-tests.exe
         env:
+          NANOUI_TEST_PRIVATE_CLIPBOARD: '1'
           NANOUI_TEST_WEBVIEW2_DOWNLOAD: '1'
           NANOUI_TEST_WEBVIEW2_DROP: '1'
       - run: zig build test-headless -Doptimize=Debug

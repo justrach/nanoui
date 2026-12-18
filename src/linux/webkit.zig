@@ -132,6 +132,8 @@ const names4x = [_][*:0]const u8{ "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.0.s
 /// but only with 6.0 and only where its sandbox can start; many machines have
 /// GTK 4 and only 4.1.
 pub fn prepare() void {
+    // Loading WebKitGTK can load GTK before gtk.load() does.
+    gtk.protectStartupEnvp();
     const three = gtk.wantsThree();
     const six_here = !three and open(name6) != null;
     if (six_here and !sandboxFails()) return;
