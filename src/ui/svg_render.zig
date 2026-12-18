@@ -9,6 +9,7 @@ const raster = @import("svg_raster.zig");
 const style = @import("svg_style.zig");
 const paint_mod = @import("svg_paint.zig");
 const mask_mod = @import("svg_mask.zig");
+const shapes = @import("svg_shapes.zig");
 const tags = @import("svg_tags.zig");
 const Tag = tags.Tag;
 const Tags = tags.Tags;
@@ -20,8 +21,70 @@ const Allocator = std.mem.Allocator;
 
 const max_depth = 64;
 const max_use_depth = 12;
-/// Shapes drawn at most: `use`s of `use`s can ask for very many.
-const max_shapes = 400_000;
+const max_scratch_pixels = 2048 * 2048;
+
+/// Reusable pixel buffers for repeated SVG rasterizations.
+pub const Scratch = struct {
+    acc: []f32 = &.{},
+    cov: []f32 = &.{},
+    dirty: Region = .{},
+    dirty_w: usize = 0,
+    acc_clean: bool = false,
+    cov_clean: bool = false,
+
+    pub fn deinit(s: *Scratch, gpa: Allocator) void {
+        if (s.acc.len > 0) gpa.free(s.acc);
+        if (s.cov.len > 0) gpa.free(s.cov);
+        s.* = .{};
+    }
+
+    fn clearDirtyAcc(s: *Scratch) void {
+        const cap_px = s.acc.len / 4;
+        if (s.dirty_w == 0 or s.dirty_w > cap_px) {
+            @memset(s.acc, 0);
+            return;
+        }
+        const max_rows = cap_px / s.dirty_w;
+        const y0 = @min(s.dirty.y0, max_rows);
+        const y1 = @min(s.dirty.y1, max_rows);
+        const x0 = @min(s.dirty.x0, s.dirty_w);
+        const x1 = @min(s.dirty.x1, s.dirty_w);
+        if (x0 >= x1 or y0 >= y1) return;
+        const span_floats = (x1 - x0) * 4;
+        for (y0..y1) |y| {
+            const off = (y * s.dirty_w + x0) * 4;
+            @memset(s.acc[off .. off + span_floats], 0);
+        }
+    }
+
+    fn acquire(s: *Scratch, gpa: Allocator, pixels: usize) !?struct { acc: []f32, cov: []f32 } {
+        if (pixels > max_scratch_pixels) return null;
+        const need_acc = pixels * 4;
+        if (s.acc.len < need_acc) {
+            if (s.acc.len > 0) gpa.free(s.acc);
+            s.acc = &.{};
+            s.acc = try gpa.alloc(f32, need_acc);
+            @memset(s.acc, 0);
+        } else if (s.acc_clean) {
+            if (!s.dirty.isEmpty()) s.clearDirtyAcc();
+        } else {
+            @memset(s.acc[0..need_acc], 0);
+        }
+        if (s.cov.len < pixels) {
+            if (s.cov.len > 0) gpa.free(s.cov);
+            s.cov = &.{};
+            s.cov = try gpa.alloc(f32, pixels);
+            @memset(s.cov, 0);
+        } else if (!s.cov_clean) {
+            @memset(s.cov[0..pixels], 0);
+        }
+        s.dirty = .{};
+        s.dirty_w = 0;
+        s.acc_clean = false;
+        s.cov_clean = false;
+        return .{ .acc = s.acc[0..need_acc], .cov = s.cov[0..pixels] };
+    }
+};
 
 /// Passed over with all they hold.
 const undrawn = [_][]const u8{ "defs", "clipPath", "mask", "linearGradient", "radialGradient", "pattern", "symbol", "marker", "title", "desc", "metadata", "style", "script", "text", "filter", "foreignObject", "image" };
@@ -53,14 +116,39 @@ pub const Renderer = struct {
     shapes: u32 = 0,
     /// Pixels a user unit at the root, for `non-scaling-stroke`.
     root_scale: f32 = 1,
+    owns_buffers: bool = true,
+    scratch: ?*Scratch = null,
+    run_done: bool = false,
 
     pub fn init(gpa: Allocator, src: []const u8, w: usize, h: usize, current: [4]f32) !*Renderer {
+        return initWithScratch(gpa, src, w, h, current, null);
+    }
+
+    pub fn initWithScratch(gpa: Allocator, src: []const u8, w: usize, h: usize, current: [4]f32, scratch: ?*Scratch) !*Renderer {
         const r = try gpa.create(Renderer);
         errdefer gpa.destroy(r);
-        const acc = try gpa.alloc(f32, w * h * 4);
-        errdefer gpa.free(acc);
-        @memset(acc, 0);
-        const cov = try gpa.alloc(f32, w * h);
+        var owns_buffers = true;
+        var acc: []f32 = &.{};
+        var cov: []f32 = &.{};
+        var sc_used: ?*Scratch = null;
+        if (scratch) |sc| {
+            if (try sc.acquire(gpa, w * h)) |bufs| {
+                acc = bufs.acc;
+                cov = bufs.cov;
+                owns_buffers = false;
+                sc_used = sc;
+            }
+        }
+        errdefer if (owns_buffers) {
+            if (cov.len > 0) gpa.free(cov);
+            if (acc.len > 0) gpa.free(acc);
+        };
+        if (owns_buffers) {
+            acc = try gpa.alloc(f32, w * h * 4);
+            @memset(acc, 0);
+            cov = try gpa.alloc(f32, w * h);
+            @memset(cov, 0);
+        }
         r.* = .{
             .gpa = gpa,
             .src = src,
@@ -71,6 +159,8 @@ pub const Renderer = struct {
             .polys = .{ .gpa = gpa },
             .cov = cov,
             .base = .{ .px = acc },
+            .owns_buffers = owns_buffers,
+            .scratch = sc_used,
         };
         r.layer = &r.base;
         try r.prepass();
@@ -86,8 +176,17 @@ pub const Renderer = struct {
         r.gradients.deinit(gpa);
         r.f.deinit();
         r.polys.deinit();
-        gpa.free(r.cov);
-        gpa.free(r.base.px);
+        if (r.owns_buffers) {
+            gpa.free(r.cov);
+            gpa.free(r.base.px);
+        } else if (r.scratch) |sc| {
+            if (r.run_done) {
+                sc.dirty = r.base.dirty;
+                sc.dirty_w = r.w;
+                sc.acc_clean = true;
+                sc.cov_clean = true;
+            }
+        }
         for (r.spare.items) |px| gpa.free(px);
         r.spare.deinit(gpa);
         gpa.destroy(r);
@@ -116,7 +215,7 @@ pub const Renderer = struct {
         }
     }
 
-    fn sheetOf(r: *const Renderer) ?*const style.Sheet {
+    pub fn sheetOf(r: *const Renderer) ?*const style.Sheet {
         return if (r.sheet.rules.items.len > 0) &r.sheet else null;
     }
 
@@ -127,7 +226,10 @@ pub const Renderer = struct {
             if (tag.kind == .close or !std.mem.eql(u8, tag.name, "svg")) continue;
             var st = r.root_style.inherit();
             style.apply(&st, tag, r.sheetOf());
-            if (st.hidden) return true;
+            if (st.hidden) {
+                r.run_done = true;
+                return true;
+            }
             const w: f32 = @floatFromInt(r.w);
             const h: f32 = @floatFromInt(r.h);
             var vb = viewBox(tag);
@@ -137,8 +239,10 @@ pub const Renderer = struct {
             st.vp = .{ vb.?[2], vb.?[3] };
             r.root_scale = fit.lengthScale();
             try r.group(&it, tag, &st);
+            r.run_done = true;
             return true;
         }
+        r.run_done = true;
         return false;
     }
 
@@ -311,154 +415,7 @@ pub const Renderer = struct {
 
     /// Draws one shape element; what isn't one draws nothing.
     fn shape(r: *Renderer, tag: Tag, st: *const Style) anyerror!void {
-        if (!st.visible and !st.wantsLayer()) return;
-        r.shapes += 1;
-        if (r.shapes > max_shapes) return;
-        r.f.clear();
-        r.f.t = st.t;
-        if (!try outline(&r.f, tag, st.vp)) return;
-        const fills = paints(st.fill);
-        const strokes = paints(st.stroke) and st.stroke_width > 0;
-        const both_group = fills and strokes and st.opacity < 0.999;
-        if (st.clip != null or st.mask != null or both_group) {
-            const bbox = r.userBox(st);
-            const prev = try r.pushLayer();
-            var inner = st.*;
-            inner.opacity = 1;
-            inner.clip = null;
-            inner.mask = null;
-            r.paintShape(&inner, bbox) catch |e| {
-                r.layer = prev;
-                return e;
-            };
-            try r.popLayer(prev, st, bbox);
-            return;
-        }
-        if (!st.visible) return;
-        try r.paintShape(st, r.userBox(st));
-    }
-
-    fn paints(p: style.Paint) bool {
-        return p != .none;
-    }
-
-    /// The flattened shape's box in user units.
-    fn userBox(r: *const Renderer, st: *const Style) [4]f32 {
-        const inv = st.t.inverse() orelse return .{ 0, 0, 0, 0 };
-        var x0: f32 = std.math.inf(f32);
-        var y0: f32 = std.math.inf(f32);
-        var x1: f32 = -std.math.inf(f32);
-        var y1: f32 = -std.math.inf(f32);
-        for (r.f.points.items) |p| {
-            const q = inv.apply(p);
-            x0 = @min(x0, q[0]);
-            y0 = @min(y0, q[1]);
-            x1 = @max(x1, q[0]);
-            y1 = @max(y1, q[1]);
-        }
-        if (x1 < x0) return .{ 0, 0, 0, 0 };
-        return .{ x0, y0, x1 - x0, y1 - y0 };
-    }
-
-    fn paintShape(r: *Renderer, st: *const Style, bbox: [4]f32) !void {
-        if (st.stroke_first) try r.strokeOf(st, bbox);
-        if (paints(st.fill)) if (try r.sourceOf(st.fill, st, bbox)) |src| {
-            r.polys.clear();
-            r.polys.xf = null;
-            for (r.f.subpaths.items) |s| try r.polys.polygon(r.f.of(s));
-            const reg = try r.polys.fillRegion(st.rule, r.w, r.h, r.cov, st.clip_rect);
-            r.put(reg, src, st.opacity * st.fill_opacity);
-        };
-        if (!st.stroke_first) try r.strokeOf(st, bbox);
-    }
-
-    fn strokeOf(r: *Renderer, st: *const Style, bbox: [4]f32) !void {
-        if (!paints(st.stroke) or st.stroke_width <= 0) return;
-        const src = try r.sourceOf(st.stroke, st, bbox) orelse return;
-        r.polys.clear();
-        const scale = st.t.lengthScale();
-        // A shape's stroke scales as it does; where that isn't the same both
-        // ways, it's made in user space and carried over.
-        const in_user = !st.non_scaling_stroke and !st.t.uniform();
-        const inv = if (in_user) st.t.inverse() else null;
-        const k: f32 = if (inv != null) 1 else if (st.non_scaling_stroke) r.root_scale else scale;
-        const opts: raster.StrokeStyle = .{
-            .half = st.stroke_width * k / 2,
-            .cap = st.cap,
-            .join = st.join,
-            .miter_limit = st.miter_limit,
-            .detail = if (inv != null) scale else 1,
-        };
-        r.polys.xf = if (inv != null) st.t else null;
-        defer r.polys.xf = null;
-        var user: std.ArrayList(geom.Point) = .empty;
-        defer user.deinit(r.gpa);
-        for (r.f.subpaths.items) |s| {
-            var pts = r.f.of(s);
-            if (inv) |iv| {
-                user.clearRetainingCapacity();
-                for (pts) |p| try user.append(r.gpa, iv.apply(p));
-                pts = user.items;
-            }
-            if (st.dash_n > 0) {
-                var scaled: [style.max_dashes]f32 = undefined;
-                for (st.dash[0..st.dash_n], 0..) |d, i| scaled[i] = d * k;
-                var sink: DashSink = .{ .polys = &r.polys, .opts = opts };
-                try raster.dash(r.gpa, pts, s.closed, scaled[0..st.dash_n], st.dash_offset * k, &sink);
-            } else {
-                try raster.stroke(&r.polys, pts, s.closed, opts);
-            }
-        }
-        const reg = try r.polys.fillRegion(.nonzero, r.w, r.h, r.cov, st.clip_rect);
-        r.put(reg, src, st.opacity * st.stroke_opacity);
-    }
-
-    const DashSink = struct {
-        polys: *raster.Polygons,
-        opts: raster.StrokeStyle,
-        pub fn dash(s: *DashSink, pts: []const geom.Point) !void {
-            try raster.stroke(s.polys, pts, false, s.opts);
-        }
-    };
-
-    fn put(r: *Renderer, reg: Region, src: paint_mod.Source, opacity: f32) void {
-        if (reg.isEmpty()) return;
-        paint_mod.composite(r.layer.px, r.cov, r.w, reg, src, opacity);
-        r.layer.dirty = r.layer.dirty.join(reg);
-    }
-
-    fn sourceOf(r: *Renderer, p: style.Paint, st: *const Style, bbox: [4]f32) !?paint_mod.Source {
-        return switch (p) {
-            .none => null,
-            .current => .{ .color = st.color },
-            .color => |c| .{ .color = c },
-            .url => |u| blk: {
-                if (try r.gradient(u.id, st)) |g| {
-                    if (g.stops == 0) break :blk null;
-                    if (g.solid) |c| break :blk .{ .color = c };
-                    const placed = paint_mod.place(g, st.t, bbox, st.vp) orelse break :blk null;
-                    break :blk .{ .gradient = placed };
-                }
-                break :blk switch (u.fallback) {
-                    .none => null,
-                    .current => .{ .color = st.color },
-                    .color => |c| .{ .color = c },
-                };
-            },
-        };
-    }
-
-    fn gradient(r: *Renderer, id: []const u8, st: *const Style) !?*const paint_mod.Gradient {
-        if (r.gradients.get(id)) |g| return g;
-        const at = r.ids.get(id);
-        var made: ?*paint_mod.Gradient = null;
-        if (at) |offset| if (try paint_mod.load(r.gpa, r.src, &r.ids, offset, r.sheetOf(), st.color)) |g| {
-            const p = try r.gpa.create(paint_mod.Gradient);
-            p.* = g;
-            made = p;
-        };
-        try r.gradients.put(r.gpa, id, made);
-        return made;
+        return shapes.shape(r, tag, st);
     }
 
     /// A fresh layer to draw into; gives the one to go back to.
@@ -561,31 +518,4 @@ pub fn fitViewBox(vb: [4]f32, x: f32, y: f32, w: f32, h: f32, par: ?[]const u8) 
 }
 
 /// Builds the element's outline; false if it isn't a shape.
-pub fn outline(f: *Flattener, tag: Tag, vp: [2]f32) !bool {
-    const n = tag.name;
-    const eq = std.mem.eql;
-    const num = struct {
-        fn of(t: Tag, k: []const u8, ref: f32) f32 {
-            return style.length(t.attr(k) orelse "", ref) orelse 0;
-        }
-    }.of;
-    if (eq(u8, n, "path")) {
-        try svg_path.path(f, tag.attr("d") orelse return false);
-    } else if (eq(u8, n, "rect")) {
-        const rx = if (tag.attr("rx")) |v| style.length(v, vp[0]) else null;
-        const ry = if (tag.attr("ry")) |v| style.length(v, vp[1]) else null;
-        try svg_path.rect(f, num(tag, "x", vp[0]), num(tag, "y", vp[1]), num(tag, "width", vp[0]), num(tag, "height", vp[1]), rx, ry);
-    } else if (eq(u8, n, "circle")) {
-        const diag = @sqrt((vp[0] * vp[0] + vp[1] * vp[1]) / 2);
-        const c = num(tag, "r", diag);
-        try svg_path.ellipse(f, num(tag, "cx", vp[0]), num(tag, "cy", vp[1]), c, c);
-    } else if (eq(u8, n, "ellipse")) {
-        try svg_path.ellipse(f, num(tag, "cx", vp[0]), num(tag, "cy", vp[1]), num(tag, "rx", vp[0]), num(tag, "ry", vp[1]));
-    } else if (eq(u8, n, "line")) {
-        try f.moveTo(.{ num(tag, "x1", vp[0]), num(tag, "y1", vp[1]) });
-        try f.lineTo(.{ num(tag, "x2", vp[0]), num(tag, "y2", vp[1]) });
-    } else if (eq(u8, n, "polyline") or eq(u8, n, "polygon")) {
-        try svg_path.poly(f, tag.attr("points") orelse return false, n[4] == 'g');
-    } else return false;
-    return f.subpaths.items.len > 0;
-}
+pub const outline = shapes.outline;

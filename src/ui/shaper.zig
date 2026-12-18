@@ -35,8 +35,11 @@ const Shaped = struct {
     width: f32 = 0,
 };
 
-fn shapeShort(font: cf.CTFontRef, s: []const u8) Shaped {
-    const attr = cf.attributed(s, font);
+fn shapeShort(font: cf.CTFontRef, attrs: cf.CFDictionaryRef, chars: []const u16) Shaped {
+    _ = font;
+    const str = cf.CFStringCreateWithCharactersNoCopy(null, chars.ptr, @intCast(chars.len), cf.kCFAllocatorNull).?;
+    defer cf.CFRelease(str);
+    const attr = cf.CFAttributedStringCreate(null, str, attrs).?;
     defer cf.CFRelease(attr);
     const line = cf.CTLineCreateWithAttributedString(attr).?;
     defer cf.CFRelease(line);
@@ -67,6 +70,7 @@ fn shapeShort(font: cf.CTFontRef, s: []const u8) Shaped {
 /// The cached shaping of one font's printable ASCII.
 pub const Table = struct {
     font: cf.CTFontRef,
+    attrs: ?cf.CFDictionaryRef = null,
     /// The font CoreText's runs of this text use; null until learned, and
     /// the fast path holds only while every character uses this one.
     run_font: ?*anyopaque = null,
@@ -78,7 +82,17 @@ pub const Table = struct {
     pairs: ?*[count * count]f32 = null,
 
     pub fn deinit(t: *Table, gpa: std.mem.Allocator) void {
+        if (t.attrs) |a| cf.CFRelease(a);
         if (t.pairs) |p| gpa.destroy(p);
+    }
+
+    fn ensureAttrs(t: *Table) cf.CFDictionaryRef {
+        if (t.attrs) |a| return a;
+        const keys = [_]?*const anyopaque{ cf.kCTFontAttributeName, cf.kCTForegroundColorFromContextAttributeName };
+        const values = [_]?*const anyopaque{ t.font, cf.kCFBooleanTrue };
+        const d = cf.CFDictionaryCreate(null, &keys, &values, 2, &cf.kCFTypeDictionaryKeyCallBacks, &cf.kCFTypeDictionaryValueCallBacks).?;
+        t.attrs = d;
+        return d;
     }
 
     fn char(t: *Table, c: u8) ?usize {
@@ -91,7 +105,7 @@ pub const Table = struct {
                 t.missing[i] = true;
                 return null;
             }
-            const s = shapeShort(t.font, &.{c});
+            const s = shapeShort(t.font, t.ensureAttrs(), &u);
             if (s.n != 1) {
                 t.missing[i] = true;
                 return null;
@@ -120,7 +134,8 @@ pub const Table = struct {
         if (!std.math.isNan(v)) return if (std.math.isInf(v)) null else v;
         const ia = t.char(a) orelse return null;
         const ib = t.char(b) orelse return null;
-        const s = shapeShort(t.font, &.{ a, b });
+        const u: [2]u16 = .{ a, b };
+        const s = shapeShort(t.font, t.ensureAttrs(), &u);
         if (s.n != 2 or s.glyphs[0] != t.glyph[ia] or s.glyphs[1] != t.glyph[ib]) {
             ps[idx] = std.math.inf(f32);
             return null;
@@ -128,6 +143,13 @@ pub const Table = struct {
         const k = s.x[1] - t.advance[ia];
         ps[idx] = k;
         return k;
+    }
+
+    /// Additive kerning delta for `[a, ' ', b]`: `pair(a, ' ') + pair(' ', b)`.
+    pub fn spaceKern(t: *Table, gpa: std.mem.Allocator, a: u8, b: u8) ?f32 {
+        const k1 = t.pair(gpa, a, ' ') orelse return null;
+        const k2 = t.pair(gpa, ' ', b) orelse return null;
+        return k1 + k2;
     }
 
     /// Measures `s` through the cached ASCII tables without building a glyph slice.
@@ -230,5 +252,40 @@ test "a run with a non-ASCII character is shaped by CoreText, not the fast path"
         const run = CFArrayGetValueAtIndex(CTLineGetGlyphRuns(line), 0);
         try std.testing.expectEqual(@as(usize, @intCast(CTRunGetGlyphCount(run))), l.glyphs.len);
         for (l.glyphs) |g| try std.testing.expect(g.glyph != 0xAAAA);
+    }
+}
+
+test "spaceKernAscii matches full three-char ASCII shaping width" {
+    const objc_mod = @import("../objc.zig");
+    const cf_mod = @import("cf.zig");
+    const text_mod = @import("text.zig");
+    const types_mod = @import("types.zig");
+
+    const gpa = std.testing.allocator;
+    const device = cf_mod.MTLCreateSystemDefaultDevice() orelse return error.SkipZigTest;
+    defer objc_mod.release(device);
+
+    var ts = text_mod.TextSystem.init(gpa, device);
+    defer ts.deinit();
+
+    const style: types_mod.TextStyle = .{ .size = 16 };
+    try std.testing.expectEqual(@as(?f32, null), ts.spaceKernAscii(.{ .size = 16, .tabular = true }, 'A', 'V'));
+    try std.testing.expectEqual(@as(?f32, null), ts.spaceKernAscii(.{ .size = 16, .ligatures = false }, 'A', 'V'));
+
+    const pairs = [_][2]u8{
+        .{ 'T', 'o' },
+        .{ 'A', 'V' },
+        .{ 'W', 'a' },
+        .{ 'L', 'T' },
+        .{ ' ', ' ' },
+        .{ 'x', 'y' },
+    };
+    const w_sp = ts.layout(" ", style).width;
+    for (pairs) |pair| {
+        const delta = ts.spaceKernAscii(style, pair[0], pair[1]).?;
+        const s3 = [3]u8{ pair[0], ' ', pair[1] };
+        const full = ts.layout(&s3, style).width;
+        const split = ts.layout(s3[0..1], style).width + w_sp + ts.layout(s3[2..3], style).width + delta;
+        try std.testing.expectApproxEqAbs(full, split, 0.001);
     }
 }

@@ -314,24 +314,44 @@ pub fn place(g: *const Gradient, ctm: Transform, bbox: [4]f32, vp: [2]f32) ?Plac
     return out;
 }
 
+const Span = raster.Span;
+
+inline fn blendColorPx(d: *[4]f32, ca0: f32, ca1: f32, ca2: f32, a: f32, k: f32, is_opaque: bool) void {
+    if (is_opaque and k >= 1.0) {
+        d.* = .{ ca0, ca1, ca2, 1.0 };
+    } else {
+        const ia = 1 - a * k;
+        d[0] = ca0 * k + d[0] * ia;
+        d[1] = ca1 * k + d[1] * ia;
+        d[2] = ca2 * k + d[2] * ia;
+        d[3] = a * k + d[3] * ia;
+    }
+}
+
+inline fn blendGradPx(d: *[4]f32, c: [4]f32, m: f32) void {
+    const ia = 1 - c[3] * m;
+    d[0] = c[0] * m + d[0] * ia;
+    d[1] = c[1] * m + d[1] * ia;
+    d[2] = c[2] * m + d[2] * ia;
+    d[3] = c[3] * m + d[3] * ia;
+}
+
 /// Source over `acc` (w wide, premultiplied) where `cov` covers, in `r`.
 pub fn composite(acc: []f32, cov: []const f32, w: usize, r: Region, src: Source, opacity: f32) void {
     switch (src) {
         .color => |c| {
             const a = c[3] * opacity;
             if (a <= 0) return;
+            const ca0 = c[0] * a;
+            const ca1 = c[1] * a;
+            const ca2 = c[2] * a;
+            const is_opaque = a >= 1.0;
             for (r.y0..r.y1) |y| {
                 const row = y * w;
                 for (r.x0..r.x1) |x| {
                     const k = cov[row + x];
                     if (k <= 0) continue;
-                    const sa = a * k;
-                    const d = acc[(row + x) * 4 ..][0..4];
-                    const ia = 1 - sa;
-                    d[0] = c[0] * sa + d[0] * ia;
-                    d[1] = c[1] * sa + d[1] * ia;
-                    d[2] = c[2] * sa + d[2] * ia;
-                    d[3] = sa + d[3] * ia;
+                    blendColorPx(acc[(row + x) * 4 ..][0..4], ca0, ca1, ca2, a, k, is_opaque);
                 }
             }
         },
@@ -342,18 +362,184 @@ pub fn composite(acc: []f32, cov: []const f32, w: usize, r: Region, src: Source,
                 for (r.x0..r.x1) |x| {
                     const k = cov[row + x];
                     if (k <= 0) continue;
-                    const c = p.colorAt(@as(f32, @floatFromInt(x)) + 0.5, fy);
-                    const m = k * opacity;
-                    const d = acc[(row + x) * 4 ..][0..4];
-                    const ia = 1 - c[3] * m;
-                    d[0] = c[0] * m + d[0] * ia;
-                    d[1] = c[1] * m + d[1] * ia;
-                    d[2] = c[2] * m + d[2] * ia;
-                    d[3] = c[3] * m + d[3] * ia;
+                    blendGradPx(acc[(row + x) * 4 ..][0..4], p.colorAt(@as(f32, @floatFromInt(x)) + 0.5, fy), k * opacity);
                 }
             }
         },
     }
+}
+
+/// Source over `acc` over covered `spans`, clamping coverage to 1 and resetting touched `cov` cells to 0.
+pub fn compositeSpans(acc: []f32, cov: []f32, w: usize, spans: []const Span, src: Source, opacity: f32) void {
+    switch (src) {
+        .color => |c| {
+            const a = c[3] * opacity;
+            if (a <= 0) {
+                for (spans) |sp| @memset(cov[sp.y * w ..][sp.x0..sp.x1], 0);
+                return;
+            }
+            const ca0 = c[0] * a;
+            const ca1 = c[1] * a;
+            const ca2 = c[2] * a;
+            const is_opaque = a >= 1.0;
+            for (spans) |sp| {
+                const row = sp.y * w;
+                for (sp.x0..sp.x1) |x| {
+                    const raw_k = cov[row + x];
+                    if (raw_k <= 0) continue;
+                    cov[row + x] = 0;
+                    blendColorPx(acc[(row + x) * 4 ..][0..4], ca0, ca1, ca2, a, @min(raw_k, 1.0), is_opaque);
+                }
+            }
+        },
+        .gradient => |*p| {
+            if (opacity <= 0) {
+                for (spans) |sp| @memset(cov[sp.y * w ..][sp.x0..sp.x1], 0);
+                return;
+            }
+            for (spans) |sp| {
+                const row = sp.y * w;
+                const fy = @as(f32, @floatFromInt(sp.y)) + 0.5;
+                for (sp.x0..sp.x1) |x| {
+                    const raw_k = cov[row + x];
+                    if (raw_k <= 0) continue;
+                    cov[row + x] = 0;
+                    blendGradPx(acc[(row + x) * 4 ..][0..4], p.colorAt(@as(f32, @floatFromInt(x)) + 0.5, fy), @min(raw_k, 1.0) * opacity);
+                }
+            }
+        },
+    }
+}
+
+/// Source over `acc` for an axis-aligned pixel box `[px0, px1) × [py0, py1)` without a coverage buffer.
+pub fn fillRect(acc: []f32, w: usize, h: usize, px0: f32, py0: f32, px1: f32, py1: f32, src: Source, opacity: f32) Region {
+    const wf: f32 = @floatFromInt(w);
+    const hf: f32 = @floatFromInt(h);
+    const rx0 = @max(px0, 0);
+    const ry0 = @max(py0, 0);
+    const rx1 = @min(px1, wf);
+    const ry1 = @min(py1, hf);
+    if (!(rx0 < rx1 and ry0 < ry1)) return .{};
+    const x0: usize = @intFromFloat(@floor(rx0));
+    const y0: usize = @intFromFloat(@floor(ry0));
+    const x1: usize = @intFromFloat(@ceil(rx1));
+    const y1: usize = @intFromFloat(@ceil(ry1));
+    if (x0 >= x1 or y0 >= y1) return .{};
+    switch (src) {
+        .color => |c| {
+            const a = c[3] * opacity;
+            if (a <= 0) return .{};
+            const ca0 = c[0] * a;
+            const ca1 = c[1] * a;
+            const ca2 = c[2] * a;
+            const is_opaque = a >= 1.0;
+            const single_col = x0 + 1 == x1;
+            const ix0: usize = if (single_col) x0 else @intFromFloat(@ceil(rx0));
+            const ix1: usize = if (single_col) x0 else @intFromFloat(@floor(rx1));
+            const left_cov = if (single_col) rx1 - rx0 else @as(f32, @floatFromInt(ix0)) - rx0;
+            const right_cov = rx1 - @as(f32, @floatFromInt(ix1));
+            for (y0..y1) |y| {
+                const row = y * w;
+                const yf: f32 = @floatFromInt(y);
+                const cov_y = @min(ry1, yf + 1) - @max(ry0, yf);
+                if (cov_y <= 0) continue;
+                if (single_col) {
+                    const k = @min(left_cov * cov_y, 1.0);
+                    if (k > 0) blendColorPx(acc[(row + x0) * 4 ..][0..4], ca0, ca1, ca2, a, k, is_opaque);
+                    continue;
+                }
+                if (x0 < ix0) {
+                    const k = @min(left_cov * cov_y, 1.0);
+                    if (k > 0) blendColorPx(acc[(row + x0) * 4 ..][0..4], ca0, ca1, ca2, a, k, is_opaque);
+                }
+                const mid_k = @min(cov_y, 1.0);
+                if (is_opaque and mid_k >= 1.0) {
+                    for (ix0..ix1) |x| acc[(row + x) * 4 ..][0..4].* = .{ ca0, ca1, ca2, 1.0 };
+                } else {
+                    for (ix0..ix1) |x| blendColorPx(acc[(row + x) * 4 ..][0..4], ca0, ca1, ca2, a, mid_k, is_opaque);
+                }
+                if (ix1 < x1 and right_cov > 0) {
+                    const k = @min(right_cov * cov_y, 1.0);
+                    if (k > 0) blendColorPx(acc[(row + ix1) * 4 ..][0..4], ca0, ca1, ca2, a, k, is_opaque);
+                }
+            }
+        },
+        .gradient => |*p| {
+            if (opacity <= 0) return .{};
+            for (y0..y1) |y| {
+                const row = y * w;
+                const yf: f32 = @floatFromInt(y);
+                const cov_y = @min(ry1, yf + 1) - @max(ry0, yf);
+                if (cov_y <= 0) continue;
+                const fy = yf + 0.5;
+                for (x0..x1) |x| {
+                    const xf: f32 = @floatFromInt(x);
+                    const cov_x = @min(rx1, xf + 1) - @max(rx0, xf);
+                    if (cov_x <= 0) continue;
+                    blendGradPx(acc[(row + x) * 4 ..][0..4], p.colorAt(xf + 0.5, fy), @min(cov_x * cov_y, 1.0) * opacity);
+                }
+            }
+        },
+    }
+    return .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
+}
+
+inline fn frameSpan(acc: []f32, row: usize, x0: usize, x1: usize, fy: f32, o0: f32, o1: f32, hx0: f32, hx1: f32, oy_cov: f32, iy_cov: f32, src: Source, opacity: f32) void {
+    const a = switch (src) {
+        .color => |c| c[3] * opacity,
+        .gradient => opacity,
+    };
+    const is_opaque = src == .color and a >= 1.0;
+    for (x0..x1) |x| {
+        const xf: f32 = @floatFromInt(x);
+        const ox_cov = @min(o1, xf + 1) - @max(o0, xf);
+        if (ox_cov <= 0) continue;
+        const ix_cov = @max(0, @min(hx1, xf + 1) - @max(hx0, xf));
+        const k = @min(@max(0, ox_cov * oy_cov - ix_cov * iy_cov), 1.0);
+        if (k <= 0) continue;
+        const dst = acc[(row + x) * 4 ..][0..4];
+        switch (src) {
+            .color => |c| blendColorPx(dst, c[0] * a, c[1] * a, c[2] * a, a, k, is_opaque),
+            .gradient => |*p| blendGradPx(dst, p.colorAt(xf + 0.5, fy), k * opacity),
+        }
+    }
+}
+
+/// Source over `acc` for an axis-aligned rectangular stroke frame `(outer \ inner)`.
+pub fn fillRectFrame(acc: []f32, w: usize, h: usize, outer_in: [4]f32, inner_in: [4]f32, src: Source, opacity: f32) Region {
+    const wf: f32 = @floatFromInt(w);
+    const hf: f32 = @floatFromInt(h);
+    const ox0, const oy0 = .{ @max(outer_in[0], 0), @max(outer_in[1], 0) };
+    const ox1, const oy1 = .{ @min(outer_in[2], wf), @min(outer_in[3], hf) };
+    if (!(ox0 < ox1 and oy0 < oy1)) return .{};
+    const ix0, const iy0 = .{ @max(inner_in[0], ox0), @max(inner_in[1], oy0) };
+    const ix1, const iy1 = .{ @min(inner_in[2], ox1), @min(inner_in[3], oy1) };
+    if (!(ix0 < ix1 and iy0 < iy1)) return fillRect(acc, w, h, ox0, oy0, ox1, oy1, src, opacity);
+    const active = switch (src) {
+        .color => |c| c[3] * opacity > 0,
+        .gradient => opacity > 0,
+    };
+    if (!active) return .{};
+    const x0: usize, const y0: usize = .{ @intFromFloat(@floor(ox0)), @intFromFloat(@floor(oy0)) };
+    const x1: usize, const y1: usize = .{ @intFromFloat(@ceil(ox1)), @intFromFloat(@ceil(oy1)) };
+    if (x0 >= x1 or y0 >= y1) return .{};
+    const hix0: usize = @min(x1, @as(usize, @intFromFloat(@ceil(ix0))));
+    const hix1: usize = @max(x0, @as(usize, @intFromFloat(@floor(ix1))));
+    for (y0..y1) |y| {
+        const yf: f32 = @floatFromInt(y);
+        const oy_cov = @min(oy1, yf + 1) - @max(oy0, yf);
+        if (oy_cov <= 0) continue;
+        const iy_cov = @max(0, @min(iy1, yf + 1) - @max(iy0, yf));
+        const row = y * w;
+        const fy = yf + 0.5;
+        if (iy_cov >= oy_cov and hix0 < hix1) {
+            frameSpan(acc, row, x0, hix0, fy, ox0, ox1, ix0, ix1, oy_cov, iy_cov, src, opacity);
+            frameSpan(acc, row, hix1, x1, fy, ox0, ox1, ix0, ix1, oy_cov, iy_cov, src, opacity);
+        } else {
+            frameSpan(acc, row, x0, x1, fy, ox0, ox1, ix0, ix1, oy_cov, iy_cov, src, opacity);
+        }
+    }
+    return .{ .x0 = x0, .y0 = y0, .x1 = x1, .y1 = y1 };
 }
 
 test "a linear gradient across a shape's box runs from stop to stop" {

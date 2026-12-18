@@ -223,10 +223,12 @@ pub fn svg(c: *Context, opts: SvgOptions) bool {
     const cur = if (opts.color != null) Color{ .r = 1, .g = 1, .b = 1 } else opts.current orelse c.theme.text;
     var hasher = std.hash.Wyhash.init(0x5c6);
     hasher.update(opts.key);
+    var base_hasher = hasher;
+    const base_hash = base_hasher.final();
     hasher.update(std.mem.asBytes(&[2]u32{ pw, ph }));
     hasher.update(std.mem.asBytes(&[4]f32{ cur.r, cur.g, cur.b, cur.a }));
     const k = hasher.final();
-    _ = c.text.images.infoSvg(k, opts.bytes, .{ .width = pw, .height = ph, .current = .{ cur.r, cur.g, cur.b, cur.a } }) orelse return false;
+    _ = c.text.images.infoSvg(k, opts.bytes, .{ .width = pw, .height = ph, .current = .{ cur.r, cur.g, cur.b, cur.a }, .base_hash = base_hash }) orelse return false;
     _ = c.leaf(.{ .width = .{ .px = w }, .height = .{ .px = h } }, .{ .image = .{ .key = k, .source = .{ .encoded = opts.bytes }, .opacity = opts.opacity, .tint = opts.color, .snap = true } }, null);
     return true;
 }

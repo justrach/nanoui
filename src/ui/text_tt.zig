@@ -119,6 +119,7 @@ pub const TextSystem = struct {
     pub fn deinit(self: *TextSystem) void {
         self.fallback_cache.deinit(self.gpa);
         self.images.deinit();
+        @import("font_registry.zig").clearDecodedCache();
         self.fonts.deinit(self.gpa);
         self.run_fonts.deinit(self.gpa);
         self.run_faces.deinit(self.gpa);
