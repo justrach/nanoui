@@ -16,7 +16,8 @@ const icon_set = @import("icon_set.zig");
 
 pub fn paint(c: *Context, out: *std.ArrayList(metal.Instance)) void {
     out.clearRetainingCapacity();
-    if (out.capacity < 4096) out.ensureTotalCapacity(c.gpa, 4096) catch {};
+    const want = @max(@as(usize, 4096), c.nodes.items.len * 2);
+    if (out.capacity < want) out.ensureTotalCapacity(c.gpa, want) catch {};
     c.scrollbars.clearRetainingCapacity();
     c.text.images.beginPaint();
     c.layers.clearRetainingCapacity();
@@ -463,6 +464,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
     const base = metal.color4(t.color.alpha(opacity));
     if (sel) |s| if (y <= clip4[3] and y + lh >= clip4[1]) @import("selection.zig").line(c, out, s.id, s.index, t.str, start, end, lay, x, y, lh, s.x0, s.x1, clip4);
     if (t.spans.len > 0) @import("paint_decor.zig").decorations(c, out, &t, lay, start, end, x, .{ .top = y, .h = lh, .baseline = baseline }, f, clip4, opacity);
+    out.ensureUnusedCapacity(c.gpa, lay.glyphs.len) catch {};
     var span_i: usize = 0;
     for (lay.glyphs) |g| {
         const pen = (x + g.x) * scale;
@@ -510,18 +512,15 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
             continue;
         }
         const colored = if (!text_mod.portable) c.text.colorGlyph(g, bin) else null;
-        // Lighter text is drawn with thicker strokes, as macOS draws it.
-        const sp = colored orelse c.text.glyph(g, bin, @TypeOf(c.text.*).dilationFor(tone.r, tone.g, tone.b)) orelse continue;
-        var uv = sp.uv;
-        if (!text_mod.portable and colored == null and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5) {
-            const du = uv[2] - uv[0];
-            uv[0] += du;
-            uv[2] += du;
-        }
+        // Lighter text is drawn with thicker strokes, as macOS draws it;
+        // dark ink takes AppKit's own mask (`atlas.dark_ink`, CoreText only).
+        const dark = !text_mod.portable and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5;
+        const dilation: u8 = if (dark) 5 else @TypeOf(c.text.*).dilationFor(tone.r, tone.g, tone.b);
+        const sp = colored orelse c.text.glyph(g, bin, dilation) orelse continue;
         push(c, out, .{
             .rect = .{ px / scale + sp.x, baseline - g.y + sp.y, sp.w, sp.h },
             .color = color,
-            .uv = uv,
+            .uv = sp.uv,
             .kind = if (colored != null) metal.Kind.color_text else metal.Kind.text,
             // A fading line: its glyphs fade out toward `end`, and are
             // cut there (the shader reads these for glyphs).

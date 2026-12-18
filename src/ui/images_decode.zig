@@ -1,7 +1,7 @@
 //! Pictures from their sources, for the atlas (`images.zig`): headers read,
 //! encoded pictures decoded (ImageIO on Apple systems, nanoui's own PNG, JPEG
-//! and GIF decoders elsewhere), SVG drawn, caller-held pixels copied, and each
-//! scaled down to the side it is kept at.
+//! and GIF decoders elsewhere), caller-held pixels copied, and each scaled
+//! down to the side it is kept at. SVG is drawn in `images_svg.zig`.
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -12,7 +12,6 @@ const images = @import("images.zig");
 const Info = images.Info;
 const Decoded = images.Decoded;
 const Source = images.Source;
-const SvgSpec = images.SvgSpec;
 
 const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
 const imageio = if (portable) void else @import("image.zig");
@@ -57,11 +56,6 @@ pub fn probeHeader(bytes: []const u8) ?Info {
 fn sane(w: u32, h: u32) ?Info {
     if (w > 0 and h > 0 and @as(u64, w) * h <= 64 * 1024 * 1024) return .{ .width = w, .height = h };
     return null;
-}
-
-pub fn drawSvg(gpa: std.mem.Allocator, bytes: []const u8, spec: SvgSpec) !Decoded {
-    const px = try @import("svg.zig").render(gpa, bytes, .{ .width = spec.width, .height = spec.height, .current = spec.current });
-    return .{ .width = spec.width, .height = spec.height, .w = spec.width, .h = spec.height, .bgra = px };
 }
 
 const Raw = struct { width: u32, height: u32, bgra: []u8 };
