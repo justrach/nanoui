@@ -86,6 +86,8 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     // A reader's request is the view's to answer, and a published document's
     // rectangles are the view's too: shifting the scene would leave them behind.
     if (c.input.a11y_select != null or c.input.a11y_reveal != null or c.access.documents.len > 0) return false;
+    // A drop from another app is the view's to take (`Context.dropAt`).
+    if (c.input.drop != null) return false;
     const moved = changedOffset(c) orelse return false;
     // Past the end, or past the pre-shaped skirt, build a fresh frame.
     if (@abs(moved.next - moved.base) > skirt) return false;
@@ -307,4 +309,34 @@ test "accessibility action during scroll rebuilds instead of retaining" {
     t.frame();
     try testing.expect(!t.ctx.stats.retained);
     try testing.expect(p.clicked);
+}
+
+test "a drop just after a scroll rebuilds instead of retaining" {
+    const testing = std.testing;
+    const ui = @import("ui.zig");
+    const Page = struct {
+        dropped: usize = 0,
+        fn view(p: *@This(), c: *ui.Context) void {
+            ui.scroll(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+            defer ui.end(c);
+            for (0..30) |i| {
+                ui.keyInt(c, i);
+                const row = ui.div(c).w(200).h(24);
+                defer row.end();
+                c.acceptDrop(row.index);
+                if (c.dropAt(row.index) != null) p.dropped += 1;
+            }
+        }
+    };
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&p, Page.view), .{ .width = 240, .height = 160 });
+    defer t.deinit();
+    t.ctx.input.mouse = .{ .x = 100, .y = 80 };
+    try testing.expect(t.ctx.applyScroll(-28));
+    // Row 2 spans y 56 to 80 in the last frame, which dropAt reads.
+    t.ctx.input.drop = .{ .point = .{ .x = 100, .y = 66 }, .urls = &.{"file:///tmp/a"} };
+    t.frame();
+    try testing.expect(!t.ctx.stats.retained);
+    try testing.expectEqual(1, p.dropped);
 }

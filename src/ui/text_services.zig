@@ -96,11 +96,23 @@ pub const RangeRect = struct {
     actual: ByteRange,
 };
 
+/// A run of a custom editor's text drawn in one style (`Callbacks.style_run`).
+pub const StyleRun = struct {
+    range: ByteRange,
+    /// With the color it is drawn in set.
+    style: types.TextStyle,
+};
+
 /// Callbacks and metadata a custom text view attaches to `FocusedText.services`.
 pub const Callbacks = struct {
     ctx: ?*anyopaque = null,
     rect_for_range: ?*const fn (?*anyopaque, ByteRange) ?RangeRect = null,
     index_for_point: ?*const fn (?*anyopaque, types.Point) ?usize = null,
+    /// For an editor that draws its text in more than one style: the run in
+    /// one style that holds byte `offset`, for screen readers' text
+    /// attributes (`access_range.runs`). Null, or no answer, is
+    /// `FocusedText.style`.
+    style_run: ?*const fn (?*anyopaque, usize) ?StyleRun = null,
     revision: u64 = 0,
     capabilities: Capabilities = .{},
 };

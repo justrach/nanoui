@@ -4,11 +4,13 @@
 //! the lines they laid out (`FocusedText.lines` and `style`), a custom
 //! editor from its `services.rect_for_range`. Only the focused text keeps
 //! its layout between frames; for another element the caller has its bounds.
-//! Also how the focused text is drawn (`attributes`), for its text attributes.
+//! Also how the focused text is drawn (`attributes`), for its text attributes,
+//! and which of it is misspelled (`spelling`), for spelling annotations.
 const types = @import("types.zig");
 const input = @import("input.zig");
 const lines_mod = @import("textfield_lines.zig");
 const text_services = @import("text_services.zig");
+const text_spell = @import("text_spell.zig");
 const Context = @import("context.zig").Context;
 
 pub const ByteRange = text_services.ByteRange;
@@ -161,7 +163,10 @@ pub const TextAttributes = struct {
 pub fn attributes(c: *Context, element_id: u64, name_buf: []u8) ?TextAttributes {
     const f = c.focused_text orelse return null;
     if (f.id != element_id) return null;
-    const style = f.style orelse return null;
+    return attributesOf(c, f, f.style orelse return null, name_buf);
+}
+
+fn attributesOf(c: *Context, f: input.FocusedText, style: types.TextStyle, name_buf: []u8) TextAttributes {
     return .{
         .font_name = c.text.familyName(style, name_buf),
         .size = style.size,
@@ -171,6 +176,58 @@ pub fn attributes(c: *Context, element_id: u64, name_buf: []u8) ?TextAttributes 
         .read_only = !f.services.capabilities.editable,
     };
 }
+
+/// The attributes of the text at byte `offset` of element `element_id`'s
+/// text: of the style run there (`runs`).
+pub fn attributesAt(c: *Context, element_id: u64, offset: usize, name_buf: []u8) ?TextAttributes {
+    var it = runs(c, element_id, .{ .start = offset, .end = offset }) orelse return null;
+    const run = it.next(name_buf) orelse return null;
+    return run.attributes;
+}
+
+/// A part of a range drawn in one style.
+pub const Run = struct { range: ByteRange, attributes: TextAttributes };
+
+/// The parts of `range` (UTF-8 bytes) of element `element_id`'s text in
+/// one style, in order: all of it for a field, which has one style; a
+/// custom editor's `services.style_run` where it has several. An empty
+/// range is one run, at it. Null when the element is not the focused text.
+pub fn runs(c: *Context, element_id: u64, range: ByteRange) ?Runs {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    const r = range.clampIn(f.text);
+    return .{ .c = c, .f = f, .at = r.start, .end = r.end };
+}
+
+pub const Runs = struct {
+    c: *Context,
+    f: input.FocusedText,
+    at: usize,
+    end: usize,
+    done: bool = false,
+
+    /// The next run, its font's name in `name_buf`; null after the last,
+    /// or where neither the editor nor `FocusedText.style` tells a style.
+    pub fn next(self: *Runs, name_buf: []u8) ?Run {
+        if (self.done) return null;
+        var stop = self.end;
+        var style = self.f.style;
+        if (self.f.services.style_run) |cb| if (cb(self.f.services.ctx, self.at)) |run| {
+            // Only an answer that holds `at` counts; it ends on a character.
+            const to = (ByteRange{ .start = self.at, .end = run.range.end }).clampIn(self.f.text).end;
+            if (run.range.start <= self.at and to > self.at) {
+                style = run.style;
+                stop = @min(stop, to);
+            }
+        };
+        self.done = true;
+        const s = style orelse return null;
+        const r: ByteRange = .{ .start = self.at, .end = stop };
+        self.at = stop;
+        self.done = stop >= self.end;
+        return .{ .range = r, .attributes = attributesOf(self.c, self.f, s, name_buf) };
+    }
+};
 
 /// Where the caret is on its visual line, for UI Automation's caret
 /// position attribute; `unknown` is neither end (UIA's name for it).
@@ -209,4 +266,45 @@ pub fn caret(c: *const Context, element_id: u64) ?usize {
     if (c.focused_text) |f| if (f.id == element_id) return f.caret;
     const e = c.edits.get(element_id) orelse return null;
     return e.caret;
+}
+
+pub const Spelling = text_spell.Presence;
+
+/// How much of `range` (UTF-8 bytes) of element `element_id`'s text is
+/// misspelled, by the focused text's misspellings (none of a password's):
+/// `all`, `none` or `mixed`. An empty range is misspelled inside a
+/// misspelled word. Null when the element is not the focused text: only its
+/// misspellings are known.
+pub fn spelling(c: *Context, element_id: u64, range: ByteRange) ?Spelling {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    return text_spell.presence(text_spell.published(c), range.clampIn(f.text));
+}
+
+/// The first run of `range` that is misspelled (`misspelled`) or spelled
+/// right, as far as it goes within `range`; with `backward`, the last. For
+/// a search by attribute (UI Automation's FindAttribute). Null when there
+/// is none, the range is empty, or the element is not the focused text.
+pub fn spellingRun(c: *Context, element_id: u64, range: ByteRange, misspelled: bool, backward: bool) ?ByteRange {
+    const f = c.focused_text orelse return null;
+    if (f.id != element_id) return null;
+    const r = range.clampIn(f.text);
+    if (r.start == r.end) return null;
+    var found: ?ByteRange = null;
+    // Where the text after the last misspelling seen starts.
+    var at = r.start;
+    // Misspellings are sorted and apart (`FocusedText.misspellings`).
+    for (text_spell.published(c)) |m| {
+        if (m.start >= r.end) break;
+        const lo = @max(m.start, r.start);
+        const hi = @min(m.end, r.end);
+        if (hi <= lo) continue;
+        const run: ByteRange = if (misspelled) .{ .start = lo, .end = hi } else .{ .start = at, .end = lo };
+        at = hi;
+        if (run.start == run.end) continue;
+        if (!backward) return run;
+        found = run;
+    }
+    if (!misspelled and at < r.end) found = .{ .start = at, .end = r.end };
+    return found;
 }

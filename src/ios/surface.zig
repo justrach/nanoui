@@ -17,6 +17,7 @@ const Theme = themes.Theme;
 const ctx_mod = @import("../ui/context.zig");
 const Context = ctx_mod.Context;
 const ui = @import("../ui/ui.zig");
+const next_frame = @import("../ui/next_frame.zig");
 const Window = @import("window.zig").Window;
 const touch = @import("touch.zig");
 const keys = @import("keys.zig");
@@ -304,6 +305,8 @@ pub const Surface = struct {
         self.renderer.syncImages(&self.text.images);
         self.renderer.textures = c.textures.items;
         self.renderer.gradients = c.gradients.items;
+        // Spin and pulse turn and breathe from the frame's clock.
+        self.renderer.time = @floatCast(c.time);
         // The renderer draws into the drawable it is given (on the Mac, the
         // CAMetalDisplayLink's): here, the layer's next one.
         self.renderer.given_drawable = objc.msg(?objc.Object, self.renderer.layer, "nextDrawable", .{});
@@ -311,9 +314,13 @@ pub const Surface = struct {
         pool.pop();
         self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
-        const more = c.animating or r.hot_changed or self.touch.flinging() or self.keys.repeating() or self.foldSettling();
-        self.setRate(if (more or self.pending) null else c.frame_in);
-        self.setPaced(more or c.frame_in != null or self.pending);
+        // In the background the link is paused (`activeChanged`).
+        const more = c.animating or r.hot_changed or self.touch.flinging() or self.keys.repeating() or self.foldSettling() or self.pending;
+        switch (next_frame.after(more, c.frame_in, c.time_driven, true)) {
+            .beat, .none => self.setRate(null),
+            .later => |s| self.setRate(s),
+        }
+        self.setPaced(more or c.frame_in != null or c.time_driven != .none);
         if (!c.animating) self.last_frame_time = 0;
         // After the pace: the keyboard coming or going asks for a frame.
         keys.syncFocus(self);

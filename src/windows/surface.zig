@@ -35,8 +35,7 @@ const frame_log = @import("../ui/frame_log.zig");
 /// Posted for a frame requested from outside the view.
 pub const WM_FRAME = w.WM_APP + 1;
 const tick_timer = pace_side.tick_timer;
-/// A frame asked for later (`frameIn`).
-const later_timer: usize = 2;
+const later_timer = pace_side.later_timer;
 
 /// Called when the display under a window changes (`Surface.on_display_change`).
 pub const DisplayChange = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, s: *Surface) void };
@@ -308,16 +307,7 @@ pub const Surface = struct {
         const t_af = clock.now();
         if (self.after_frame) |af| _ = af(self.after_frame_ctx, self);
         pace_side.logFrame(self, now, raw_dt, (clock.now() - t_af) * 1000);
-        const more = c.animating or r.hot_changed;
-        self.hot_moving = r.hot_changed;
-        if (more and !self.ticking) pace_side.startTicking(self);
-        // Cancel superseded caret deadlines, even on blur or selection.
-        if (self.hwnd()) |h| _ = w.KillTimer(h, later_timer);
-        // Something changes now and then: one frame, that much later.
-        if (!more) if (c.frame_in) |s| if (self.hwnd()) |h| {
-            _ = w.SetTimer(h, later_timer, @intFromFloat(@max(1, s * 1000)), null);
-            self.trace("later timer {d} ms", .{@as(u32, @intFromFloat(@max(1, s * 1000)))});
-        };
+        pace_side.afterBuild(self, r.hot_changed);
         self.trace("built: {d:.0}x{d:.0} scale {d:.2}, {d} draws, anim={} hot={} in={?d:.2} ticking={}", .{ self.size.w, self.size.h, self.scale, self.instances.items.len, c.animating, r.hot_changed, c.frame_in, self.ticking });
     }
 

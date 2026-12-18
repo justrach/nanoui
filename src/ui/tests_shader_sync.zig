@@ -66,8 +66,8 @@ test "renderers that paint spin apply it from time" {
         .{ .name = "Metal", .code = @embedFile("shader.metal"), .token = "xf.y * time" },
         .{ .name = "OpenGL", .code = @embedFile("shader.glsl"), .token = "a_xf.y * time" },
         .{ .name = "WebGPU", .code = @embedFile("shader.wgsl"), .token = "xf.y * params.time" },
-        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "xf.y * time", .issue = 489 },
-        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "xf[1]", .issue = 489 },
+        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "xf.y * time" },
+        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "xf[1]" },
     });
 }
 
@@ -76,8 +76,8 @@ test "renderers that paint pulse apply it from time" {
         .{ .name = "Metal", .code = @embedFile("shader.metal"), .token = "time / i.pulse.x" },
         .{ .name = "OpenGL", .code = @embedFile("shader.glsl"), .token = "time / a_pulse.x" },
         .{ .name = "WebGPU", .code = @embedFile("shader.wgsl"), .token = "params.time / i.pulse.x" },
-        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "time / a.pulse.x", .issue = 489 },
-        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "i.pulse[0]", .issue = 489 },
+        .{ .name = "D3D11", .code = @embedFile("shader.hlsl"), .token = "time / a.pulse.x" },
+        .{ .name = "CPU", .code = @embedFile("raster.zig"), .token = "i.pulse[0]" },
     });
 }
 

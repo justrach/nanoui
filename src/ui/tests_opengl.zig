@@ -164,4 +164,13 @@ fn scenes(es: bool) !void {
         t.settle(0.1);
         try compare(&t, .{ .mean = 0.05, .worst = 16, .off_in = 1000 }, es);
     }
+    {
+        var s: @import("tests_spin_pulse.zig").SpinPulse = .{};
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&s, @import("tests_spin_pulse.zig").SpinPulse.view), .{ .width = 120, .height = 60, .scale = 1 });
+        defer t.deinit();
+        t.time = 0.4;
+        t.frame();
+        try compare(&t, .{ .mean = 0.1, .worst = 24, .off_in = 500 }, es);
+    }
 }

@@ -6,6 +6,7 @@ const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const pacing = @import("pacing.zig");
+const next_frame = @import("next_frame.zig");
 const wake = @import("surface_wake.zig");
 const thread_wake = @import("surface_thread_wake.zig");
 const Surface = @import("surface.zig").Surface;
@@ -173,15 +174,19 @@ pub fn updatePacing(self: *Surface, now: f64, hot_changed: bool) void {
     const c = &self.ctx;
     const more = self.resizeStepping() or c.animating or hot_changed or c.input.down or self.scroll.active(now);
     if (self.display_link != null) {
-        if (more) {
-            self.setRate(null);
-            self.setPaced(true);
-        } else if (c.frame_in != null) {
-            wake.at(self, self.frame_in_due); // not a slowed link: see there
-        } else if (c.time_driven != .none) {
-            self.setRate(if (c.time_driven == .fast) null else 1.0 / 24.0);
-            self.setPaced(true);
-        } else self.setPaced(false);
+        // A spin or a pulse keeps the link going while a later frame (a
+        // caret's blink) waits: its tick draws that one when it is due.
+        switch (next_frame.after(more, c.frame_in, c.time_driven, true)) {
+            .beat => {
+                self.setRate(null);
+                self.setPaced(true);
+            },
+            .later => |s| if (c.time_driven != .none) {
+                self.setRate(s);
+                self.setPaced(true);
+            } else wake.at(self, self.frame_in_due), // not a slowed link: see there
+            .none => self.setPaced(false),
+        }
     } else if (more or c.frame_in != null or c.time_driven != .none) thread_wake.scheduleTick(self);
     if (!c.animating) {
         self.last_frame_time = 0;

@@ -37,8 +37,6 @@ const Api3 = struct {
     gtk_gesture_multi_press_new: *const fn (*Widget) callconv(.c) Obj,
     gtk_gesture_single_set_button: *const fn (Obj, c_uint) callconv(.c) void,
     gtk_event_controller_set_propagation_phase: *const fn (Obj, c_int) callconv(.c) void,
-    gtk_get_current_event: *const fn () callconv(.c) ?*gtk.Event,
-    gdk_event_free: *const fn (*gtk.Event) callconv(.c) void,
     gtk_widget_get_window: *const fn (*Widget) callconv(.c) ?Obj,
     gdk_window_get_device_position: *const fn (Obj, Obj, *c_int, *c_int, *c_uint) callconv(.c) Obj,
 };
@@ -342,7 +340,7 @@ fn pressIsLive(page: *Page) bool {
 }
 
 fn freePress(page: *Page) void {
-    if (!gtk.v4) if (page.file_drag.press_event) |e| v3_api.gdk_event_free(e);
+    if (!gtk.v4) if (page.file_drag.press_event) |e| gtk.v3.gdk_event_free(e);
     page.file_drag.press_event = null;
 }
 
@@ -355,7 +353,7 @@ fn onPressed(_: Obj, _: c_int, _: f64, _: f64, data: ?*anyopaque) callconv(.c) v
     const page: *Page = @ptrCast(@alignCast(data));
     if (!gtk.v4) {
         freePress(page);
-        page.file_drag.press_event = v3_api.gtk_get_current_event();
+        page.file_drag.press_event = gtk.v3.gtk_get_current_event();
     }
     armPress(page);
     // The app may close the page here: `page` is not used after this.

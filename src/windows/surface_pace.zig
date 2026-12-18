@@ -11,9 +11,12 @@ const w = @import("win32.zig");
 const clock = @import("../ui/clock.zig");
 const vblank = @import("vblank.zig");
 const frame_log = @import("../ui/frame_log.zig");
+const next_frame = @import("../ui/next_frame.zig");
 const Surface = @import("surface.zig").Surface;
 
 pub const tick_timer: usize = 1;
+/// A frame asked for later (`frameIn`, or `time_driven == .slow`).
+pub const later_timer: usize = 2;
 
 /// The clock, made the first time it is needed; null where its thread
 /// can't be had.
@@ -79,12 +82,12 @@ pub fn onBeat(s: *Surface) void {
     defer c.consumed();
     if (!s.ticking) return;
     const now = clock.now();
-    if (s.pace.beat(now, s.ctx.animating or s.hot_moving)) {
+    if (s.pace.beat(now, wantsBeat(s))) {
         s.frame_kind = .link;
         s.frame();
         s.frame_kind = .input;
     }
-    if (!s.pace.keep(now, s.ctx.animating or s.hot_moving)) stopTicking(s);
+    if (!s.pace.keep(now, wantsBeat(s))) stopTicking(s);
 }
 
 /// The fallback timer's tick, as it always was.
@@ -92,7 +95,37 @@ pub fn onTimer(s: *Surface) void {
     s.frame_kind = .link;
     s.frame();
     s.frame_kind = .input;
-    if (!s.ctx.animating) stopTicking(s);
+    if (!wantsBeat(s)) stopTicking(s);
+}
+
+/// Whether the window can be seen: a hidden or minimized one shows no
+/// spin or pulse, so it draws none. `WM_SHOWWINDOW` and the restore's
+/// `WM_SIZE` build the frame that starts them again.
+fn seen(s: *Surface) bool {
+    const h = s.window.hwnd orelse return false;
+    return w.IsWindowVisible(h) != 0 and w.IsIconic(h) == 0;
+}
+
+/// Whether the next beat is wanted: an animation, a hover, or a spinner
+/// (`time_driven == .fast`) in a window that shows it.
+fn wantsBeat(s: *Surface) bool {
+    return next_frame.after(s.ctx.animating or s.hot_moving, null, s.ctx.time_driven, seen(s)) == .beat;
+}
+
+/// After a frame is built: keep the beat for an animation, a hover, or a
+/// spinner; otherwise one frame later, for a caret or a pulse
+/// (`next_frame.after`).
+pub fn afterBuild(s: *Surface, hot_changed: bool) void {
+    const c = &s.ctx;
+    s.hot_moving = hot_changed;
+    const next = next_frame.after(c.animating or hot_changed, c.frame_in, c.time_driven, seen(s));
+    if (next == .beat and !s.ticking) startTicking(s);
+    // Cancel superseded caret deadlines, even on blur or selection.
+    if (s.window.hwnd) |h| _ = w.KillTimer(h, later_timer);
+    if (next != .later) return;
+    const ms: u32 = @intFromFloat(@max(1, next.later * 1000));
+    if (s.window.hwnd) |h| _ = w.SetTimer(h, later_timer, ms, null);
+    s.trace("later timer {d} ms", .{ms});
 }
 
 /// The monitor the swap chain is on is the one whose blanks are waited
