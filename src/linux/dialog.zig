@@ -4,6 +4,7 @@
 const std = @import("std");
 const gtk = @import("gtk.zig");
 const Window = @import("window.zig").Window;
+const app = @import("app.zig");
 const dialog_types = @import("../dialog_types.zig");
 
 pub const OpenOptions = dialog_types.OpenOptions;
@@ -65,6 +66,9 @@ fn chooserParent(owner: ?*Window) !?*gtk.Widget {
 }
 
 fn runChooser(chooser: *anyopaque, owner: ?*Window) c_int {
+    // A chooser drawn in process is not one of the app's windows: whether the
+    // person left the app while it was up is asked once it has answered.
+    defer app.noticeActive();
     if (!gtk.v4 and owner == null) return gtk.v3.gtk_native_dialog_run(chooser);
     var wait: ChooserWait = .{ .owner = owner, .chooser = chooser };
     if (owner) |win| {
@@ -225,6 +229,10 @@ fn saveOwned(gpa: std.mem.Allocator, opts: SaveOptions, owner: ?*Window) !?[]u8 
     return try gpa.dupe(u8, std.mem.span(name));
 }
 
+fn dialogActive(_: *gtk.Widget, _: *anyopaque, _: ?*anyopaque) callconv(.c) void {
+    app.noticeActive();
+}
+
 pub fn message(opts: MessageOptions) MessageResult {
     if (!gtk.ready()) return .{ .button = 0 };
     const g = &gtk.api;
@@ -237,6 +245,13 @@ pub fn message(opts: MessageOptions) MessageResult {
     };
     const dlg = g.gtk_message_dialog_new(null, 2, kind, 0, "%s", z(&tb, opts.title));
     defer if (gtk.v4) gtk.v4api.gtk_window_destroy(dlg) else gtk.v3.gtk_widget_destroy(dlg);
+    // The dialog's focus is the app's (`Options.on_active`): leaving the app
+    // while it is up is heard, and its going is asked about.
+    const active_signal = g.g_signal_connect_data(dlg, "notify::is-active", @ptrCast(&dialogActive), null, null, 0);
+    defer {
+        g.g_signal_handler_disconnect(dlg, active_signal);
+        app.noticeActive();
+    }
     const labels: []const []const u8 = if (opts.buttons.len > 0) opts.buttons else &.{"OK"};
     // GTK puts the last added at the right, where the default goes.
     var i = labels.len;

@@ -57,7 +57,7 @@ pub const StubFile = struct {
 };
 
 pub const stub_files = [_]StubFile{
-    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "iOS and Android have no OS global shortcut API" },
+    .{ .path = "src/global_shortcuts_stub.zig", .why = "iOS and Android have no OS global shortcut API" },
 };
 
 pub const features = [_]Feature{
@@ -66,8 +66,7 @@ pub const features = [_]Feature{
     // is `no` (with an issue or a why) or `na`, never `yes`.
     .{
         .name = "App.Options.on_open_urls",
-        .issue = 490,
-        .why = "Linux and Windows: the URLs a launch carries, not a running app's",
+        .why = "Android's Options has no on_open_urls yet; Linux and Windows: the URLs a launch carries, not a running app's",
         .macos = .yes,
         .ios = .yes,
         .linux = .yes,
@@ -154,7 +153,7 @@ pub const features = [_]Feature{
     },
     .{
         .name = "ui.access.announce reaches the OS",
-        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it",
+        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it; Android's yes holds only through a host the app supplies (android/access.zig's opt-in bridge)",
         .macos = .yes,
         .ios = .yes,
         .linux = .no,
@@ -258,7 +257,6 @@ pub const features = [_]Feature{
     },
     .{
         .name = "App.registerGlobalShortcut",
-        .issue = 502,
         .why = "iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,
         .ios = .stub,

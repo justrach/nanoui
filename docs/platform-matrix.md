@@ -29,13 +29,13 @@ records whether the behavior actually works.
 
 | Feature | macOS | iOS | Linux | Windows | Android | Web | Open gap |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `App.Options.on_open_urls` | yes | yes | yes | yes | no | n/a | #490; Linux and Windows: the URLs the launch carries, not a running app's |
+| `App.Options.on_open_urls` | yes | yes | yes | yes | no | n/a | Android's `Options` has none yet; Linux and Windows: the URLs the launch carries, not a running app's |
 | `App.Options.on_active` | yes | n/a | yes | yes | n/a | n/a | |
 | `App.Options.on_reopen` | yes | n/a | n/a | n/a | n/a | n/a | the Dock's; no single instance elsewhere |
 | `App.Options.on_continue_activity` | yes | n/a | n/a | n/a | n/a | n/a | Handoff is Apple's |
 | `time_driven` pacing | yes | yes | yes | yes | yes | yes | |
 | shader applies `spin` from time | yes | yes | yes | yes | yes | yes | |
-| `ui.access.announce` reaches the OS | yes | yes | no | yes | yes | yes | no AT-SPI provider on Linux |
+| `ui.access.announce` reaches the OS | yes | yes | no | yes | yes | yes | no AT-SPI provider on Linux; Android only through a host the app supplies |
 | UIA text range line rectangles | n/a | n/a | n/a | yes | n/a | n/a | |
 | UIA spelling annotations on text ranges | n/a | n/a | n/a | yes | n/a | n/a | |
 | `access.document` reaches the host | no | no | no | no | yes | no | only Android's `Snapshot` carries documents |
@@ -44,7 +44,7 @@ records whether the behavior actually works.
 | Android `glyph_fallback` hooks | n/a | n/a | n/a | n/a | yes | yes | |
 | `PageOptions.ipc_policy` | yes | yes | yes | yes | n/a | n/a | |
 | `Page.startFileDrag` | yes | stub | yes | yes | n/a | n/a | iOS has no prepared-file drag session |
-| `App.registerGlobalShortcut` | yes | stub | yes | yes | stub | n/a | #502 (iOS, Android); they have no such API |
+| `App.registerGlobalShortcut` | yes | stub | yes | yes | stub | n/a | iOS and Android have no such API |
 | the host's spell checker marks focused text | yes | no | no | no | no | no | only macOS's checker is wired |
 | `Options.ignores_mouse` lets clicks through | yes | n/a | yes | no | n/a | n/a | Windows is not wired yet |
 | `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface |
@@ -77,4 +77,5 @@ Not in the table (host-independent, checked by tests):
 
 Which `App` methods and `App.Options` fields each host has is
 `src/host_contract.zig`'s alone, checked at compile time (and by
-`zig build platform`, which compiles it). That is how #490 stays visible.
+`zig build platform`, which compiles it). That is how Android's missing
+`on_open_urls` stays visible.

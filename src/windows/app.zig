@@ -37,7 +37,9 @@ pub const Options = struct {
     /// The app became active (true: one of its windows came to the
     /// foreground from another app's, `WM_ACTIVATEAPP`) or stopped being
     /// (another app's did, or its last window closed). Moving between the
-    /// app's own windows changes nothing.
+    /// app's own windows changes nothing. Opening a tray icon's menu while
+    /// the app is not active brings its thread forward for the menu: true,
+    /// then false once the menu is gone.
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// A `.settings` item of the menu (`setMenu`) calls it when its
     /// accelerator is pressed; on the Mac it is the app menu's Settings….

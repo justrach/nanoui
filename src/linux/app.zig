@@ -41,10 +41,13 @@ pub const Options = struct {
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
     /// Handoff, Apple's alone: never called here.
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
-    /// The app became active (true: one of its windows has the focus, GTK's
-    /// `is-active`, where none had) or stopped being (none has, or its last
-    /// window closed). Moving between the app's own windows changes nothing:
-    /// the windows are asked once they have all said what changed.
+    /// The app became active (true: one of its windows, or a dialog GTK
+    /// shows for it in process, has the focus, GTK's `is-active`, where none
+    /// had) or stopped being (none has, or its last window closed). Moving
+    /// between the app's own windows and dialogs changes nothing: they are
+    /// asked once they have all said what changed. With
+    /// `quit_on_last_window_closed`, the last window's closing quits the app
+    /// first, and that `false` is not reported.
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// A `.settings` item of the menu (`setMenu`) calls it when its
     /// accelerator is pressed; on the Mac it is the app menu's Settings….
@@ -53,6 +56,16 @@ pub const Options = struct {
 
 /// GTK 4's main loop, while it runs.
 var main_loop: ?*anyopaque = null;
+
+/// The app whose windows were made last: dialogs, which have no app of
+/// their own, tell it when their focus changes (`noticeActive`).
+var watched: ?*App = null;
+
+/// A dialog's focus changed, or a dialog answered: the app asks whether it
+/// is still active (`Options.on_active`).
+pub fn noticeActive() void {
+    if (watched) |app| app.activeNoticed();
+}
 
 pub const App = struct {
     gpa: std.mem.Allocator,
@@ -189,6 +202,7 @@ pub const App = struct {
         // Closing its windows makes the app inactive; the app is going, and
         // its hooks are not told.
         self.options.on_active = null;
+        if (watched == self) watched = null;
         while (self.windows.items.len > 0) self.windows.items[self.windows.items.len - 1].destroyNow();
         self.windows.deinit(self.gpa);
         while (self.trays.items.len > 0) self.trays.items[self.trays.items.len - 1].destroy();
@@ -292,6 +306,7 @@ pub const App = struct {
         const w = try Window.create(self, options);
         errdefer w.close();
         try self.windows.append(self.gpa, w);
+        watched = self;
         self.updateChrome();
         return w;
     }
@@ -307,9 +322,9 @@ pub const App = struct {
         if (self.windows.items.len == 0 and self.options.quit_on_last_window_closed and self.running) self.quit();
     }
 
-    /// A window's `is-active` changed, or a window went. Focus moving
-    /// between two of the app's windows leaves one and enters the other
-    /// apart: the windows are asked once both have, when GLib is idle.
+    /// A window's or a dialog's `is-active` changed, or a window went. Focus
+    /// moving between two of the app's windows leaves one and enters the
+    /// other apart: the windows are asked once both have, when GLib is idle.
     pub fn activeNoticed(self: *App) void {
         if (self.options.on_active == null or self.active_source != 0 or !self.gui) return;
         self.active_source = gtk.api.g_idle_add(settleActive, self);
@@ -318,11 +333,9 @@ pub const App = struct {
     fn settleActive(data: ?*anyopaque) callconv(.c) c_int {
         const self: *App = @ptrCast(@alignCast(data));
         self.active_source = 0;
-        var any = false;
-        for (self.windows.items) |win| {
-            if (!win.closed and win.isFocused()) any = true;
-        }
-        const now = self.active.set(any) orelse return 0;
+        // Any of the process's windows: a message box or a chooser GTK
+        // draws in process is the app's as much as its windows are.
+        const now = self.active.set(gtk.anyToplevelActive()) orelse return 0;
         if (self.options.on_active) |f| f(self.options.ctx, now);
         return 0; // G_SOURCE_REMOVE
     }
