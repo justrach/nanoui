@@ -20,6 +20,7 @@ const Xlib = struct {
     XSendEvent: *const fn (dpy: *anyopaque, w: Xid, propagate: c_int, mask: c_long, event: *const Event) callconv(.c) c_int,
     XDefaultRootWindow: *const fn (dpy: *anyopaque) callconv(.c) Xid,
     XFlush: *const fn (dpy: *anyopaque) callconv(.c) c_int,
+    XSetInputFocus: *const fn (dpy: *anyopaque, focus: Xid, revert_to: c_int, time: c_ulong) callconv(.c) c_int,
     XFree: *const fn (data: ?*anyopaque) callconv(.c) c_int,
 };
 
@@ -293,6 +294,15 @@ pub fn xdisplay() ?*anyopaque {
     if (!isX11()) return null;
     const display = gtk.api.gdk_display_get_default() orelse return null;
     return gdk.gdk_x11_display_get_xdisplay(display);
+}
+
+/// Gives the keyboard focus to no window, as another app's taking it would
+/// leave this one's: for tests of what the app hears then. False off X11.
+pub fn focusNowhere() bool {
+    const dpy = xdisplay() orelse return false;
+    _ = xlib.XSetInputFocus(dpy, 0, 0, 0); // None, RevertToNone, CurrentTime
+    _ = xlib.XFlush(dpy);
+    return true;
 }
 
 /// The root window of `h`'s screen, to read what a window manager put there.

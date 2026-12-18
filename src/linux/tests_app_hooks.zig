@@ -316,8 +316,9 @@ test "with none of the process's windows focused the app is not active" {
     if (!focus(a.gtkwindow.?)) return error.SkipZigTest;
     try testing.expect(pumpUntil(1000, LastIs{ .heard = &heard, .active = true }, lastIs));
     try testing.expect(gtk.anyToplevelActive());
-    // Hidden, it gives the focus up, and nothing of the process has it.
-    a.hide();
+    // The focus goes to no window, as to another app's: nothing of the
+    // process has it.
+    if (!x11.focusNowhere()) return error.SkipZigTest;
     try testing.expect(pumpUntil(2000, LastIs{ .heard = &heard, .active = false }, lastIs));
     try testing.expect(!gtk.anyToplevelActive());
     try testing.expectEqual(@as(usize, 2), heard.calls);
