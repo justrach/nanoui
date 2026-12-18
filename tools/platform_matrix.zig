@@ -46,7 +46,7 @@ pub const StubFile = struct {
 };
 
 pub const stub_files = [_]StubFile{
-    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "Linux; iOS/Android share the file because they have no OS global shortcut API" },
+    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "iOS and Android have no OS global shortcut API" },
 };
 
 pub const features = [_]Feature{
@@ -69,43 +69,41 @@ pub const features = [_]Feature{
     },
     .{
         .name = "time_driven pacing",
-        .issue = 489,
         .macos = .yes,
-        .ios = .no,
-        .linux = .no,
-        .windows = .no,
-        .android = .no,
+        .ios = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .android = .yes,
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/ui/surface_pacing.zig", .needle = "time_driven", .want = .present },
             .{ .path = "src/web/web.zig", .needle = "time_driven", .want = .present },
-            .{ .path = "src/linux/surface.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/windows/surface.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/windows/surface_pace.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/ios/surface.zig", .needle = "time_driven", .want = .absent },
-            .{ .path = "src/android/surface.zig", .needle = "time_driven", .want = .absent },
+            .{ .path = "src/linux/surface.zig", .needle = "time_driven", .want = .present },
+            .{ .path = "src/windows/surface_pace.zig", .needle = "time_driven", .want = .present },
+            .{ .path = "src/ios/surface.zig", .needle = "time_driven", .want = .present },
+            .{ .path = "src/android/surface.zig", .needle = "time_driven", .want = .present },
         },
     },
     .{
         .name = "shader applies spin from time",
-        .issue = 489,
         .macos = .yes,
         .ios = .yes,
         .linux = .yes,
-        .windows = .no,
+        .windows = .yes,
         .android = .yes,
         .web = .yes,
         .evidence = &.{
             .{ .path = "src/ui/shader.metal", .needle = "xf.y * time", .want = .present },
             .{ .path = "src/ui/shader.glsl", .needle = "a_xf.y * time", .want = .present },
             .{ .path = "src/ui/shader.wgsl", .needle = "xf.y * params.time", .want = .present },
-            .{ .path = "src/ui/shader.hlsl", .needle = "xf.y * time", .want = .absent },
-            .{ .path = "src/ui/raster.zig", .needle = "xf[1]", .want = .absent },
+            .{ .path = "src/ios/surface.zig", .needle = "renderer.time", .want = .present },
+            .{ .path = "src/ui/shader.hlsl", .needle = "xf.y * time", .want = .present },
+            .{ .path = "src/ui/raster.zig", .needle = "xf[1]", .want = .present },
             .{ .path = "src/ui/shader.metal", .needle = "time / i.pulse.x", .want = .present },
             .{ .path = "src/ui/shader.glsl", .needle = "time / a_pulse.x", .want = .present },
             .{ .path = "src/ui/shader.wgsl", .needle = "params.time / i.pulse.x", .want = .present },
-            .{ .path = "src/ui/shader.hlsl", .needle = "time / a.pulse.x", .want = .absent },
-            .{ .path = "src/ui/raster.zig", .needle = "i.pulse[0]", .want = .absent },
+            .{ .path = "src/ui/shader.hlsl", .needle = "time / a.pulse.x", .want = .present },
+            .{ .path = "src/ui/raster.zig", .needle = "i.pulse[0]", .want = .present },
         },
     },
     .{
@@ -135,12 +133,11 @@ pub const features = [_]Feature{
     },
     .{
         .name = "UIA spelling annotations on text ranges",
-        .issue = 492,
-        .windows = .no,
+        .windows = .yes,
         .evidence = &.{
-            .{ .path = "src/windows/automation_text.zig", .needle = "fn trGetAttributeValue", .want = .present },
             // Beside the other ids in `TextAttributeId`.
-            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation", .want = .absent },
+            .{ .path = "src/windows/automation_model.zig", .needle = "pub const annotation_types", .want = .present },
+            .{ .path = "src/windows/automation_attributes.zig", .needle = "annotations.types", .want = .present },
         },
     },
     .{
@@ -164,10 +161,9 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Android IME selection range",
-        .issue = 494,
-        .android = .no,
+        .android = .yes,
         .evidence = &.{
-            .{ .path = "src/android/ime.zig", .needle = "getSelectionStart", .want = .absent },
+            .{ .path = "src/android/ime.zig", .needle = "getSelectionStart", .want = .present },
             .{ .path = "src/android/ime.zig", .needle = "setSelection", .want = .present },
         },
     },
@@ -217,16 +213,17 @@ pub const features = [_]Feature{
     .{
         .name = "App.registerGlobalShortcut",
         .issue = 502,
-        .why = "Linux is to do; iOS and Android give apps no system-wide shortcuts",
+        .why = "iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,
         .ios = .stub,
-        .linux = .stub,
+        .linux = .yes,
         .windows = .yes,
         .android = .stub,
         .evidence = &.{
             .{ .path = "src/global_shortcuts_mac.zig", .needle = "pub fn register", .want = .present },
             .{ .path = "src/windows/global_shortcuts.zig", .needle = "pub fn register", .want = .present },
-            .{ .path = "src/linux/app.zig", .needle = "global_shortcuts_stub", .want = .present },
+            .{ .path = "src/linux/global_shortcuts.zig", .needle = "pub fn register", .want = .present },
+            .{ .path = "src/linux/app.zig", .needle = "global_shortcuts_stub", .want = .absent },
             .{ .path = "src/ios/app.zig", .needle = "global_shortcuts_stub", .want = .present },
             .{ .path = "src/android/app.zig", .needle = "global_shortcuts_stub", .want = .present },
         },
@@ -243,6 +240,45 @@ pub const features = [_]Feature{
         .evidence = &.{
             .{ .path = "src/ui/input.zig", .needle = "misspellings", .want = .present },
             .{ .path = "src/ui/text_services_mac.zig", .needle = "spellings", .want = .present },
+        },
+    },
+    .{
+        .name = "Options.ignores_mouse lets clicks through",
+        .why = "Windows is not wired yet (WS_EX_TRANSPARENT)",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .no,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "setIgnoresMouseEvents:", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gdk_surface_set_input_region", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_widget_input_shape_combine_region", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "WS_EX_TRANSPARENT", .want = .absent },
+        },
+    },
+    .{
+        .name = "Options.always_on_top keeps the window above others",
+        .why = "Wayland: only as a layer surface; xdg-shell has no such request",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "NSFloatingWindowLevel", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "WS_EX_TOPMOST", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_window_set_keep_above", .want = .present },
+            .{ .path = "src/linux/widget_model.zig", .needle = "_NET_WM_STATE_ABOVE", .want = .present },
+        },
+    },
+    .{
+        .name = "Options.all_spaces shows it on every workspace",
+        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .no,
+        .evidence = &.{
+            .{ .path = "src/window.zig", .needle = "options.all_spaces", .want = .present },
+            .{ .path = "src/linux/window_widget.zig", .needle = "gtk_window_stick", .want = .present },
+            .{ .path = "src/linux/x11.zig", .needle = "setAllDesktops", .want = .present },
+            .{ .path = "src/windows/window.zig", .needle = "all_spaces", .want = .absent },
         },
     },
 };

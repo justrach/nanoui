@@ -310,7 +310,8 @@ pub const Context = struct {
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
     text_warmed: bool = false,
-    time_driven: enum { none, slow, fast } = .none,
+    /// Spin or pulse in this frame: it moves with the clock (`next_frame.zig`).
+    time_driven: @import("next_frame.zig").TimeDriven = .none,
     painting_group: bool = false,
     wake_trace: ?*@import("wake_trace.zig").Trace = null,
 

@@ -34,9 +34,7 @@ pub fn parseUriList(gpa: std.mem.Allocator, raw: []const u8) ![]const []const u8
     while (it.next()) |line_raw| {
         const line = std.mem.trim(u8, line_raw, " \t\r");
         if (line.len == 0 or line[0] == '#') continue;
-        if (!startsWithFileScheme(line)) continue;
-        // Require either file:///path or file://host/path (never bare "file://").
-        if (line.len <= "file://".len) continue;
+        if (!isFileUrl(line)) continue;
         const copy = try gpa.dupe(u8, line);
         errdefer gpa.free(copy);
         try list.append(gpa, copy);
@@ -51,6 +49,15 @@ pub fn freeUrlSlice(gpa: std.mem.Allocator, urls: []const []const u8) void {
 
 pub fn startsWithFileScheme(url: []const u8) bool {
     return url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "file://");
+}
+
+/// A file URL from a drop: file:///path or file://host/path (never bare
+/// "file://"), with no raw control bytes. A URL escapes NUL, tabs and line
+/// breaks; a source that sends them raw is not believed.
+pub fn isFileUrl(url: []const u8) bool {
+    if (!startsWithFileScheme(url) or url.len <= "file://".len) return false;
+    for (url) |ch| if (ch < 0x20 or ch == 0x7f) return false;
+    return true;
 }
 
 /// Tracks a single page's active drag offer, routing decision, and navigation /
@@ -204,6 +211,20 @@ test "parseUriList keeps file:// URLs with Unicode and escaping and rejects othe
     try testing.expectEqual(@as(usize, 2), urls.len);
     try testing.expectEqualStrings("file:///tmp/hello%20world.png", urls[0]);
     try testing.expectEqualStrings("FILE:///Users/ada/caf%C3%A9/dir/", urls[1]);
+}
+
+test "isFileUrl refuses raw control bytes and keeps escaped ones" {
+    try testing.expect(isFileUrl("file:///tmp/a%00b%0A"));
+    try testing.expect(isFileUrl("file://host/share/caf\xc3\xa9"));
+    try testing.expect(!isFileUrl("file:///tmp/a\x00b"));
+    try testing.expect(!isFileUrl("file:///tmp/a\tb"));
+    try testing.expect(!isFileUrl("file:///tmp/a\x7fb"));
+    try testing.expect(!isFileUrl("file://"));
+    try testing.expect(!isFileUrl("https://example.com/"));
+    const urls = try parseUriList(testing.allocator, "file:///tmp/a\x00b\r\nfile:///tmp/ok\r\n");
+    defer freeUrlSlice(testing.allocator, urls);
+    try testing.expectEqual(1, urls.len);
+    try testing.expectEqualStrings("file:///tmp/ok", urls[0]);
 }
 
 test "Session enforces routing decisions, single delivery, navigation cancel, and late async completion rejection" {

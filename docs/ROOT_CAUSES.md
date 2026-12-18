@@ -25,12 +25,12 @@ that claims this API actually implement it?”
 
 | Issue | What shipped | Evidence |
 | --- | --- | --- |
-| #489 | `Context.time_driven` is set in `src/ui/paint.zig` for `Style.spin` / `Style.pulse`. Only macOS (`src/ui/surface_pacing.zig`) and the web loop (`src/web/web.zig`) read it. Linux (`src/linux/surface.zig`) and Windows (`src/windows/surface.zig`, `surface_pace.zig`) schedule frames from `animating` / `frame_in` only. iOS (`src/ios/surface.zig:314`) is the same. `shader.hlsl` and `raster.zig` apply the CPU angle and ignore `xf.y` / `pulse`; `shader.glsl` / Metal / WGSL apply both from `time`. | grep `time_driven`; HLSL comment at `shader.hlsl:139-141` |
-| #490 | `Options.on_open_urls` and `ctx` exist on macOS, Windows, Linux, and iOS (`src/ios/app.zig`, delivered in `scenes.zig`). Android `Options` has neither, so a shared `App.create` literal still does not compile there. | field list in each `**/app.zig` |
-| #491 | `ui.access.announce` is posted on macOS (`src/ui/a11y.zig`), iOS (`src/ios/access.zig`), Android (`src/android/access.zig`), and the web. `src/windows/` never raises `UiaRaiseNotificationEvent`. Linux has no AT-SPI path either. | no `announcement` under `src/windows/` |
-| #499 | `glyph_fallback.Hooks` exist and the web host installs them (`src/web/web.zig`). Android’s TrueType path has no hooks, and `src/ui/tt/` does not read CBDT, so emoji are blank. | `glyph_fallback` only in `web/` + `text_tt.zig` |
-| #501 | `Page.startFileDrag` is implemented for WKWebView (`src/page_webkit.zig`). WebView2 and WebKitGTK have no equivalent. | `startFileDrag` only in `page_webkit*.zig` / `window.zig` |
-| #502 | macOS and Windows register global shortcuts. Linux, iOS, and Android call `src/global_shortcuts_stub.zig` and return `error.GlobalShortcutsUnsupported`. Linux is the host that should grow a portal / XGrabKey path. | `global_shortcuts_stub` imports |
+| #489 | `Context.time_driven` is set in `src/ui/paint.zig` for `Style.spin` / `Style.pulse`, and every host now reads it when it schedules frames: macOS (`src/ui/surface_pacing.zig`), Linux, Windows (`surface_pace.zig`), iOS, Android and the web. `shader.hlsl` applies the angle and the pulse from `time`, as the other renderers do. | grep `time_driven` in each `**/surface*.zig`; `src/linux/tests_pace.zig`, `src/windows/tests_pace.zig` |
+| #490 | `Options.on_open_urls` and `ctx` exist on macOS, Windows, Linux, and iOS (`src/ios/app.zig`, delivered in `scenes.zig`). Android `Options` has neither, so a shared `App.create` literal still does not compile there: fixed for iOS, which #490 asked for, and open for Android. | field list in each `**/app.zig` |
+| #491 | `ui.access.announce` is posted on macOS (`src/ui/a11y.zig`), iOS (`src/ios/access.zig`), Android (`src/android/access.zig`), the web, and now Windows, which raises `UiaRaiseNotificationEvent` where the system has it (`src/windows/automation.zig`, `automation_dispatch.zig`). Linux has no AT-SPI path yet. | `RaiseNotification` in `src/windows/automation.zig`; no AT-SPI under `src/linux/` |
+| #499 | `glyph_fallback.Hooks` exist; the web host and Android (`src/android/glyphs.zig`, installed in `src/android/surface.zig`) install them, so Android draws the emoji its fonts lack through Java. The other TrueType hosts (Linux, Windows) have no hooks, and `src/ui/tt/` does not read CBDT. | `glyph_fallback` in `web/`, `android/glyphs*.zig`, `text_tt.zig` |
+| #501 | `Page.startFileDrag` is implemented for WKWebView (`src/page_webkit.zig`), WebView2 (`src/page_webview2_file_drag.zig`) and WebKitGTK (`src/page_webkitgtk_file_drag.zig`). | `startFileDrag` in `page_webkit*.zig`, `page_webview2.zig`, `page_webkitgtk.zig` |
+| #502 | macOS, Windows and Linux register global shortcuts (Linux: X11 grabs, and the GlobalShortcuts portal on Wayland, `src/linux/global_shortcuts*.zig`). iOS and Android call `src/global_shortcuts_stub.zig` and return `error.GlobalShortcutsUnsupported`; they have no such API. | `global_shortcuts_stub` imports in `src/ios/app.zig`, `src/android/app.zig` |
 
 The same pattern shows up as “accepted here and not called yet” comments on
 Linux and Windows `Options` hooks: the type-checks, the behavior does not.
@@ -52,7 +52,7 @@ is a table of *built-in widgets* vs focus, name, and Reduce Motion.
 | #497 | `ui.button` can set `.focusable` (`src/ui/widgets.zig:311`). `ui.toggle` and `ui.checkbox` go through `pressable`, which calls `c.interact(i, .{})` with the default `.focusable = false`. Tab skips them; Space/Return cannot flip them. Existing tests click them. | `pressable` at `widgets.zig:44`; tests in `src/ui/tests.zig` |
 | #525 | `textField` registers `opts.placeholder` as its a11y name (`src/ui/textfield.zig:377`). There is no `label` option. A field beside “Email” is heard as “you@example.com” or as unnamed. | `TextFieldOptions` in `textfield.zig:98` |
 | #496 | `motion.spring` and `kit.progress` (indeterminate) honor `c.reduce_motion`. `animateImpl` (`src/ui/context_hooks.zig:376`) always eases. `kit.spinner` (`src/kit/display.zig:150`) calls `c.animationFrame()` every time. | `tests_reduced_motion.zig` covers springs, not `animate` / spinner |
-| #492 | Windows `ITextRangeProvider` methods exist as placeholders: `trGetAttributeValue` ignores the id, `trGetBoundingRectangles` returns one rect, `trScrollIntoView` only checks liveness (`src/windows/automation_text.zig`). | those functions |
+| #492 | Windows `ITextRangeProvider`: `trGetAttributeValue` answers the attribute ids a range has, including spelling annotations and mixed style runs (`automation_attributes.zig`, `automation_annotations.zig`); `trGetBoundingRectangles` returns one rect per line; `trScrollIntoView` posts a reveal of the range. | those functions in `src/windows/automation_text.zig` |
 | #493 | Custom editors can publish inline controls (#428) and geometry callbacks (#483). There is no `access.document` (paragraphs, spanning selection, traversal). | no `pub fn document` in `access.zig` |
 | #524 | `text_services.SpellMatch` is declared (`src/ui/text_services.zig:100`) and never stored or read. Spelling is a one-shot macOS menu check. | only one `SpellMatch` hit in the tree |
 
@@ -104,7 +104,8 @@ Windows CI job never sees it. That is #515.
 Android IME issues (#494, #495) are the same kind of hole at a finer grain:
 `ime_sync_model.zig` and `lifecycle_model.zig` exist and are tested, but
 they model less than the host does (caret-only writes; `showSoftInput`
-before window focus). Pure models that do not encode the bug cannot catch
+before window focus). #494 is fixed: the IME's selection range is carried
+both ways (`ime_sync_model.Selection`). Pure models that do not encode the bug cannot catch
 it.
 
 **Guardrail:** `tools/check-cross.sh` compiles `test-bin` for

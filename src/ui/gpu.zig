@@ -132,11 +132,16 @@ test "scroll fade groups match nested ends without changing the instance ABI" {
 /// `xf[0]`, folded into one, applied about the pivot `xf[2..4]`. Null for
 /// every other instance.
 pub fn affine(i: *const Instance) ?[4]f32 {
+    return affineAt(i, i.xf[0]);
+}
+
+/// The same with the turn at `angle`: a spinning texture's, at a moment.
+pub fn affineAt(i: *const Instance, angle: f32) ?[4]f32 {
     if (i.kind != Kind.texture) return null;
     const m = i.border_color;
     if (m[0] == 0 and m[1] == 0 and m[2] == 0 and m[3] == 0) return null;
-    const ca = @cos(i.xf[0]);
-    const sa = @sin(i.xf[0]);
+    const ca = @cos(angle);
+    const sa = @sin(angle);
     // M · R, where R turns by the angle: [ca, -sa; sa, ca].
     return .{ m[0] * ca + m[1] * sa, -m[0] * sa + m[1] * ca, m[2] * ca + m[3] * sa, -m[2] * sa + m[3] * ca };
 }

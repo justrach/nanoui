@@ -1,5 +1,6 @@
 //! Text attributes for accessibility text ranges (`access_range.attributes`):
-//! the focused field's font, size, weight, italics, color and editability.
+//! the focused field's font, size, weight, italics, color and editability,
+//! and a custom editor's runs in more than one style (`access_range.runs`).
 const std = @import("std");
 const ui = @import("ui.zig");
 const types = @import("types.zig");
@@ -111,4 +112,97 @@ test "attributes report a custom editor's style and a text that is not editable 
     try testing.expectEqual(red, a.color);
     // UI Automation's scale stops at 900.
     try testing.expectEqual(@as(u16, 900), a.weight);
+}
+
+/// A custom editor in two styles: "plain " regular and "bold" bold, its
+/// runs told through `services.style_run`.
+const Styled = struct {
+    const text = "plain bold";
+    const plain: types.TextStyle = .{ .size = 12, .color = red };
+    const bold: types.TextStyle = .{ .size = 12, .weight = .bold, .color = red };
+    /// Answer runs that do not hold the offset asked about, as a careless
+    /// editor might: they must be left for `FocusedText.style`.
+    careless: bool = false,
+
+    fn run(ctx: ?*anyopaque, offset: usize) ?@import("text_services.zig").StyleRun {
+        const self: *Styled = @ptrCast(@alignCast(ctx.?));
+        if (self.careless) return .{ .range = .{ .start = 99, .end = 120 }, .style = bold };
+        if (offset < 6) return .{ .range = .{ .start = 0, .end = 6 }, .style = plain };
+        return .{ .range = .{ .start = 6, .end = text.len }, .style = bold };
+    }
+
+    fn view(self: *Styled, c: *ui.Context) void {
+        const box = ui.div(c).w(100).h(80);
+        defer box.end();
+        const it = c.interact(box.index, .{ .focusable = true, .text = true });
+        if (c.focus == 0) c.focus = it.id;
+        if (c.focus != it.id) return;
+        c.focused_text = .{
+            .id = it.id,
+            .text = text,
+            .caret = 0,
+            .anchor = 0,
+            .marked = null,
+            .caret_rect = .{ .x = 0, .y = 0, .w = 2, .h = 20 },
+            .services = .{ .ctx = self, .style_run = run },
+            .style = plain,
+        };
+    }
+};
+
+test "runs split a custom editor's range where its style changes" {
+    var v: Styled = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&v, Styled.view), .{ .width = 240, .height = 200 });
+    defer t.deinit();
+    t.settle(0.1);
+    const id = t.ctx.focused_text.?.id;
+    var name: [64]u8 = undefined;
+
+    // Over both styles: two runs, cut where the style changes.
+    var it = ar.runs(&t.ctx, id, .{ .start = 2, .end = Styled.text.len }).?;
+    const first = it.next(&name).?;
+    try testing.expectEqual(@as(usize, 2), first.range.start);
+    try testing.expectEqual(@as(usize, 6), first.range.end);
+    try testing.expectEqual(@as(u16, 400), first.attributes.weight);
+    const second = it.next(&name).?;
+    try testing.expectEqual(@as(usize, 6), second.range.start);
+    try testing.expectEqual(Styled.text.len, second.range.end);
+    try testing.expectEqual(@as(u16, 700), second.attributes.weight);
+    try testing.expect(it.next(&name) == null);
+
+    // Inside one run: one run, the range itself.
+    it = ar.runs(&t.ctx, id, .{ .start = 7, .end = 9 }).?;
+    try testing.expectEqual(@as(usize, 9), it.next(&name).?.range.end);
+    try testing.expect(it.next(&name) == null);
+    // An empty range is one run, at it.
+    try testing.expectEqual(@as(u16, 700), ar.attributesAt(&t.ctx, id, 8, &name).?.weight);
+    try testing.expectEqual(@as(u16, 400), ar.attributesAt(&t.ctx, id, 0, &name).?.weight);
+    try testing.expect(ar.runs(&t.ctx, id +% 1, .{ .start = 0, .end = 4 }) == null);
+
+    // Runs that do not hold the offset: the editor's one style, all of it.
+    v.careless = true;
+    t.frame();
+    it = ar.runs(&t.ctx, id, .{ .start = 0, .end = Styled.text.len }).?;
+    const all = it.next(&name).?;
+    try testing.expectEqual(Styled.text.len, all.range.end);
+    try testing.expectEqual(@as(u16, 400), all.attributes.weight);
+    try testing.expect(it.next(&name) == null);
+}
+
+test "runs give a field's whole range in its one style" {
+    var s: Field = .{};
+    defer s.buf.deinit();
+    defer s.other.deinit();
+    var t: ui.Tester = undefined;
+    try start(&t, &s);
+    defer t.deinit();
+    var name: [64]u8 = undefined;
+    var it = ar.runs(&t.ctx, s.buf.last_id, .{ .start = 0, .end = 11 }).?;
+    const run = it.next(&name).?;
+    try testing.expectEqual(@as(usize, 0), run.range.start);
+    try testing.expectEqual(@as(usize, 11), run.range.end);
+    try testing.expectEqual(@as(f32, 18), run.attributes.size);
+    try testing.expect(it.next(&name) == null);
+    try testing.expect(ar.runs(&t.ctx, s.other.last_id, .{ .start = 0, .end = 2 }) == null);
 }

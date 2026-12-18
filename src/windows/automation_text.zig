@@ -8,6 +8,7 @@ const types = @import("../ui/types.zig");
 const w = @import("win32.zig");
 const model = @import("automation_model.zig");
 const core = @import("automation.zig");
+const attributes = @import("automation_attributes.zig");
 
 const HR = core.HR;
 const ok = core.ok;
@@ -179,7 +180,8 @@ fn textSupportedSelection(interface: *Interface, out: *i32) callconv(.winapi) HR
     return ok;
 }
 
-/// No text is annotated: no element is an annotation of it.
+/// Misspellings are annotated by type alone (`automation_annotations`): no
+/// element is an annotation of the text.
 fn textRangeFromAnnotation(interface: *Interface, _: ?*Interface, out: *?*TextRangeInterface) callconv(.winapi) HR {
     out.* = null;
     _ = interface.node.state.live() orelse return unavailable;
@@ -273,43 +275,24 @@ fn trExpandToEnclosingUnit(iface: *TextRangeInterface, unit_raw: i32) callconv(.
     return ok;
 }
 
-/// The range itself when attribute `id` is `value` over it, else none: a
-/// field draws all its text in one style, so a match is all of it or
-/// nothing. Per-range styles (and UIA's mixed value) would come from a
-/// custom editor publishing them; none does yet.
-fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
+/// The part of the range where attribute `id` is `value`
+/// (`attributes.find`): the first run that has it, or with `backward` the
+/// last.
+fn trFindAttribute(iface: *TextRangeInterface, id: i32, value: core.Variant, backward: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
     out.* = null;
     var items: core.Snapshot = .{};
     defer items.arena.deinit();
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
     const r = iface.range;
-    if (r.start_u16 == r.end_u16) return ok;
-    var have: core.Variant = .{};
-    const hr = attributeValue(surf.?, item, id, items.arena.allocator(), &have);
+    const text = model.valueText(item);
+    var run: ?access_range.ByteRange = null;
+    const hr = attributes.find(surf.?, item, byteRange(text, r), id, value, backward != 0, items.arena.allocator(), &run);
     if (hr != ok) return hr;
-    defer if (have.kind == 8) w.SysFreeString(have.value.string);
-    if (!sameValue(have, value)) return ok;
-    const copy = TextRangeNode.create(r.state, r.id, r.start_u16, r.end_u16) orelse return out_of_memory;
-    out.* = &copy.iface;
+    const found = run orelse return ok;
+    const node = TextRangeNode.create(r.state, r.id, model.utf8ToUtf16(text, found.start), model.utf8ToUtf16(text, found.end)) orelse return out_of_memory;
+    out.* = &node.iface;
     return ok;
-}
-
-/// Whether two attribute values are equal; not-supported never is.
-fn sameValue(a: core.Variant, b: core.Variant) bool {
-    if (a.kind != b.kind) return false;
-    return switch (a.kind) {
-        3 => a.value.integer == b.value.integer,
-        5 => a.value.real == b.value.real,
-        11 => (a.value.boolean != 0) == (b.value.boolean != 0),
-        8 => std.mem.eql(u16, bstrSlice(a.value.string), bstrSlice(b.value.string)),
-        else => false,
-    };
-}
-
-fn bstrSlice(p: ?*anyopaque) []const u16 {
-    const wide: [*:0]const u16 = @ptrCast(@alignCast(p orelse return &.{}));
-    return std.mem.span(wide);
 }
 
 fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, out: *?*TextRangeInterface) callconv(.winapi) HR {
@@ -318,54 +301,22 @@ fn trFindText(iface: *TextRangeInterface, _: ?*anyopaque, _: w.BOOL, _: w.BOOL, 
     return ok;
 }
 
-/// Attribute `id` of the range's text (`access_range.attributes`), the
-/// same over all of it; UIA's not-supported object for an attribute not
-/// kept, or for text that is not focused (only its read-only state is
-/// known then).
+/// Attribute `id` of the range's text (`attributes.value`): UIA's mixed
+/// value where it differs over the range, its not-supported object for an
+/// attribute not kept or text that is not focused.
 fn trGetAttributeValue(iface: *TextRangeInterface, id: i32, out: *core.Variant) callconv(.winapi) HR {
     out.* = .{};
     var items: core.Snapshot = .{};
     defer items.arena.deinit();
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
-    return attributeValue(surf.?, item, id, items.arena.allocator(), out);
+    const range = byteRange(model.valueText(item), iface.range);
+    return attributes.value(surf.?, item, range, id, items.arena.allocator(), out);
 }
 
-fn attributeValue(s: *core.Surface, item: access.Element, id: i32, arena: std.mem.Allocator, out: *core.Variant) HR {
-    const A = model.TextAttributeId;
-    var name: [128]u8 = undefined;
-    const found = access_range.attributes(&s.ctx, item.id, &name);
-    if (id == A.is_read_only) {
-        out.* = .boolean(model.isValueReadOnly(item) or (found != null and found.?.read_only));
-        return ok;
-    }
-    const a = found orelse return notSupported(out);
-    switch (id) {
-        A.font_name => {
-            if (a.font_name.len == 0) return notSupported(out);
-            var ptr: ?*anyopaque = null;
-            const hr = core.allocBstr(arena, a.font_name, &ptr);
-            if (hr != ok) return hr;
-            out.* = .bstr(ptr);
-        },
-        A.font_size => out.* = .real(model.fontPoints(a.size)),
-        A.font_weight => out.* = .integer(a.weight),
-        A.is_italic => out.* = .boolean(a.italic),
-        A.foreground_color => out.* = .integer(model.colorRef(a.color)),
-        A.caret_position => out.* = .integer(model.caretPosition(access_range.caretPosition(&s.ctx, item.id) orelse .unknown)),
-        // nanoui's own text lays every line out left to right.
-        A.caret_bidi_mode => out.* = .integer(0), // CaretBidiMode_LTR
-        else => return notSupported(out),
-    }
-    return ok;
-}
-
-fn notSupported(out: *core.Variant) HR {
-    var unk: ?*anyopaque = null;
-    const hr = w.UiaGetReservedNotSupportedValue(&unk);
-    if (hr < 0) return hr;
-    out.* = .unknown(unk);
-    return ok;
+/// A range's UTF-16 units as bytes of `text`.
+fn byteRange(text: []const u8, r: *const TextRangeNode) access_range.ByteRange {
+    return .{ .start = model.utf16ToUtf8(text, r.start_u16), .end = model.utf16ToUtf8(text, r.end_u16) };
 }
 
 /// One rectangle per visual line the range covers (`access_range`), cut to
@@ -378,9 +329,7 @@ fn trGetBoundingRectangles(iface: *TextRangeInterface, out: *?*anyopaque) callco
     var surf: ?*core.Surface = null;
     const item = readRangeItem(iface, &surf, &items) orelse return unavailable;
     const s = surf.?;
-    const text = model.valueText(item);
-    const r = iface.range;
-    const range: access_range.ByteRange = .{ .start = model.utf16ToUtf8(text, r.start_u16), .end = model.utf16ToUtf8(text, r.end_u16) };
+    const range = byteRange(model.valueText(item), iface.range);
     var buf: [16]types.Rect = undefined;
     var rects: []types.Rect = &buf;
     const total = access_range.rangeRects(&s.ctx, item.id, range, rects);
