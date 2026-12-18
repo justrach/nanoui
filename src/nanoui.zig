@@ -340,6 +340,7 @@ test {
             // File drops: path/URL conversion and one HDROP as one event.
             _ = @import("windows/drop_files.zig");
             _ = @import("windows/tests_drop_files.zig");
+            _ = @import("windows/tests_clipboard.zig");
             // The input method: its own tests, and the file itself for the
             // decode/mapping units.
             _ = @import("windows/ime.zig");
@@ -363,7 +364,10 @@ test {
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
+        _ = @import("windows/clipboard_image.zig");
+        _ = @import("ui/clipboard.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_clipboard.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
         // X11 grabs: collisions, once per press, release on teardown (Xvfb in CI).

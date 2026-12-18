@@ -39,6 +39,7 @@ records whether the behavior actually works.
 | `Options.ignores_mouse` lets clicks through | yes | n/a | yes | no | n/a | n/a | Windows is not wired yet |
 | `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface |
 | `Options.all_spaces` shows it on every workspace | yes | n/a | yes | no | n/a | n/a | Windows has no public call; Wayland: only as a layer surface |
+| the Edit menu's Undo and Redo show `Context.offerUndo` | yes | no | no | no | no | n/a | nanoui builds no menu bar there; Ctrl+Z and Ctrl+Shift+Z reach the view either way |
 
 What Linux asks of GTK, the X server or the compositor for the last three,
 and what a window manager may still decide, is in

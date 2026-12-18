@@ -117,6 +117,50 @@ GDK's handler still sees its own. Without the portal, libX11, or a display,
 registration returns `error.GlobalShortcutsUnsupported`. iOS and Android
 have no system-wide hotkeys and return `error.GlobalShortcutsUnsupported`.
 
+## Undo and Redo for a view's own steps
+
+A view with an undo history of its own (moving a panel, deleting a card)
+says each frame what the Edit menu's Undo and Redo would do, and takes the
+step where it takes the keys:
+
+```zig
+c.offerUndo(.{
+    .undo = if (history.canUndo()) history.undoName() else null, // "Move Panel"
+    .redo = if (history.canRedo()) history.redoName() else null,
+});
+if (c.shortcut(ui.undoShortcut(.undo))) history.undo();
+if (c.shortcut(ui.undoShortcut(.redo))) history.redo();
+```
+
+The offer is opt-in, frame by frame, and the menu reads the last finished
+frame:
+
+- A focused text field with nanoui's edit history keeps both items for
+  that history, titled "Undo" and "Redo", whatever the view offers.
+- Otherwise, a view that called `offerUndo` decides: a name titles and
+  enables the item ("Undo Move Panel"), `""` enables the plain item, and
+  `null` disables it. A view with nothing to undo offers nulls.
+- A view that didn't call it gets what it always had: both items enabled
+  with their plain titles, choosing one sending the view ⌘Z or ⇧⌘Z. A
+  focused custom editor (one that sets `c.focused_text` without nanoui's
+  history) gets the view's offer if it made one, and otherwise this.
+
+Names are copied into the Context (at most 120 bytes; longer ones are cut
+short with "…"). Build text fields before taking ⌘Z so a focused one takes
+it first.
+
+On macOS, the Undo and Redo items a menu builds from roles (`.undo`,
+`.redo`, `.edit_menu`) take their built titles back as the menu opens and
+ask what would answer them: nanoui's view, as above, or another responder
+(a web view, a panel's window) its own way. With the menu closed they are
+enabled again, so ⌘Z and ⇧⌘Z reach the view whatever it offered; an item
+disabled with `Item.setEnabled` stays disabled, one disabled through its
+`ns` directly does not. Items an app builds itself aren't touched.
+Linux, Windows, Android and iOS draw no menu bar of nanoui's: their Undo and
+Redo accelerators (Ctrl+Z, Ctrl+Shift+Z) go to the view as the same
+shortcuts. `c.undoItem(.undo)` reads what the items would show, for a host
+or a menu of the app's own; `ui.Tester.chooseUndo` chooses one in a test.
+
 ## Windows UI Automation
 
 Native NanoUI windows expose their accessible controls to Windows UI

@@ -50,6 +50,7 @@ pub const Surface = struct {
     ticking: bool = false,
     idle: c_uint = 0,
     close_idle: c_uint = 0,
+    close_pending: bool = false,
     /// A frame asked for later (`frameIn`, or a pulse's next).
     later: c_uint = 0,
     theme_override: ?Theme = null,
@@ -66,6 +67,8 @@ pub const Surface = struct {
     pending: bool = false,
     first_drawn: bool = false,
     active_signal: c_ulong = 0,
+    /// A clipboard read can dispatch the close event in a nested loop.
+    paste_waiter: ?*bool = null,
     pub fn create(window: *Window, view: ui.View, theme_override: ?Theme) !*Surface {
         const gpa = window.app.gpa;
         const self = try gpa.create(Surface);
@@ -129,6 +132,7 @@ pub const Surface = struct {
     }
 
     pub fn destroy(self: *Surface) void {
+        if (self.paste_waiter) |live| live.* = false;
         const g = &gtk.api;
         if (self.active_signal != 0) g.g_signal_handler_disconnect(self.window.gtkwindow.?, self.active_signal);
         self.watches.stop();
@@ -172,6 +176,10 @@ pub const Surface = struct {
         ime.afterBuild(self);
         if (drop) |item| item.finish(true);
         self.in_frame = false;
+        if (self.close_pending) {
+            self.close_pending = false;
+            self.queueClose();
+        }
         if (self.gl) {
             glarea.api.gtk_gl_area_queue_render(self.area);
         } else if (self.pixels.damage(self.shown())) |d| {
@@ -196,6 +204,10 @@ pub const Surface = struct {
         if (next == .later) self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, next.later * 1000)), onLater, self);
         if (self.pending) self.requestFrame();
         if (!c.animating) self.last_frame_time = 0;
+    }
+
+    fn queueClose(self: *Surface) void {
+        if (self.close_idle == 0) self.close_idle = gtk.api.g_idle_add(closeWindow, self);
     }
 
     /// A frame soon, for changes from outside the view (a process's output).
@@ -295,7 +307,7 @@ pub fn glStart(s: *Surface) void {
     if (!s.gl) return;
     s.renderer = glarea.start(s.area) catch {
         // Not from inside the area's own signal: closing destroys the surface.
-        if (s.close_idle == 0) s.close_idle = gtk.api.g_idle_add(closeWindow, s);
+        s.queueClose();
         return;
     };
     const name = if (s.renderer.?.es) "OpenGL ES" else "OpenGL";

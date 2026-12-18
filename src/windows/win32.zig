@@ -4,7 +4,7 @@
 const std = @import("std");
 
 pub const HWND = *opaque {};
-/// A dropped-files list (`WM_DROPFILES.wParam`), freed with `DragFinish`.
+/// A file list. WM_DROPFILES transfers ownership; the clipboard only lends it.
 pub const HDROP = *opaque {};
 pub const HINSTANCE = *opaque {};
 pub const HDC = *opaque {};
@@ -166,6 +166,9 @@ pub const MINMAXINFO = extern struct {
     pt_max_track_size: POINT = .{},
 };
 pub extern "user32" fn MessageBoxW(hwnd: ?HWND, text: [*:0]const u16, caption: [*:0]const u16, kind: u32) callconv(.winapi) i32;
+pub extern "user32" fn GetClipboardSequenceNumber() callconv(.winapi) u32;
+pub extern "user32" fn IsClipboardFormatAvailable(format: u32) callconv(.winapi) BOOL;
+pub extern "user32" fn RegisterClipboardFormatW(name: [*:0]const u16) callconv(.winapi) u32;
 pub extern "user32" fn OpenClipboard(hwnd: ?HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn CloseClipboard() callconv(.winapi) BOOL;
 pub extern "user32" fn EmptyClipboard() callconv(.winapi) BOOL;
@@ -182,6 +185,8 @@ pub const ERROR_ALREADY_EXISTS = 183;
 pub extern "kernel32" fn GlobalAlloc(flags: u32, bytes: usize) callconv(.winapi) ?*anyopaque;
 /// `GMEM_MOVEABLE`: what `CreateStreamOnHGlobal` takes.
 pub const GMEM_MOVEABLE = 0x0002;
+pub const GMEM_ZEROINIT = 0x0040;
+pub extern "kernel32" fn GlobalSize(mem: *anyopaque) callconv(.winapi) usize;
 pub extern "kernel32" fn GlobalLock(mem: *anyopaque) callconv(.winapi) ?*anyopaque;
 pub extern "kernel32" fn GlobalUnlock(mem: *anyopaque) callconv(.winapi) BOOL;
 /// Frees a block `GlobalAlloc` made that the clipboard did not take.
