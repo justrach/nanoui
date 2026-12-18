@@ -222,6 +222,8 @@ pub const Context = struct {
     select_granularity: @import("textedit.zig").Granularity = .char,
     select_origin: [2]usize = .{ 0, 0 },
     undo_op: @import("textedit.zig").UndoOp = .none,
+    /// The view's own Undo and Redo, offered this frame (`offerUndo`).
+    undo_offer: @import("undo_offer.zig").UndoOffer = .{},
     paste_op: bool = false,
     building: bool = false,
     right_press: bool = false,
@@ -502,6 +504,9 @@ pub const Context = struct {
     pub const a11yPress = hooks.a11yPress;
     pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
+    /// The Edit menu's Undo and Redo for the view's own steps (`undo_offer.zig`).
+    pub const offerUndo = @import("undo_offer.zig").offerUndo;
+    pub const undoItem = @import("undo_offer.zig").undoItem;
     pub const state = hooks.state;
     pub const animate = hooks.animate;
     /// Asks for another frame as soon as the display can show it: for views

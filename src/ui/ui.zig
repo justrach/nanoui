@@ -33,6 +33,11 @@ pub const FrameLog = frame_log.FrameLog;
 pub const Surface = if (@import("builtin").os.tag == .macos) @import("surface.zig").Surface else void;
 pub const KeysReleased = if (@import("builtin").os.tag == .macos) @import("surface.zig").KeysReleased else void;
 pub const Shortcut = ctx_mod.Shortcut;
+/// The Edit menu's Undo and Redo for a view's own steps (`Context.offerUndo`).
+pub const UndoOffer = @import("undo_offer.zig").UndoOffer;
+pub const UndoStep = @import("undo_offer.zig").UndoStep;
+pub const UndoItem = @import("undo_offer.zig").UndoItem;
+pub const undoShortcut = @import("undo_offer.zig").undoShortcut;
 /// A text field's editing keys: the system's, Emacs's or Vim's.
 pub const Keymap = @import("keymap.zig").Keymap;
 /// The system's editing commands (Option-Delete, Command-Left…), as `TextOp`s.
@@ -517,6 +522,8 @@ test {
     _ = keys;
     _ = @import("tests_textedit.zig");
     _ = @import("tests_textedit_history.zig");
+    _ = @import("undo_offer.zig");
+    _ = @import("tests_undo_offer.zig");
     _ = @import("tests_field.zig");
     _ = @import("text_selection.zig");
     _ = @import("tests_text_selection.zig");

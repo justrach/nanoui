@@ -450,3 +450,31 @@ test "gallery secure prompt hides secret from accessibility, cancels once, and w
     try expectNoSecretLeak(&t, "my-api-key");
     try testing.expect(t.hasText("Submitted (10 bytes, redacted)"));
 }
+
+test "Tasks: Edit ▸ Undo Remove Task brings a removed task back, and Redo removes it again" {
+    var g: Gallery = .{ .page = 1 };
+    defer g.deinit();
+    initGallery(&g);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 640 });
+    defer t.deinit();
+    t.settle(1);
+    try testing.expect(!t.ctx.undoItem(.undo).enabled);
+
+    try t.clickText("Remove");
+    t.settle(1);
+    try testing.expectEqual(@as(usize, 2), g.count);
+    const it = t.ctx.undoItem(.undo);
+    try testing.expect(it.enabled);
+    try testing.expectEqualStrings("Remove Task", it.name);
+
+    try testing.expect(t.chooseUndo(.undo));
+    try testing.expectEqual(@as(usize, 3), g.count);
+    try testing.expectEqualStrings("Write a UI toolkit in Zig", g.items[0].title[0..g.items[0].len]);
+    try testing.expect(!t.ctx.undoItem(.undo).enabled);
+    try testing.expectEqualStrings("Remove Task", t.ctx.undoItem(.redo).name);
+
+    try testing.expect(t.chooseUndo(.redo));
+    try testing.expectEqual(@as(usize, 2), g.count);
+    try testing.expectEqualStrings("Draw it with Metal", g.items[0].title[0..g.items[0].len]);
+}

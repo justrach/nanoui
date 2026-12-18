@@ -477,6 +477,7 @@ pub fn begin(c: *Context) void {
     c.traffic_lights = null;
     c.title_bar_insets = .{};
     c.focused_text = null;
+    c.undo_offer = .{};
     c.focused_multiline = false;
     c.focused_password = false;
     c.wants_wheel = false;

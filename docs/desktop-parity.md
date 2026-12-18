@@ -117,6 +117,35 @@ GDK's handler still sees its own. Without the portal, libX11, or a display,
 registration returns `error.GlobalShortcutsUnsupported`. iOS and Android
 have no system-wide hotkeys and return `error.GlobalShortcutsUnsupported`.
 
+## Undo and Redo for a view's own steps
+
+A view with an undo history of its own (moving a panel, deleting a card)
+says each frame what the Edit menu's Undo and Redo would do, and takes the
+step where it takes the keys:
+
+```zig
+c.offerUndo(.{
+    .undo = if (history.canUndo()) history.undoName() else null, // "Move Panel"
+    .redo = if (history.canRedo()) history.redoName() else null,
+});
+if (c.shortcut(ui.undoShortcut(.undo))) history.undo();
+if (c.shortcut(ui.undoShortcut(.redo))) history.redo();
+```
+
+A name titles the item ("Undo Move Panel"; `""` leaves it "Undo"), null
+offers nothing. Offers are per frame: a frame that doesn't offer again
+disables the items. While a text field has the keyboard both items are
+its own history's, titled "Undo" and "Redo", whatever the view offers;
+build fields before taking ⌘Z so a focused one takes it first.
+
+On macOS the items are enabled and titled from the last frame as the Edit
+menu opens, and choosing one sends the view ⌘Z or ⇧⌘Z. With the menu
+closed, ⌘Z and ⇧⌘Z reach the view whether or not it offered, as before.
+Linux, Windows, Android and iOS draw no menu bar of nanoui's: their Undo and
+Redo accelerators (Ctrl+Z, Ctrl+Shift+Z) go to the view as the same
+shortcuts. `c.undoItem(.undo)` reads what the items would show, for a host
+or a menu of the app's own; `ui.Tester.chooseUndo` chooses one in a test.
+
 ## Windows UI Automation
 
 Native NanoUI windows expose their accessible controls to Windows UI
