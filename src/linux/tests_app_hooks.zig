@@ -319,7 +319,12 @@ test "with none of the process's windows focused the app is not active" {
     // The focus goes to no window, as to another app's: nothing of the
     // process has it.
     if (!x11.focusNowhere()) return error.SkipZigTest;
-    try testing.expect(pumpUntil(2000, LastIs{ .heard = &heard, .active = false }, lastIs));
+    const left = pumpUntil(2000, LastIs{ .heard = &heard, .active = false }, lastIs);
+    if (!left) {
+        var buf: [64]*gtk.Widget = undefined;
+        for (toplevels(&buf)) |win| std.debug.print("toplevel {*}: active {d} mapped {d} ours {}\n", .{ win, gtk.api.gtk_window_is_active(win), gtk.api.gtk_widget_get_mapped(win), win == a.gtkwindow.? });
+    }
+    try testing.expect(left);
     try testing.expect(!gtk.anyToplevelActive());
     try testing.expectEqual(@as(usize, 2), heard.calls);
 }

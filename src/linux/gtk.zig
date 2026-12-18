@@ -77,6 +77,7 @@ pub const Api = struct {
     gtk_window_fullscreen: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_unfullscreen: *const fn (w: *Widget) callconv(.c) void,
     gtk_window_is_active: *const fn (w: *Widget) callconv(.c) c_int,
+    gtk_widget_get_mapped: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_widget_set_size_request: *const fn (w: *Widget, width: c_int, height: c_int) callconv(.c) void,
     gtk_widget_queue_draw: *const fn (w: *Widget) callconv(.c) void,
     gtk_widget_get_allocated_width: *const fn (w: *Widget) callconv(.c) c_int,
@@ -377,8 +378,9 @@ fn table(comptime T: type, lib: *anyopaque, out: *T) bool {
     return true;
 }
 
-/// Whether any of the process's GTK windows has the focus: the app's own,
-/// or one GTK made for it (a message box, a file chooser drawn in process).
+/// Whether any of the process's GTK windows on screen has the focus: the
+/// app's own, or one GTK made for it (a message box, a file chooser drawn
+/// in process). A window hidden while it had the focus may still say so.
 pub fn anyToplevelActive() bool {
     if (!loaded) return false;
     if (v4) {
@@ -389,7 +391,7 @@ pub fn anyToplevelActive() bool {
         while (i < n) : (i += 1) {
             const win = v4api.g_list_model_get_item(list, i) orelse continue;
             defer api.g_object_unref(win);
-            if (api.gtk_window_is_active(win) != 0) return true;
+            if (focused(win)) return true;
         }
         return false;
     }
@@ -399,9 +401,13 @@ pub fn anyToplevelActive() bool {
     var node = head;
     while (node) |n| : (node = n.next) {
         const win = n.data orelse continue;
-        if (api.gtk_window_is_active(win) != 0) return true;
+        if (focused(win)) return true;
     }
     return false;
+}
+
+fn focused(win: *Widget) bool {
+    return api.gtk_widget_get_mapped(win) != 0 and api.gtk_window_is_active(win) != 0;
 }
 
 pub fn connect(instance: *anyopaque, signal: [*:0]const u8, handler: Callback, data: ?*anyopaque) void {
