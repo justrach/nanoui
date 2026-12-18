@@ -96,6 +96,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     // its entire style and content for every row, including clipped ones.
     const n: *const ctx_mod.Node = c.node(index);
     const st = &n.style;
+    // Under Reduce Motion a spinner rests at its angle and a pulse is still.
+    const spin: f32 = if (c.reduce_motion or c.reduced_motion) 0 else st.spin;
     // A higher layer is drawn later, over the page.
     if (st.layer > 0 and index != c.layer_root) {
         c.layers.append(c.gpa, index) catch {};
@@ -217,7 +219,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
                 // map (`gpu.affine`), about the pivot set here, which the
                 // rotation below then leaves as it is.
                 .border_color = tx.affine,
-                .xf = if (std.mem.eql(f32, &tx.affine, &.{ 0, 0, 0, 0 })) .{ 0, 0, 0, 0 } else .{ st.rotation, st.spin, r.x + r.w * st.rotation_anchor.x, r.y + r.h * st.rotation_anchor.y },
+                .xf = if (std.mem.eql(f32, &tx.affine, &.{ 0, 0, 0, 0 })) .{ 0, 0, 0, 0 } else .{ st.rotation, spin, r.x + r.w * st.rotation_anchor.x, r.y + r.h * st.rotation_anchor.y },
             }),
             .hole => |radius| push(c, out, .{ .rect = rect4, .color = .{ 0, 0, 0, 1 }, .radius = radius, .kind = metal.Kind.hole, .clip = clip4 }),
             .canvas => |cv| paintCanvas(c, out, cv, r, visible, clip4, metal.clip4(painted), opacity),
@@ -278,8 +280,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         };
     }
 
-    if (st.spin != 0) c.time_driven = .fast;
-    const pulse = if (c.reduce_motion) null else st.pulse;
+    if (spin != 0) c.time_driven = .fast;
+    const pulse = if (c.reduce_motion or c.reduced_motion) null else st.pulse;
     if (pulse != null and c.time_driven == .none) c.time_driven = .slow;
     if (st.face != .both) for (out.items[start..]) |*inst| {
         if (inst.vel[2] == 0) inst.vel = .{ inst.vel[0], inst.vel[1], @floatFromInt(@backingInt(st.face)), r.x + r.w * 0.5 };
@@ -291,14 +293,14 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
             if (std.mem.eql(f32, &inst.turn, &.{ 0, 0, 0, 0 })) inst.turn = t4;
         }
     }
-    if (st.rotation != 0 or st.spin != 0 or pulse != null) {
+    if (st.rotation != 0 or spin != 0 or pulse != null) {
         const px = r.x + r.w * st.rotation_anchor.x;
         const py = r.y + r.h * st.rotation_anchor.y;
         const p4: [4]f32 = if (pulse) |p| .{ p.period, p.scale_amp, p.alpha_low, 0 } else .{ 0, 0, 1, 0 };
         for (out.items[start..]) |*inst| {
             if (inst.kind == metal.Kind.layer_begin or inst.kind == metal.Kind.layer_end) continue;
             if (inst.xf[0] == 0 and inst.xf[1] == 0 and inst.xf[2] == 0 and inst.xf[3] == 0 and inst.pulse[0] == 0 and inst.pulse[1] == 0) {
-                inst.xf = .{ st.rotation, st.spin, px, py };
+                inst.xf = .{ st.rotation, spin, px, py };
                 inst.pulse = p4;
             }
         }

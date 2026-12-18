@@ -21,6 +21,8 @@ pub const Frame = struct {
     /// The frame's gradients of many stops: their colors can change
     /// without their boxes changing, so a frame with any is drawn whole.
     gradients: []const [4]f32 = &.{},
+    /// The shaders' clock: spin and pulse read it.
+    time: f64 = 0,
 
     fn pixelSize(f: Frame) [2]usize {
         return .{ @intFromFloat(@max(1, @round(f.size.w * f.scale))), @intFromFloat(@max(1, @round(f.size.h * f.scale))) };
@@ -37,6 +39,8 @@ pub const Canvas = struct {
     clear: types.Color = .{},
     glyph_resets: u64 = 0,
     picture_resets: u64 = 0,
+    /// The clock the pixels were drawn at: a spin or a pulse moved since.
+    time: f64 = 0,
 
     pub fn deinit(cv: *Canvas, gpa: std.mem.Allocator) void {
         raster.freeLayers();
@@ -56,7 +60,7 @@ pub const Canvas = struct {
             cv.picture_resets != f.text.images.resets or
             f.textures.len > 0 or f.gradients.len > 0)
             return .{ 0, 0, w, h };
-        return raster.damage(w, h, cv.drawn.items, f.instances, f.scale);
+        return raster.damageAt(w, h, cv.drawn.items, f.instances, f.scale, @floatCast(cv.time), @floatCast(f.time));
     }
 
     /// Draws what `f` changed into the pixels, sized to it.
@@ -73,8 +77,12 @@ pub const Canvas = struct {
         var pictures = f.text.images.pictures();
         pictures.textures = f.textures;
         pictures.gradients = f.gradients;
+        const was = raster.time;
+        raster.time = @floatCast(f.time);
+        defer raster.time = was;
         raster.drawRegion(.{ .bytes = cv.bytes, .width = w, .height = h }, f.instances, f.text.atlas.mask(), pictures, f.scale, f.clear, region);
         cv.clear = f.clear;
+        cv.time = f.time;
         cv.glyph_resets = f.text.atlas.resets;
         cv.picture_resets = f.text.images.resets;
         cv.drawn.clearRetainingCapacity();

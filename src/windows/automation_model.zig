@@ -66,7 +66,12 @@ pub const TextAttributeId = struct {
     pub const is_read_only: i32 = 40015;
     pub const caret_position: i32 = 40038;
     pub const caret_bidi_mode: i32 = 40039;
+    pub const annotation_types: i32 = 40031;
 };
+
+/// AnnotationType_SpellingError: what UIA_AnnotationTypesAttributeId lists
+/// over misspelled text.
+pub const annotation_spelling_error: i32 = 60001;
 
 /// A caret's place on its line as UIA's CaretPosition attribute takes it.
 pub fn caretPosition(p: @import("../ui/access_range.zig").CaretPosition) i32 {

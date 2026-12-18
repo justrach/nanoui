@@ -22,6 +22,7 @@ const themes = @import("../ui/theme.zig");
 const Theme = themes.Theme;
 const Context = @import("../ui/context.zig").Context;
 const ui = @import("../ui/ui.zig");
+const next_frame = @import("../ui/next_frame.zig");
 const Window = @import("window.zig").Window;
 const App = @import("app.zig").App;
 const touch = @import("touch.zig");
@@ -212,8 +213,12 @@ pub const Surface = struct {
         } else self.pending = true;
         self.in_frame = false;
         // No hover on a touch screen: what changed under a finger already drew.
-        const more = c.animating or r.hot_changed or self.touch.flinging();
-        if (more or self.pending) app.wantFrame() else if (c.frame_in) |s| app.wantFrameIn(s);
+        // Off the screen, `frame` waits above and the screen coming back draws.
+        switch (next_frame.after(c.animating or r.hot_changed or self.touch.flinging() or self.pending, c.frame_in, c.time_driven, true)) {
+            .beat => app.wantFrame(),
+            .later => |s| app.wantFrameIn(s),
+            .none => {},
+        }
         if (!c.animating) self.last_frame_time = 0;
         // After the pace: the keyboard coming or going changes the insets.
         if (self.window.shown) {
@@ -272,6 +277,7 @@ pub const Surface = struct {
             .scale = self.scale,
             .textures = self.ctx.textures.items,
             .gradients = self.ctx.gradients.items,
+            .time = self.ctx.time,
         });
         const p = &self.pixels;
         if (p.bytes.len == 0) return false;

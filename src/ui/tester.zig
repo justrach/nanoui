@@ -464,6 +464,7 @@ pub const Tester = struct {
         if (!portable) t.renderer.syncImages(&t.text.images);
         if (!portable) t.renderer.textures = t.ctx.textures.items;
         if (!portable) t.renderer.gradients = t.ctx.gradients.items;
+        if (!portable) t.renderer.time = @floatCast(t.ctx.time);
         if (!portable) return t.renderer.drawOffscreen(gpa, t.instances.items, t.text.texture(), t.size, t.scale, t.ctx.theme.background);
         const w: usize = @intFromFloat(@max(1, @round(t.size.w * t.scale)));
         const h: usize = @intFromFloat(@max(1, @round(t.size.h * t.scale)));
@@ -471,6 +472,9 @@ pub const Tester = struct {
         var pictures = t.text.images.pictures();
         pictures.textures = t.ctx.textures.items;
         pictures.gradients = t.ctx.gradients.items;
+        const was = raster.time;
+        raster.time = @floatCast(t.ctx.time);
+        defer raster.time = was;
         raster.draw(out, t.instances.items, t.text.atlas.mask(), pictures, t.scale, t.ctx.theme.background);
         return out;
     }
@@ -484,6 +488,7 @@ pub const Tester = struct {
         t.renderer.syncImages(&t.text.images);
         t.renderer.textures = t.ctx.textures.items;
         t.renderer.gradients = t.ctx.gradients.items;
+        t.renderer.time = @floatCast(t.ctx.time);
         const was = t.renderer.sdr_white_scale;
         defer t.renderer.sdr_white_scale = was;
         t.renderer.sdr_white_scale = t.display_info.sdr_white_scale;
@@ -499,6 +504,7 @@ pub const Tester = struct {
         t.renderer.syncImages(&t.text.images);
         t.renderer.textures = t.ctx.textures.items;
         t.renderer.gradients = t.ctx.gradients.items;
+        t.renderer.time = @floatCast(t.ctx.time);
         return t.renderer.encodeInto(@ptrCast(cmd), @ptrCast(target), t.instances.items, t.text.texture(), t.size, t.ctx.theme.background);
     }
 

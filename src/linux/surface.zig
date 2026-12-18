@@ -8,6 +8,7 @@
 const std = @import("std");
 const gtk = @import("gtk.zig");
 const titlebar = @import("titlebar.zig");
+const drop_files = @import("drop_files.zig");
 const ime = @import("ime.zig");
 const ui = @import("../ui/ui.zig");
 const types = @import("../ui/types.zig");
@@ -22,6 +23,7 @@ const keys_side = @import("surface_keys.zig");
 const theme_side = @import("surface_theme.zig");
 const ctx_mod = @import("../ui/context.zig");
 const clock = @import("../ui/clock.zig");
+const next_frame = @import("../ui/next_frame.zig");
 const Theme = @import("../ui/theme.zig").Theme;
 const Context = ctx_mod.Context;
 const Window = @import("window.zig").Window;
@@ -44,9 +46,11 @@ pub const Surface = struct {
     last_frame_time: f64 = 0,
     start_time: f64,
     tick: c_uint = 0,
+    /// The tick callback is wanted after this frame (`next_frame.after`).
+    ticking: bool = false,
     idle: c_uint = 0,
     close_idle: c_uint = 0,
-    /// A frame asked for later (`frameIn`).
+    /// A frame asked for later (`frameIn`, or a pulse's next).
     later: c_uint = 0,
     theme_override: ?Theme = null,
     /// The theme the view last picked (`c.theme_chosen`); null: the system's.
@@ -54,6 +58,7 @@ pub const Surface = struct {
     /// Follows the system's appearance (`appearance.zig`).
     watches: appearance.Watch = .{},
     cursor: ctx_mod.Cursor = .arrow,
+    drops: drop_files.State = .{},
     ime_state: ime.State = .{},
     caption: bool = false,
     /// A frame is being built, and another was asked for meanwhile.
@@ -94,6 +99,7 @@ pub const Surface = struct {
         self.ctx.transparent_root = window.transparent != .none;
         self.watches.start(self, &appearanceChanged);
         ime.connect(self);
+        drop_files.connect(self);
         if (gtk.v4) {
             @import("surface_gtk4.zig").attachArea(self);
             return self;
@@ -132,6 +138,7 @@ pub const Surface = struct {
         if (self.later != 0) _ = g.g_source_remove(self.later);
         self.renderer = null;
         ime.disconnect(self);
+        drop_files.disconnect(self);
         g.g_object_unref(self.area);
         g.g_object_unref(self.im);
         self.instances.deinit(self.gpa);
@@ -158,10 +165,12 @@ pub const Surface = struct {
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         self.in_frame = true;
+        const drop = drop_files.beforeBuild(self);
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
         if (self.window.controls) |*controls| controls.center(c.title_bar_height);
         ime.afterBuild(self);
+        if (drop) |item| item.finish(true);
         self.in_frame = false;
         if (self.gl) {
             glarea.api.gtk_gl_area_queue_render(self.area);
@@ -175,15 +184,16 @@ pub const Surface = struct {
             if (gtk.v4) gtk.api.gtk_widget_queue_draw(self.area) else gtk.v3.gtk_widget_queue_draw_area(self.area, @intFromFloat(x0), @intFromFloat(y0), @intFromFloat(x1 - x0), @intFromFloat(y1 - y0));
         }
         self.updateCursor();
-        const more = c.animating or r.hot_changed;
+        // A hidden window's spin or pulse waits on the tick callback, which
+        // GTK first runs as the window shows again: nothing runs meanwhile.
+        const seen = gtk.api.gtk_widget_is_visible(self.area) != 0;
+        const next = next_frame.after(c.animating or r.hot_changed, c.frame_in, c.time_driven, seen);
+        self.ticking = next == .beat or next_frame.owed(c.time_driven, seen);
         if (self.later != 0) _ = gtk.api.g_source_remove(self.later);
         self.later = 0;
-        if (more and self.tick == 0) {
-            self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
-        } else if (!more and self.later == 0) if (c.frame_in) |s| {
-            // Something changes now and then: one frame, that much later.
-            self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, s * 1000)), onLater, self);
-        };
+        if (self.ticking and self.tick == 0) self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
+        // Something changes now and then: one frame, that much later.
+        if (next == .later) self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, next.later * 1000)), onLater, self);
         if (self.pending) self.requestFrame();
         if (!c.animating) self.last_frame_time = 0;
     }
@@ -216,13 +226,13 @@ pub const Surface = struct {
     fn onTick(_: *gtk.Widget, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int {
         const self: *Surface = @ptrCast(@alignCast(data));
         self.frame();
-        if (self.ctx.animating) return 1;
+        if (self.ticking) return 1;
         self.tick = 0;
         return 0;
     }
 
     pub fn shown(self: *Surface) canvas.Frame {
-        return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items };
+        return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items, .time = self.ctx.time };
     }
 
     /// What the frame is drawn over: nothing, in a transparent window.

@@ -120,3 +120,54 @@ test "an animation is built on the beats until it ends" {
     loop.runFor(0.1);
     try testing.expectEqual(after, s.frames);
 }
+
+const Spinner = struct {
+    fn view(_: *Spinner, c: *ui.Context) void {
+        const d = ui.div(c).w(16).h(16).bg(c.theme.accent);
+        c.node(d.index).style.spin = 8;
+        d.end();
+    }
+};
+
+// Shown, a spinner keeps the beat and a pulse asks again in 1/24 s
+// (`next_frame.after`, tested there). These windows are hidden, as every
+// test's is: neither builds anything until the window shows.
+test "a hidden spinning box keeps no beat and builds nothing" {
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var p: Spinner = .{};
+    const win = try app.newWindow(.{ .title = "spin", .width = 200, .height = 100, .visible = false, .content = .{ .view = .init(&p, Spinner.view) } });
+    const s = win.surface orelse return error.SkipZigTest;
+    loop.runFor(0.05);
+    s.frame();
+    try testing.expect(s.ctx.time_driven == .fast);
+    try testing.expect(!s.ctx.animating);
+    try testing.expect(!s.ticking);
+    const before = s.frames;
+    loop.runFor(0.15);
+    try testing.expectEqual(before, s.frames);
+}
+
+test "a hidden pulse sets no timer and builds nothing" {
+    const Pulse = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const d = ui.div(c).w(16).h(16).bg(c.theme.accent);
+            c.node(d.index).style.pulse = .{ .period = 1.6, .scale_amp = 0, .alpha_low = 0.45 };
+            d.end();
+        }
+    };
+    const gpa = testing.allocator;
+    const app = try makeApp(gpa);
+    defer app.destroy();
+    var p: Pulse = .{};
+    const win = try app.newWindow(.{ .title = "pulse", .width = 200, .height = 100, .visible = false, .content = .{ .view = .init(&p, Pulse.view) } });
+    const s = win.surface orelse return error.SkipZigTest;
+    loop.runFor(0.05);
+    s.frame();
+    try testing.expect(s.ctx.time_driven == .slow);
+    try testing.expect(!s.ticking);
+    const before = s.frames;
+    loop.runFor(0.15);
+    try testing.expectEqual(before, s.frames);
+}
