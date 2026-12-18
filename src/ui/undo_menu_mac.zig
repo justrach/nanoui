@@ -1,58 +1,55 @@
-//! The Edit menu's Undo and Redo on the Mac (`undo_offer.zig`): the view
-//! validates and titles them ("Undo Move Panel"), and the menu asks it as
-//! the Edit menu opens. nanoui's menus don't enable their items themselves
-//! (`autoenablesItems` is off), so a key equivalent always reaches its
-//! action; the items say what they'd do only while the menu shows, and are
-//! enabled again when it closes.
+//! The Edit menu's Undo and Redo on the Mac (`undo_offer.zig`). nanoui's
+//! menus don't enable their items themselves (`autoenablesItems` is off),
+//! so a key equivalent always reaches its action. As a menu built from
+//! roles (`menu.zig`) opens, its Undo and Redo take their built titles back
+//! and ask what would answer them, as AppKit would: their target, or the
+//! responder chain's. nanoui's view enables and titles them ("Undo Move
+//! Panel"); another (a web view, a panel's window) answers as it does. As
+//! the menu closes they are enabled again, unless the app disabled them
+//! through `menu.Item.setEnabled`: one disabled through its `ns` directly
+//! is enabled again too. Items an app builds itself aren't touched.
 const objc = @import("../objc.zig");
 const undo_offer = @import("undo_offer.zig");
 
-/// `validateMenuItem:` for an Undo or Redo item: titled from the step's
-/// name, enabled as `it` says.
+/// The item being validated as its menu opens, and its built title: the
+/// one a step's name is added to.
+var opening: ?struct { ns: objc.Object, base: []const u8 } = null;
+
+/// `validateMenuItem:` for an Undo or Redo item: enabled as `it` says, and
+/// titled from the step's name when its menu is opening.
 pub fn validate(item: objc.Object, it: undo_offer.UndoItem) objc.BOOL {
-    retitle(item, it.name);
+    if (opening) |o| if (o.ns == item) {
+        var buf: [512]u8 = undefined;
+        setTitle(item, undo_offer.title(&buf, o.base, it.name));
+    };
     return it.enabled;
 }
 
-/// The item's own title (its template's, which may not be "Undo"),
-/// kept as its represented object the first time a step names it: the
-/// next name replaces the last instead of adding to it.
-fn baseTitle(item: objc.Object, keep: bool) ?objc.Object {
-    if (objc.msg(?objc.Object, item, "representedObject", .{})) |o| {
-        if (objc.msg(objc.BOOL, o, "isKindOfClass:", .{objc.class("NSString")})) return o;
-        return null;
-    }
-    if (!keep) return null;
-    const t = objc.msg(?objc.Object, item, "title", .{}) orelse return null;
-    objc.msg(void, item, "setRepresentedObject:", .{t});
-    return t;
-}
-
-fn retitle(item: objc.Object, name: []const u8) void {
+fn setTitle(ns: objc.Object, t: []const u8) void {
     const pool = objc.Pool.push();
     defer pool.pop();
-    const base = baseTitle(item, name.len > 0) orelse return;
-    var buf: [256]u8 = undefined;
-    const t = undo_offer.title(&buf, objc.fromNSString(base), name);
-    objc.msg(void, item, "setTitle:", .{objc.nsString(t)});
+    objc.msg(void, ns, "setTitle:", .{objc.nsString(t)});
 }
 
-fn isUndo(ns: objc.Object) bool {
+pub fn isUndo(ns: objc.Object) bool {
     const action = objc.msg(?objc.SEL, ns, "action", .{}) orelse return false;
     return action == objc.sel("undo:") or action == objc.sel("redo:");
 }
 
-/// The menu holding `ns` is opening: an Undo or Redo item asks what would
-/// answer it, as AppKit would (its target, or the responder chain's), and
-/// takes its title back before that names a step again.
-pub fn menuOpening(ns: objc.Object) void {
+/// The menu holding `ns` opens: it takes `base` back (whatever titled it
+/// last), then, if the app hasn't disabled it (`enabled`), asks what would
+/// answer it.
+pub fn menuOpening(ns: objc.Object, base: []const u8, enabled: bool) void {
     if (!isUndo(ns)) return;
-    retitle(ns, "");
+    setTitle(ns, base);
+    if (!enabled) return;
     const action = objc.msg(objc.SEL, ns, "action", .{});
     const target = objc.msg(?objc.Object, ns, "target", .{}) orelse blk: {
         const app = objc.msg(objc.Object, objc.class("NSApplication"), "sharedApplication", .{});
         break :blk objc.msg(?objc.Object, app, "targetForAction:to:from:", .{ action, @as(?objc.Object, null), ns });
     };
+    opening = .{ .ns = ns, .base = base };
+    defer opening = null;
     const on = if (target) |t|
         (if (objc.msg(objc.BOOL, t, "respondsToSelector:", .{objc.sel("validateMenuItem:")}))
             objc.msg(objc.BOOL, t, "validateMenuItem:", .{ns})

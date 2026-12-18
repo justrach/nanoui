@@ -222,8 +222,9 @@ pub const Context = struct {
     select_granularity: @import("textedit.zig").Granularity = .char,
     select_origin: [2]usize = .{ 0, 0 },
     undo_op: @import("textedit.zig").UndoOp = .none,
-    /// The view's own Undo and Redo, offered this frame (`offerUndo`).
-    undo_offer: @import("undo_offer.zig").UndoOffer = .{},
+    /// The view's own Undo and Redo: offered this frame, and in the last
+    /// finished one (`offerUndo`).
+    undo_offers: @import("undo_offer.zig").State = .{},
     paste_op: bool = false,
     building: bool = false,
     right_press: bool = false,

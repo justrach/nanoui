@@ -132,15 +132,30 @@ if (c.shortcut(ui.undoShortcut(.undo))) history.undo();
 if (c.shortcut(ui.undoShortcut(.redo))) history.redo();
 ```
 
-A name titles the item ("Undo Move Panel"; `""` leaves it "Undo"), null
-offers nothing. Offers are per frame: a frame that doesn't offer again
-disables the items. While a text field has the keyboard both items are
-its own history's, titled "Undo" and "Redo", whatever the view offers;
-build fields before taking ⌘Z so a focused one takes it first.
+The offer is opt-in, frame by frame, and the menu reads the last finished
+frame:
 
-On macOS the items are enabled and titled from the last frame as the Edit
-menu opens, and choosing one sends the view ⌘Z or ⇧⌘Z. With the menu
-closed, ⌘Z and ⇧⌘Z reach the view whether or not it offered, as before.
+- A focused text field with nanoui's edit history keeps both items for
+  that history, titled "Undo" and "Redo", whatever the view offers.
+- Otherwise, a view that called `offerUndo` decides: a name titles and
+  enables the item ("Undo Move Panel"), `""` enables the plain item, and
+  `null` disables it. A view with nothing to undo offers nulls.
+- A view that didn't call it gets what it always had: both items enabled
+  with their plain titles, choosing one sending the view ⌘Z or ⇧⌘Z. A
+  focused custom editor (one that sets `c.focused_text` without nanoui's
+  history) gets the view's offer if it made one, and otherwise this.
+
+Names are copied into the Context (at most 120 bytes; longer ones are cut
+short with "…"). Build text fields before taking ⌘Z so a focused one takes
+it first.
+
+On macOS, the Undo and Redo items a menu builds from roles (`.undo`,
+`.redo`, `.edit_menu`) take their built titles back as the menu opens and
+ask what would answer them: nanoui's view, as above, or another responder
+(a web view, a panel's window) its own way. With the menu closed they are
+enabled again, so ⌘Z and ⇧⌘Z reach the view whatever it offered; an item
+disabled with `Item.setEnabled` stays disabled, one disabled through its
+`ns` directly does not. Items an app builds itself aren't touched.
 Linux, Windows, Android and iOS draw no menu bar of nanoui's: their Undo and
 Redo accelerators (Ctrl+Z, Ctrl+Shift+Z) go to the view as the same
 shortcuts. `c.undoItem(.undo)` reads what the items would show, for a host

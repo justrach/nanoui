@@ -317,14 +317,18 @@ pub const Tester = struct {
     }
 
     /// Chooses the Edit menu's Undo or Redo, as the Mac's `undo:` and
-    /// `redo:` do: the focused text field's step, or with none focused the
-    /// key combination offered to the view (`undo_offer.zig`). True if
-    /// something took it.
+    /// `redo:` do (`undo_offer.route`): the focused text field's step, or
+    /// the key combination offered to the view. True if something took it:
+    /// the view, or the field's history moving.
     pub fn chooseUndo(t: *Tester, step: @import("undo_offer.zig").UndoStep) bool {
-        if (t.ctx.focused_text == null) return t.shortcut(@import("undo_offer.zig").undoShortcut(step));
+        const undo_offer = @import("undo_offer.zig");
+        const field: ?u64 = if (t.ctx.focused_text) |f| f.id else null;
+        if (undo_offer.route(&t.ctx, field) == .view) return t.shortcut(undo_offer.undoShortcut(step));
+        const before = if (t.ctx.edits.get(field.?)) |e| e.undo.at else null;
         t.ctx.undo_op = if (step == .undo) .undo else .redo;
         t.frame();
-        return true;
+        const after = if (t.ctx.edits.get(field.?)) |e| e.undo.at else null;
+        return before != null and after != null and before.? != after.?;
     }
 
     pub fn key(t: *Tester, k: ctx_mod.Key) void {

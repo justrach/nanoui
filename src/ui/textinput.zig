@@ -419,7 +419,7 @@ fn offerShortcut(s: *Surface, key: u21, shift: bool) bool {
 
 fn undoAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
-    if (s.ctx.focused_text == null) {
+    if (undo_offer.route(&s.ctx, if (s.ctx.focused_text) |f| f.id else null) == .view) {
         _ = offerShortcut(s, 'z', false);
         return;
     }
@@ -429,7 +429,7 @@ fn undoAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void 
 
 fn redoAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
-    if (s.ctx.focused_text == null) {
+    if (undo_offer.route(&s.ctx, if (s.ctx.focused_text) |f| f.id else null) == .view) {
         _ = offerShortcut(s, 'z', true);
         return;
     }

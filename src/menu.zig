@@ -42,6 +42,9 @@ pub const Item = struct {
     gone: bool = false,
     /// Not disabled by its template or `setEnabled`.
     enabled: bool = true,
+    /// Undo's and Redo's title as built or set (`setLabel`): a step's name
+    /// is added to it while the menu shows (`undo_menu_mac.zig`). Owned.
+    base_title: ?[]u8 = null,
 
     pub fn setChecked(it: *Item, on: bool) void {
         if (on and it.kind == .radio) {
@@ -61,6 +64,10 @@ pub const Item = struct {
     }
 
     pub fn setLabel(it: *Item, label: []const u8) void {
+        if (it.base_title) |old| if (it.menu.gpa.dupe(u8, label)) |b| {
+            it.menu.gpa.free(old);
+            it.base_title = b;
+        } else |_| {};
         const pool = objc.Pool.push();
         defer pool.pop();
         objc.msg(void, it.ns, "setTitle:", .{objc.nsString(label)});
@@ -162,7 +169,7 @@ pub const Menu = struct {
     }
 
     fn destroyItems(self: *Menu) void {
-        for (self.items.items) |it| self.gpa.destroy(it);
+        for (self.items.items) |it| self.free(it);
         self.items.deinit(self.gpa);
     }
 
@@ -179,6 +186,11 @@ pub const Menu = struct {
         const h = objc.msg(objc.CGRect, view, "bounds", .{}).size.height;
         const at: objc.CGPoint = .{ .x = x, .y = if (flipped) y else h - y };
         _ = objc.msg(objc.BOOL, self.ns, "popUpMenuPositioningItem:atLocation:inView:", .{ @as(?objc.Object, null), at, view });
+    }
+
+    fn free(self: *Menu, it: *Item) void {
+        if (it.base_title) |b| self.gpa.free(b);
+        self.gpa.destroy(it);
     }
 
     /// Keeps `fields` as an item of the menu.
@@ -205,7 +217,7 @@ pub const Menu = struct {
         var kept: usize = 0;
         for (self.items.items) |x| {
             if (x.gone) {
-                self.gpa.destroy(x);
+                self.free(x);
             } else {
                 self.items.items[kept] = x;
                 kept += 1;
@@ -244,6 +256,8 @@ pub const Menu = struct {
             defer objc.release(ns);
             const it = try self.track(.{ .menu = self, .ns = ns, .id = t.id, .kind = t.kind, .checked = t.checked, .click = t.click, .role = t.role, .selector = t.selector, .group = group, .parent = parent, .enabled = !t.disabled });
             objc.msg(void, menu, "addItem:", .{ns});
+            if (t.role == .undo or t.role == .redo)
+                it.base_title = try self.gpa.dupe(u8, objc.fromNSString(objc.msg(?objc.Object, ns, "title", .{})));
             if ((t.role == null and t.selector == null) or t.click != null) {
                 objc.msg(void, ns, "setTarget:", .{self.target});
                 objc.msg(void, ns, "setAction:", .{objc.sel("itemClicked:")});
@@ -399,17 +413,18 @@ fn hasUndo(template: []const MenuItem) bool {
     return false;
 }
 
-/// A menu opens: its Undo and Redo ask what answers them (`undo_menu_mac.zig`).
+/// A menu opens: its Undo and Redo take their titles back and, unless
+/// the app disabled them, ask what answers them (`undo_menu_mac.zig`).
 fn menuWillOpen(self_obj: objc.Object, _: objc.SEL, sub: objc.Object) callconv(.c) void {
     const menu = objc.getZig(Menu, self_obj) orelse return;
-    for (menu.items.items) |it| if (it.enabled and it.role != null and objc.msg(?objc.Object, it.ns, "menu", .{}) == sub)
-        undo_menu.menuOpening(it.ns);
+    for (menu.items.items) |it| if (it.base_title) |base| if (objc.msg(?objc.Object, it.ns, "menu", .{}) == sub)
+        undo_menu.menuOpening(it.ns, base, it.enabled);
 }
 
 /// It closed: they take their key equivalents again.
 fn menuDidClose(self_obj: objc.Object, _: objc.SEL, sub: objc.Object) callconv(.c) void {
     const menu = objc.getZig(Menu, self_obj) orelse return;
-    for (menu.items.items) |it| if (it.role != null and objc.msg(?objc.Object, it.ns, "menu", .{}) == sub)
+    for (menu.items.items) |it| if (it.base_title != null and objc.msg(?objc.Object, it.ns, "menu", .{}) == sub)
         undo_menu.menuClosed(it.ns, it.enabled);
 }
 
