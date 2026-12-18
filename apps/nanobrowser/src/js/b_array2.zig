@@ -65,14 +65,17 @@ fn map(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const cb = u.arg(args, 0);
     try needCallback(vm, cb);
     if (n == 0) return (try arr.speciesCreate(vm, o, 0)).value();
-    const r = if (n <= 65536 and arr.isDefaultSpecies(vm, o)) blk: {
+    // The batch writes the result's elements without rechecking them after a
+    // callback: only an array no script can reach (not a species') may take it.
+    const fresh = arr.isDefaultSpecies(vm, o);
+    const r = if (n <= 65536 and fresh) blk: {
         const a = try objmod.newArray(vm, &.{});
         if (n > a.elems_cap) try objmod.growElems(vm, a, n);
         break :blk a;
     } else try arr.speciesCreate(vm, o, n);
     var run = try CbRunner.initCount(vm, cb, u.arg(args, 1), o, n);
     defer run.deinit();
-    var i: usize = if (arr.isPlain(r) and r.elems_cap >= n and (r.elems_len == 0 or r.elems_len >= n)) try run.runBatch(o, n, r) else 0;
+    var i: usize = if (fresh and arr.isPlain(r) and r.elems_cap >= n and (r.elems_len == 0 or r.elems_len >= n)) try run.runBatch(o, n, r) else 0;
     if (i < n and arr.isPlain(r) and r.elems_cap >= n and r.elems_len == i) {
         @memset(r.elems[i..n], Value.hole);
         r.elems_len = @intCast(n);
@@ -96,6 +99,8 @@ fn filter(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const cb = u.arg(args, 0);
     try needCallback(vm, cb);
     if (n == 0) return (try arr.speciesCreate(vm, o, 0)).value();
+    // As in `map`: a species' array may be pushed to by the callback.
+    const fresh = arr.isDefaultSpecies(vm, o);
     const r = try arr.speciesCreate(vm, o, 0);
     if (arr.isPlain(r)) {
         const cap_hint = @min(n, 4096);
@@ -103,7 +108,7 @@ fn filter(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     var run = try CbRunner.initCount(vm, cb, u.arg(args, 1), o, n);
     defer run.deinit();
-    var i: usize = if (arr.isPlain(r)) try run.runFilterBatch(o, n, r) else 0;
+    var i: usize = if (fresh and arr.isPlain(r)) try run.runFilterBatch(o, n, r) else 0;
     var at: usize = r.arr_len;
     while (i < n) : (i += 1) {
         const v = fastDenseElem(o, i) orelse (try elemIf(vm, o, i)) orelse continue;

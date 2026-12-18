@@ -3,6 +3,7 @@
 //! - Dense `Array` hole writes in Baseline JIT + `Array.prototype` indexed setter `proto_dirty` guard
 //! - `JSON.parse` polymorphic object transition cache and 25–56 byte inline strings
 //! - CSS cascade presentational hints (`hints.zig`), `!important` `@layer` order, and multi-class `rule_index` bloom filters
+//! - `map`/`filter` into a species' array the callback changes: no batch stub writes it
 
 const std = @import("std");
 const util = @import("tests_util.zig");
@@ -151,4 +152,33 @@ test "w23 CSS cascade hints, !important layers, and multi-class bloom filters" {
         \\  ].join("|");
         \\})()
     , "6px|nowrap|rgb(17, 34, 51)|rgb(10, 20, 30)|true|2px");
+}
+
+test "w23 map and filter into a species' array the callbacks change" {
+    var r: Run = undefined;
+    try r.start();
+    defer r.stop();
+
+    try r.html("<!doctype html><div></div>");
+    try r.expectJs(
+        \\(() => {
+        \\  const held = [];
+        \\  const src = [1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        \\  src.constructor = { [Symbol.species]: function () { return held; } };
+        \\  const out = src.filter(function (v) { while (held.length < 16) held.push(0); return true; });
+        \\  return [out === held, out.length, out[0], out[15]].join("|");
+        \\})()
+    , "true|16|1.5|16");
+    try r.expectJs(
+        \\(() => {
+        \\  const held = [];
+        \\  const src = [0, 1, 2, 3];
+        \\  src.constructor = { [Symbol.species]: function () { return held; } };
+        \\  const out = src.map(function (v, i) {
+        \\    if (i === 1) { held.length = 0; for (let k = 0; k < 100000; k++) ({}); }
+        \\    return { v: v };
+        \\  });
+        \\  return [out === held, held.length, 0 in held, held[3].v].join("|");
+        \\})()
+    , "true|4|false|3");
 }
