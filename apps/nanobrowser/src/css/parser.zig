@@ -547,6 +547,7 @@ pub fn parseSheet(arena: Allocator, css_text: []const u8, base_url: []const u8) 
         .layers = p.layers.items,
         .conds = p.conds.items,
         .base_url = p.base,
+        .source = src,
     };
     return s;
 }

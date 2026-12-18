@@ -16,7 +16,6 @@ const rule_index = @import("rule_index.zig");
 const vars = @import("vars.zig");
 const compute = @import("compute.zig");
 const diff = @import("style_diff.zig");
-const ua = @import("ua.zig");
 const state = @import("cascade_state.zig");
 const computed_value = @import("computed_value.zig");
 const animate = @import("animate.zig");
@@ -65,6 +64,8 @@ pub const Engine = struct {
     viewport: Viewport = .{ .width = 1024, .height = 768 },
     /// A style in this generation came from the viewport's size.
     viewport_read: bool = false,
+    /// A style in this generation read font-metric units (`ch`, `ex`, `cap`).
+    font_units_read: bool = false,
     /// Whether scripts run: `<noscript>` then stays hidden.
     scripting: bool = true,
 
@@ -74,12 +75,11 @@ pub const Engine = struct {
     ua_index: ?rule_index.Index = null,
     /// Which media conditions held when the index was built.
     media_signature: u64 = 0,
-    ua_arena: ?std.heap.ArenaAllocator = null,
-    ua_sheet: ?*const Sheet = null,
-    ua_quirks: ?*const Sheet = null,
 
     generation_arena: std.heap.ArenaAllocator,
+    prev_generation_arena: std.heap.ArenaAllocator,
     generation: u32 = 0,
+    any_animations_seen: bool = false,
     root_font: f32 = 16,
     /// The root element's parent: the initial style.
     root_parent: Style = .{},
@@ -116,7 +116,14 @@ pub const Engine = struct {
     next_share_gen: u32 = 0,
     last_url_hash: u64 = 0,
     in_batch_flush: bool = false,
-    any_scope_unpersist: bool = false,
+    scope_unpersist_flags: u8 = 0,
+    last_pos_non_style_gen: u32 = 0,
+    last_pos_tree_gen: u32 = 0,
+    containers_dirty: bool = false,
+    keep_scopes_on_rebuild: bool = false,
+    last_anc_parent: ?*const dom.Node = null,
+    child_anc_bloom: u64 = 0,
+    child_anc_hash: u64 = 0,
     last_scope_root: ?*const dom.Node = null,
     last_scope_ix: ?*rule_index.Index = null,
     layout_change_node: ?*dom.Node = null,
@@ -127,12 +134,14 @@ pub const Engine = struct {
             .gpa = gpa,
             .doc = doc,
             .generation_arena = std.heap.ArenaAllocator.init(gpa),
+            .prev_generation_arena = std.heap.ArenaAllocator.init(gpa),
             .match_ctx = .{ .doc = doc },
             .anim = .init(gpa),
         };
     }
 
     pub fn deinit(e: *Engine) void {
+        e.style_share.deinit(e.gpa);
         if (e.index) |*ix| ix.deinit();
         if (e.ua_index) |*ix| ix.deinit();
         e.dropScopeIndexes();
@@ -141,8 +150,8 @@ pub const Engine = struct {
         while (lists.next()) |l| e.gpa.free(l.*);
         e.scoped.deinit(e.gpa);
         e.containers.deinit(e.gpa);
-        if (e.ua_arena) |*a| a.deinit();
         e.generation_arena.deinit();
+        e.prev_generation_arena.deinit();
         e.collected.deinit(e.gpa);
         e.matched.deinit(e.gpa);
         e.pseudo_before.deinit(e.gpa);
@@ -168,9 +177,13 @@ pub const Engine = struct {
     pub fn setSheets(e: *Engine, sheets: []const *const Sheet) void {
         if (std.mem.eql(*const Sheet, e.sheets, sheets)) return;
         const copy = e.gpa.dupe(*const Sheet, sheets) catch return;
-        e.gpa.free(e.sheets);
+        const prev = e.sheets;
+        defer e.gpa.free(prev);
         e.sheets = copy;
-        _ = e.fonts.declare(e.gpa, copy);
+        const fonts_changed = e.fonts.declare(e.gpa, copy);
+        if (!fonts_changed and scopes.tryAppendSheets(e, prev, copy, e.signature())) return;
+        if (!fonts_changed and scopes.tryDiffSheets(e, prev, copy)) return;
+        e.keep_scopes_on_rebuild = true;
         e.index_dirty = true;
         e.doc.touchStyle();
     }
@@ -189,11 +202,14 @@ pub const Engine = struct {
         // only layout reads the size, and a long page's restyle is spared on each
         // change of a window being dragged.
         const flipped = e.signature() != e.media_signature;
-        if (flipped) e.index_dirty = true;
+        if (flipped) {
+            e.index_dirty = true;
+            e.keep_scopes_on_rebuild = false;
+        }
         if (flipped or e.viewport_read or !same_scheme) e.doc.touchStyle() else e.doc.touchLayout();
     }
 
-    fn signature(e: *const Engine) u64 {
+    pub fn signature(e: *const Engine) u64 {
         var h: u64 = 1469598103934665603;
         const mix = struct {
             fn f(x: *u64, b: bool) void {
@@ -212,68 +228,10 @@ pub const Engine = struct {
         return h;
     }
 
-    fn ensureUa(e: *Engine) Allocator.Error!void {
-        if (e.ua_sheet != null) return;
-        e.ua_arena = std.heap.ArenaAllocator.init(e.gpa);
-        const a = e.ua_arena.?.allocator();
-        e.ua_sheet = try parser.parseSheet(a, ua.sheet, "");
-        e.ua_quirks = try parser.parseSheet(a, ua.quirks, "");
-    }
-
-    fn ensureUaIndex(e: *Engine) Allocator.Error!void {
-        if (e.ua_index != null and e.ua_index.?.quirks == e.doc.quirks) return;
-        try e.ensureUa();
-        if (e.ua_index) |*old| old.deinit();
-        e.ua_index = rule_index.Index.init(e.gpa);
-        const ix = &e.ua_index.?;
-        ix.quirks = e.doc.quirks;
-        const ranks: rule_index.LayerRanks = .{};
-        var order: u32 = 0;
-        try ix.addSheet(e.ua_sheet.?, e.viewport, true, &ranks, &order);
-        if (e.doc.quirks) try ix.addSheet(e.ua_quirks.?, e.viewport, true, &ranks, &order);
-    }
-
     pub fn ensureIndex(e: *Engine) Allocator.Error!void {
-        if (!e.index_dirty and e.index != null) return;
-        try e.ensureUaIndex();
-        e.dropScopeIndexes();
-        if (e.index) |*old| old.deinit();
-        e.index = null;
-        e.index = rule_index.Index.init(e.gpa);
-        const ix = &e.index.?;
-        ix.quirks = e.doc.quirks;
-        const a = ix.arena.allocator();
-        const ranks = try rule_index.LayerRanks.build(a, e.sheets, e.viewport);
-        var order: u32 = 0;
-        try ix.addSheet(e.ua_sheet.?, e.viewport, true, &ranks, &order);
-        if (e.doc.quirks) try ix.addSheet(e.ua_quirks.?, e.viewport, true, &ranks, &order);
-        for (e.sheets) |s| try ix.addSheet(s, e.viewport, false, &ranks, &order);
-        e.keyframes.clearRetainingCapacity();
-        e.registered.clearRetainingCapacity();
-        var starts: std.ArrayList(vars.Entry) = .empty;
-        for (e.sheets) |s| for (s.properties) |r| {
-            if (e.registered.contains(r.name)) continue;
-            try e.registered.put(e.gpa, r.name, r);
-            try starts.append(a, .{ .hash = std.hash.Fnv1a_32.hash(r.name), .name = r.name, .value = r.initial });
-        };
-        e.registered_scope = null;
-        if (starts.items.len > 0) {
-            const root_scope = try a.create(vars.Scope);
-            root_scope.* = .{ .entries = starts.items };
-            e.registered_scope = root_scope;
-        }
-        for (e.sheets) |s| {
-            if (!s.active(e.viewport)) continue;
-            for (s.keyframes) |*k| {
-                if (k.cond) |c| if (!c.matches(e.viewport)) continue;
-                try e.keyframes.put(e.gpa, k.name, k);
-            }
-        }
-        e.media_signature = e.signature();
-        e.doc.rule_flags = ix.ruleFlags();
-        e.doc.rule_attr_filter = ix.attr_filter;
-        e.doc.rule_id_bloom = ix.referenced_ids_bloom;
-        e.index_dirty = false;
+        const drop_scopes = !e.keep_scopes_on_rebuild;
+        e.keep_scopes_on_rebuild = false;
+        try scopes.ensureIndex(e, drop_scopes);
     }
 
     pub const readMetaScheme = scopes.readMetaScheme;
@@ -282,14 +240,17 @@ pub const Engine = struct {
     /// `display: none` element gets its style with display none, its
     /// descendants null. Frees the previous generation.
     pub fn restyleAll(e: *Engine) Allocator.Error!void {
+        @import("../perf_rules.zig").prof_restyle_all += 1;
         try e.ensureIndex();
         e.readMetaScheme();
         e.doc.invalidateLayoutCache();
-        // The old generation dies once the new one is done. Only the current
-        // generation's styles are compared with (see `current`).
-        var old = e.generation_arena;
-        e.generation_arena = std.heap.ArenaAllocator.init(e.gpa);
-        defer old.deinit();
+        // The old generation stays alive in `prev_generation_arena` until
+        // the pass finishes so `previous()` comparisons remain valid without
+        // freeing and re-allocating arena buffers on every full restyle.
+        std.mem.swap(std.heap.ArenaAllocator, &e.generation_arena, &e.prev_generation_arena);
+        _ = e.generation_arena.reset(.retain_capacity);
+        defer _ = e.prev_generation_arena.reset(.retain_capacity);
+        e.any_animations_seen = false;
         // What it holds lives in the old generation.
         e.fonts.interned.clearRetainingCapacity();
         e.generation +%= 1;
@@ -297,11 +258,16 @@ pub const Engine = struct {
         scopes.resetShareForAll(e);
         e.root_font = 16;
         e.match_ctx = .{ .doc = e.doc };
+        e.last_anc_parent = null;
         e.viewport_read = false;
+        e.font_units_read = false;
         e.layout_change_node = null;
         e.layout_change_many = true;
 
         const doc_node = e.doc.node;
+        const focus_guard = !e.doc.focus_anc_ready;
+        if (focus_guard) scopes.beginFocusAnc(e.doc);
+        defer if (focus_guard) scopes.endFocusAnc(e.doc);
         var at = doc_node.first_child;
         while (at) |n| {
             at = try e.styleOne(n, doc_node, null);
@@ -320,11 +286,18 @@ pub const Engine = struct {
     /// style. Falls back on `restyleAll` when nothing has been computed yet or
     /// the root's font size moved, which `rem` makes global.
     pub fn restyleSubtree(e: *Engine, node: *dom.Node) Allocator.Error!Change {
-        if (e.generation == 0 or e.index_dirty) { try e.restyleAll(); return .layout; }
+        if (e.generation == 0 or e.index_dirty) {
+            try e.restyleAll();
+            return .layout;
+        }
         const root = if (e.doc.documentElement() == node) node else null;
         const root_size_before = if (root) |r| if (r.computed) |c| c.font_size else 16 else 16;
         if (!e.in_batch_flush) scopes.maybeInvalidateShare(e);
+        const focus_guard = !e.doc.focus_anc_ready;
+        if (focus_guard) scopes.beginFocusAnc(e.doc);
+        defer if (focus_guard) scopes.endFocusAnc(e.doc);
         e.match_ctx = .{ .doc = e.doc };
+        e.last_anc_parent = null;
         var change: Change = .none;
         var at: ?*dom.Node = node;
         while (at) |n| at = try e.styleOne(n, node, &change);
@@ -342,12 +315,16 @@ pub const Engine = struct {
             try e.restyleAll();
             return .layout;
         }
+        const focus_guard = !e.doc.focus_anc_ready;
+        if (focus_guard) scopes.beginFocusAnc(e.doc);
+        defer if (focus_guard) scopes.endFocusAnc(e.doc);
         if (e.index.?.uses_has) {
             var chain: std.ArrayList(*dom.Node) = .empty;
             defer chain.deinit(e.gpa);
             var at = node.parent;
             while (at) |a| : (at = a.parent) if (a.kind == .element) try chain.append(e.gpa, a);
             e.match_ctx = .{ .doc = e.doc };
+            e.last_anc_parent = null;
             var i = chain.items.len;
             while (i > 0) {
                 i -= 1;
@@ -370,6 +347,7 @@ pub const Engine = struct {
 
     /// Styles one node; returns the next to visit, staying inside `root`.
     fn styleOne(e: *Engine, n: *dom.Node, root: *dom.Node, change: ?*Change) Allocator.Error!?*dom.Node {
+        if (e.last_anc_parent == n) e.last_anc_parent = null;
         const parent = n.parent;
         const parent_is_element = parent != null and parent.?.kind == .element;
         const old = e.current(n);
@@ -408,33 +386,48 @@ pub const Engine = struct {
         }
         const perf = @import("../perf_rules.zig");
         perf.prof_style_elems += 1;
-        perf.updateAncestorBloom(n, root);
+        perf.updateAncestorBloomCached(n, root, &e.last_anc_parent, &e.child_anc_bloom, &e.child_anc_hash);
         const in_svg = n.ns == .svg and !n.isTag("svg");
         const was_shared = n.style_shared_gen != 0;
-        n.style_shared_gen = 0;
-        n.style_canon = null;
+        const was_self_only = n == root and n.style_self_only;
+        const old_scope = n.css_vars;
+        scopes.beginNodeShare(n);
         const canon_parent: *const Style = if (parent != null and parent.?.style_canon != null) parent.?.style_canon.? else parent_style;
         var share_cand: ?perf.ShareCand = null;
         if (try scopes.tryShareStyle(e, n, parent, parent_is_element, canon_parent, parent_scope, old, old_before, old_after, change, &share_cand)) {
-            return scopes.finishSharedHit(e, n, root, change);
+            return scopes.finishSharedHit(e, n, root, was_self_only, old, old_scope, change);
         }
         const fresh_ptr: *Style = if (old == null) try e.genArena().create(Style) else &e.scratch_fresh;
-        const r = if (n.is_shadow) compute.shadowRoot(parent_style, parent_scope, fresh_ptr) else try compute.element(e, n, parent_style, parent_scope, fresh_ptr);
-        if (fresh_ptr.container_type != .normal) try e.containers.put(e.gpa, n, {});
-        try e.anim.styled(e, n, .none, parent_style, r.scope, e.previous(n, .none), fresh_ptr);
+        const reuse_scope: ?*const vars.Scope = if (old != null and old_scope != null) @ptrCast(@alignCast(old_scope.?)) else null;
+        const r = if (n.is_shadow) compute.shadowRoot(parent_style, parent_scope, fresh_ptr) else try compute.element(e, n, parent_style, parent_scope, reuse_scope, fresh_ptr);
+        if (fresh_ptr.container_type != .normal) {
+            const cg = try e.containers.getOrPut(e.gpa, n);
+            if (!cg.found_existing) e.containers_dirty = true;
+        }
+        if (fresh_ptr.animations.len != 0) e.any_animations_seen = true;
         var compared: Change = .layout;
         if (old) |o| {
-            compared = diff.compare(o, fresh_ptr);
-            if (compared != .none) {
-                dom_flags.markSubtreeLayoutDirty(n);
-                if (n.ns == .svg) e.doc.svg_style_version +%= 1;
+            if (fresh_ptr.animations.len == 0 and !e.anim.hasNode(n)) {
+                compared = diff.compare(o, fresh_ptr);
+                if (compared != .none) {
+                    try e.anim.styled(e, n, .none, parent_style, r.scope, e.previous(n, .none), fresh_ptr);
+                    compared = diff.compare(o, fresh_ptr);
+                }
+            } else {
+                try e.anim.styled(e, n, .none, parent_style, r.scope, e.previous(n, .none), fresh_ptr);
+                compared = diff.compare(o, fresh_ptr);
             }
+            if (compared != .none and n.ns == .svg) dom_flags.bumpSvgStyle(n);
+            if (compared == .layout or (in_svg and compared != .none)) dom_flags.markSubtreeLayoutDirty(n);
             const ch: Change = if (in_svg and compared == .layout) .paint else compared;
             if (change) |c| c.* = c.max(ch);
             if (ch == .layout) scopes.noteLayoutChange(e, n, o, fresh_ptr);
         } else {
+            if (fresh_ptr.animations.len != 0 or n.has_anim_state or (fresh_ptr.transitions.len != 0 and e.previous(n, .none) != null)) {
+                try e.anim.styled(e, n, .none, parent_style, r.scope, e.previous(n, .none), fresh_ptr);
+            }
             dom_flags.markSubtreeLayoutDirty(n);
-            if (n.ns == .svg) e.doc.svg_style_version +%= 1;
+            if (n.ns == .svg) dom_flags.bumpSvgStyle(n);
             if (change) |c| {
                 const ch: Change = if (in_svg) .paint else .layout;
                 c.* = c.max(ch);
@@ -449,11 +442,14 @@ pub const Engine = struct {
         if (stored.display == .none) {
             n.before = null;
             n.after = null;
-            if (change) |c| if (old_before != null or old_after != null) { c.* = c.max(.layout); scopes.noteLayoutChange(e, n, old, stored); };
+            if (change) |c| if (old_before != null or old_after != null) {
+                c.* = c.max(.layout);
+                scopes.noteLayoutChange(e, n, old, stored);
+            };
             var k = n.first_child;
             while (k) |x| : (k = x.next) e.clearSubtree(x, change, false);
             if (n.shadow_root) |x| e.clearSubtree(x, change, false);
-            if (!n.is_shadow) if (share_cand) |sc| if (!e.anim.hasNode(n)) e.style_share.record(if (sc.disallow_cousin) e.pos_share_gen else e.share_gen, n, canon_parent, parent_scope, sc, stored, null, null, r.scope, false);
+            if (!n.is_shadow) if (share_cand) |sc| if (!e.anim.hasNode(n)) e.style_share.record(e.gpa, scopes.shareGenFor(e, sc), e.pos_share_gen, n, canon_parent, parent_scope, sc, stored, null, null, r.scope, false);
             return n.nextDeepSkipping(root);
         }
         var pseudo_attr = false;
@@ -462,10 +458,12 @@ pub const Engine = struct {
         n.marker = try e.pseudoStyle(n, .marker, e.pseudo_marker.items, r.marker, stored, r.scope, null, null, null, false, null);
         n.backdrop = try e.pseudoStyle(n, .backdrop, e.pseudo_backdrop.items, r.backdrop, stored, r.scope, null, null, null, false, null);
         if (n.is_shadow) {
-            if (!e.anim.hasNode(n)) e.style_share.recordShadow(e.share_gen, n, canon_parent, parent_scope, stored);
+            if (!e.anim.hasNode(n)) e.style_share.recordShadow(e.share_gen, e.pos_share_gen, n, canon_parent, parent_scope, try scopes.indexOfScope(e, n), stored);
         } else if (share_cand) |sc| {
-            const gen = if (sc.disallow_cousin) e.pos_share_gen else e.share_gen;
-            if (!e.anim.hasNode(n)) e.style_share.record(gen, n, canon_parent, parent_scope, sc, stored, n.before, n.after, r.scope, r.marker or r.backdrop or pseudo_attr);
+            if (!e.anim.hasNode(n)) e.style_share.record(e.gpa, scopes.shareGenFor(e, sc), e.pos_share_gen, n, canon_parent, parent_scope, sc, stored, n.before, n.after, r.scope, r.marker or r.backdrop or pseudo_attr);
+        }
+        if (scopes.tryCutoffSubtree(e, n, root, was_self_only, old, stored, old_scope, r.scope)) {
+            return n.nextDeepSkipping(root);
         }
         return n.nextDeep(root);
     }
@@ -475,7 +473,13 @@ pub const Engine = struct {
     /// the pass is over; anything older isn't.
     pub fn previous(e: *const Engine, n: *const dom.Node, which: animate.Pseudo) ?*const Style {
         if (n.style_generation != e.generation and n.style_generation +% 1 != e.generation) return null;
-        return switch (which) { .none => n.computed, .before => n.before, .after => n.after, .marker => n.marker, .backdrop => n.backdrop };
+        return switch (which) {
+            .none => n.computed,
+            .before => n.before,
+            .after => n.after,
+            .marker => n.marker,
+            .backdrop => n.backdrop,
+        };
     }
 
     fn pseudoStyle(e: *Engine, n: *dom.Node, which: animate.Pseudo, list: []rule_index.Entry, wanted: bool, parent: *const Style, scope: ?*const vars.Scope, old: ?*const Style, prev: ?*const Style, change: ?*Change, was_shared: bool, used_attr: ?*bool) Allocator.Error!?*const Style {
@@ -483,6 +487,7 @@ pub const Engine = struct {
         if (wanted) {
             var fresh: Style = undefined;
             if (try compute.pseudo(e, n, list, parent, scope, &fresh, used_attr)) {
+                if (fresh.animations.len != 0) e.any_animations_seen = true;
                 try e.anim.styled(e, n, which, parent, scope, prev, &fresh);
                 if (old) |o| {
                     const compared = diff.compare(o, &fresh);
@@ -510,23 +515,7 @@ pub const Engine = struct {
     }
 
     /// No styles under `display: none`.
-    pub fn clearSubtree(e: *Engine, top: *dom.Node, change: ?*Change, had_style: bool) void {
-        if (had_style) dom_flags.markSubtreeLayoutDirty(top);
-        if (change) |c| if (had_style) {
-            const ch: Change = if (top.ns == .svg and !top.isTag("svg")) .paint else .layout;
-            c.* = c.max(ch);
-            if (ch == .layout) scopes.noteLayoutChange(e, top, top.computed, null);
-        };
-        var at: ?*dom.Node = top;
-        while (at) |n| : (at = n.nextDeep(top)) {
-            n.computed = null;
-            n.before = null;
-            n.after = null;
-            n.marker = null;
-            n.css_vars = null;
-            n.style_generation = e.generation;
-        }
-    }
+    pub const clearSubtree = scopes.clearSubtree;
 
     /// Whether any author rule uses `:hover`, `:active` or `:focus` at all, so a
     /// hover on a page with none costs nothing.
@@ -540,11 +529,18 @@ pub const Engine = struct {
     /// that subtree needs restyling.
     pub fn invalidatedByState(e: *Engine, node: *dom.Node, flip: state.Flip) ?*dom.Node {
         e.ensureIndex() catch return e.doc.documentElement();
-        // Inside a shadow tree the tree's rules say; a whole tree restyles cheaply.
-        if (node.tree_scope) |root| return root;
+        if (node.shadow_root != null) return node;
+        if (node.tree_scope) |root| {
+            const six = (scopes.indexOfScope(e, root) catch return root) orelse return null;
+            if (six.uses_host_in_subtree) return root;
+            const res = state.invalidatedBy(six, e.doc, node, flip);
+            if (root.parent) |host| {
+                if (e.invalidatedByState(host, flip)) |outer| return outer;
+            }
+            return res;
+        }
         var at: ?*dom.Node = node;
         while (at) |x| : (at = x.parent) if (x.is_shadow) return x;
-        if (node.shadow_root != null) return node;
         return state.invalidatedBy(&e.index.?, e.doc, node, flip);
     }
 

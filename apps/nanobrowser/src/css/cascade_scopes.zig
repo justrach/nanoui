@@ -11,6 +11,7 @@ const dom_flags = @import("../dom_flags.zig");
 const cascade_mod = @import("cascade.zig");
 const Engine = cascade_mod.Engine;
 const Sheet = sheet_mod.Sheet;
+pub const ensureIndex = @import("cascade_inval.zig").ensureIndex;
 
 fn isOofOrNone(s: ?*const style.Style) bool {
     const st = s orelse return true;
@@ -23,19 +24,41 @@ fn hasOofBox(s: ?*const style.Style) bool {
 }
 
 pub fn noteLayoutChange(e: *Engine, n: *dom.Node, old: ?*const style.Style, fresh: ?*const style.Style) void {
+    const layout = @import("../layout/layout.zig");
     dom_flags.markSubtreeLayoutDirty(n);
     if (e.layout_change_many) return;
     if (e.layout_change_node) |cur| {
-        if (cur.contains(n)) return;
+        if (layout.isShadowInclusiveAncestor(cur, n)) return;
+    }
+    var cand: ?*dom.Node = null;
+    if (n.kind == .element and !n.is_shadow and !n.in_top_layer and isOofOrNone(old) and isOofOrNone(fresh) and (hasOofBox(old) or hasOofBox(fresh))) {
+        cand = n;
+    } else {
+        var at = n.parent;
+        while (at) |anc| : (at = anc.parent) {
+            if (anc == e.doc.node) break;
+            if (layout.canBeOofBoundary(anc)) {
+                cand = anc;
+                break;
+            }
+        }
+    }
+    const c_node = cand orelse {
+        e.layout_change_many = true;
+        e.layout_change_node = null;
+        return;
+    };
+    if (e.layout_change_node) |cur| {
+        if (cur == c_node or layout.isShadowInclusiveAncestor(cur, c_node)) return;
+        if (layout.isShadowInclusiveAncestor(c_node, cur)) {
+            e.layout_change_node = c_node;
+            return;
+        }
         e.layout_change_many = true;
         e.layout_change_node = null;
         return;
     }
-    if (n.kind != .element or !isOofOrNone(old) or !isOofOrNone(fresh) or (!hasOofBox(old) and !hasOofBox(fresh))) {
-        e.layout_change_many = true;
-        return;
-    }
-    e.layout_change_node = n;
+    e.layout_change_node = c_node;
 }
 
 fn allocShareGen(e: *Engine) u32 {
@@ -46,11 +69,14 @@ fn allocShareGen(e: *Engine) u32 {
 
 pub fn bumpPosShareGen(e: *Engine) void {
     e.pos_share_gen = allocShareGen(e);
+    e.style_share.cur_pos_gen = e.pos_share_gen;
 }
 
 pub fn bumpShareGen(e: *Engine) void {
     e.share_gen = allocShareGen(e);
     e.pos_share_gen = allocShareGen(e);
+    e.style_share.cur_share_gen = e.share_gen;
+    e.style_share.cur_pos_gen = e.pos_share_gen;
 }
 
 pub fn resetShareForAll(e: *Engine) void {
@@ -60,210 +86,52 @@ pub fn resetShareForAll(e: *Engine) void {
 }
 
 pub fn maybeInvalidateShare(e: *Engine) void {
+    const focus_changed = e.doc.focus != e.style_share.last_focus_node;
+    if (focus_changed) e.style_share.last_focus_node = e.doc.focus;
     const frag = if (std.mem.indexOfScalar(u8, e.doc.url, '#')) |idx| e.doc.url[idx + 1 ..] else "";
     const uh = std.hash.Wyhash.hash(0x100, frag);
     if (e.share_gen == 0 or uh != e.last_url_hash) {
         e.last_url_hash = uh;
+        if (e.share_gen == 0 or (e.index != null and e.index.?.uses_target) or (e.scope_unpersist_flags & 32) != 0) {
+            bumpShareGen(e);
+            return;
+        }
+    }
+    const tree_moved = e.doc.tree_generation != e.last_pos_tree_gen;
+    if (tree_moved) e.last_pos_tree_gen = e.doc.tree_generation;
+    const non_style_moved = e.doc.non_style_gen != e.last_pos_non_style_gen;
+    if (non_style_moved) e.last_pos_non_style_gen = e.doc.non_style_gen;
+    const containers_dirty = e.containers_dirty;
+    e.containers_dirty = false;
+    const anc_pos = ((e.index != null and e.index.?.uses_ancestor_positional) or (e.scope_unpersist_flags & 1) != 0) and tree_moved;
+    const anc_sib = ((e.index != null and e.index.?.uses_ancestor_sib) or (e.scope_unpersist_flags & 8) != 0) and (non_style_moved or tree_moved);
+    const cont = ((e.index != null and e.index.?.uses_container) or (e.scope_unpersist_flags & 2) != 0) and containers_dirty;
+    const foc = ((e.index != null and e.index.?.uses_focus_within) or (e.scope_unpersist_flags & 4) != 0) and focus_changed;
+    if (foc) {
         bumpShareGen(e);
         return;
     }
-    const unpersist = (e.index != null and (e.index.?.uses_ancestor_positional or e.index.?.uses_container or e.index.?.uses_focus_within)) or e.any_scope_unpersist;
-    if (unpersist) bumpPosShareGen(e);
+    if (anc_pos or anc_sib or cont) bumpPosShareGen(e);
 }
 
-fn rebindBoxRuns(b: *@import("../layout/box.zig").Box, old_s: *const style.Style, new_s: *const style.Style) void {
-    if (b.style == old_s) b.style = new_s;
-    if (b.lay.marker_style == old_s) b.lay.marker_style = new_s;
-    for (b.runs) |*r| if (r.style == old_s) {
-        @constCast(r).style = new_s;
-    };
-    for (b.lay.pieces) |*p| if (p.style == old_s) {
-        p.style = new_s;
-    };
-    for (b.lay.entries) |*en| if (en.style == old_s) {
-        @constCast(en).style = new_s;
-    };
-}
+const share = @import("cascade_share.zig");
+pub const rebindPaintStyle = share.rebindPaintStyle;
+pub const storeComputedStyle = share.storeComputedStyle;
+pub const beginNodeShare = share.beginNodeShare;
+pub const beginFocusAnc = share.beginFocusAnc;
+pub const endFocusAnc = share.endFocusAnc;
+pub const shareGenFor = share.shareGenFor;
+pub const tryShareStyle = share.tryShareStyle;
+pub const applySharedHit = share.applySharedHit;
 
-pub fn rebindPaintStyle(n: *dom.Node, old_s: *const style.Style, new_s: *const style.Style) bool {
-    if (n.liveBoxParts().len != 0) return false;
-    const raw = n.liveBox() orelse {
-        if (old_s.display == .contents) {
-            if (n.doc.documentElement()) |de| if (de.liveBox() != null) return false;
-        }
-        return true;
-    };
-    const b: *@import("../layout/box.zig").Box = @ptrCast(@alignCast(raw));
-    if (b.kind != .block and b.kind != .flex and b.kind != .grid and b.kind != .replaced and b.kind != .inline_box) return false;
-    var ch = b.first_child;
-    while (ch) |k| : (ch = k.next) {
-        if (k.node == null or k.pseudo) return false;
-    }
-    rebindBoxRuns(b, old_s, new_s);
-    if (b.kind == .inline_box or old_s.isInlineLevel() or old_s.isOutOfFlow() or old_s.float != .none) {
-        var anc = b.parent;
-        while (anc) |ab| : (anc = ab.parent) {
-            rebindBoxRuns(ab, old_s, new_s);
-            if (ab.lay.inline_root) break;
-        }
-    }
-    return true;
-}
-
-pub fn storeComputedStyle(
-    e: *Engine,
-    n: *dom.Node,
-    old: ?*const style.Style,
-    in_svg: bool,
-    fresh_ptr: *style.Style,
-    compared: @import("cascade.zig").Change,
-    change: ?*@import("cascade.zig").Change,
-) Allocator.Error!*const style.Style {
-    if (old) |o| {
-        if (compared == .none) return o;
-        const s = try e.genArena().create(style.Style);
-        s.* = e.scratch_fresh;
-        if (compared == .paint and !in_svg and !rebindPaintStyle(n, o, s)) {
-            if (change) |c| c.* = c.max(.layout);
-            noteLayoutChange(e, n, o, s);
-        }
-        return s;
-    }
-    return fresh_ptr;
-}
-
-pub fn tryShareStyle(
-    e: *Engine,
-    n: *dom.Node,
-    parent: ?*dom.Node,
-    parent_is_element: bool,
-    canon_parent: *const style.Style,
-    parent_scope: ?*const @import("vars.zig").Scope,
-    old: ?*const style.Style,
-    old_before: ?*const style.Style,
-    old_after: ?*const style.Style,
-    change: ?*@import("cascade.zig").Change,
-    out_cand: *?@import("../perf_rules.zig").ShareCand,
-) Allocator.Error!bool {
-    const perf = @import("../perf_rules.zig");
-    out_cand.* = null;
-    if (n.is_shadow) {
-        if (old_before != null or old_after != null or e.anim.hasNode(n)) return false;
-        if (e.style_share.lookupShadow(e.share_gen, canon_parent, parent_scope)) |sh| {
-            perf.prof_style_shared += 1;
-            const fake: perf.StyleShareEntry = .{
-                .shared_group = sh.shared_group,
-                .computed = sh.computed,
-                .scope = parent_scope,
-            };
-            applySharedHit(e, n, old, old_before, old_after, &fake, change);
-            return true;
-        }
-        return false;
-    }
-    const share_ix: *const rule_index.Index = if (n.tree_scope) |sr| (try indexOfScope(e, sr)) orelse &e.ua_index.? else if (e.index) |*ix| ix else return false;
-    const host_has_rules: bool = if (n.shadow_root) |sr| blk: {
-        const hix = try indexOfScope(e, sr);
-        break :blk hix != null and hix.?.host.items.len > 0;
-    } else false;
-    const cand = perf.StyleShareCache.canShare(n, share_ix, canon_parent, parent == e.doc.node, canon_parent.display == .contents, parent_is_element and parent.?.shadow_root != null, host_has_rules, e.anim.hasNode(n)) orelse return false;
-    out_cand.* = cand;
-    const gen = if (cand.disallow_cousin) e.pos_share_gen else e.share_gen;
-    if (e.style_share.lookup(gen, n, canon_parent, parent_scope, cand)) |hit| {
-        if (hit.computed.transitions.len != 0) {
-            if (e.previous(n, .none)) |prev| {
-                if (prev != hit.computed and @import("style_diff.zig").compare(prev, hit.computed) != .none) return false;
-            }
-        }
-        perf.prof_style_shared += 1;
-        applySharedHit(e, n, old, old_before, old_after, hit, change);
-        return true;
-    }
-    return false;
-}
-
-fn pseudoDiffers(a: ?*const style.Style, b: ?*const style.Style) bool {
-    if (a == b) return false;
-    if (a == null or b == null) return true;
-    return @import("style_diff.zig").compare(a.?, b.?) != .none;
-}
-
-pub fn applySharedHit(
-    e: *Engine,
-    n: *dom.Node,
-    old: ?*const style.Style,
-    old_before: ?*const style.Style,
-    old_after: ?*const style.Style,
-    hit: *const @import("../perf_rules.zig").StyleShareEntry,
-    change: ?*@import("cascade.zig").Change,
-) void {
-    const diff = @import("style_diff.zig");
-    const in_svg = n.ns == .svg and !n.isTag("svg");
-    if (in_svg) {
-        if (old) |o| {
-            if (o != hit.computed and diff.compare(o, hit.computed) != .none) {
-                dom_flags.markSubtreeLayoutDirty(n);
-                e.doc.svg_style_version +%= 1;
-                if (change) |c| c.* = c.max(.paint);
-            }
-        } else {
-            dom_flags.markSubtreeLayoutDirty(n);
-            e.doc.svg_style_version +%= 1;
-            if (change) |c| c.* = c.max(.paint);
-        }
-        n.computed = hit.computed;
-    } else if (old) |o| {
-        const cmp = if (o == hit.computed) @import("cascade.zig").Change.none else diff.compare(o, hit.computed);
-        if (cmp != .none) {
-            dom_flags.markSubtreeLayoutDirty(n);
-            if (n.ns == .svg) e.doc.svg_style_version +%= 1;
-        }
-        if (cmp == .none) {
-            n.computed = o;
-        } else if (cmp == .paint) {
-            if (rebindPaintStyle(n, o, hit.computed)) {
-                if (change) |c| c.* = c.max(.paint);
-            } else {
-                if (change) |c| c.* = c.max(.layout);
-                noteLayoutChange(e, n, o, hit.computed);
-            }
-            n.computed = hit.computed;
-        } else {
-            if (change) |c| c.* = c.max(.layout);
-            noteLayoutChange(e, n, o, hit.computed);
-            n.computed = hit.computed;
-        }
-    } else {
-        dom_flags.markSubtreeLayoutDirty(n);
-        if (n.ns == .svg) e.doc.svg_style_version +%= 1;
-        if (change) |c| c.* = c.max(.layout);
-        noteLayoutChange(e, n, null, hit.computed);
-        n.computed = hit.computed;
-    }
-    if (pseudoDiffers(old_before, hit.before) or pseudoDiffers(old_after, hit.after)) {
-        dom_flags.markSubtreeLayoutDirty(n);
-        if (change) |c| c.* = c.max(.layout);
-        noteLayoutChange(e, n, old, hit.computed);
-    }
-    n.style_generation = e.generation;
-    n.css_vars = hit.scope;
-    n.before = hit.before;
-    n.after = hit.after;
-    n.marker = null;
-    n.backdrop = null;
-    n.style_shared_gen = hit.shared_group;
-    n.style_canon = hit.computed;
-}
-
-pub fn finishSharedHit(e: *Engine, n: *dom.Node, root: *dom.Node, change: ?*@import("cascade.zig").Change) ?*dom.Node {
-    if (n.computed.?.display == .none) {
-        var k = n.first_child;
-        while (k) |x| : (k = x.next) e.clearSubtree(x, change, false);
-        if (n.shadow_root) |x| e.clearSubtree(x, change, false);
-        return n.nextDeepSkipping(root);
-    }
-    return n.nextDeep(root);
-}
+const inval = @import("cascade_inval.zig");
+pub const finishSharedHit = inval.finishSharedHit;
+pub const tryCutoffSubtree = inval.tryCutoffSubtree;
+pub const syncDocRuleMeta = inval.syncDocRuleMeta;
+pub const tryAppendSheets = inval.tryAppendSheets;
+pub const tryDiffSheets = inval.tryDiffSheets;
+pub const clearSubtree = inval.clearSubtree;
+pub const rebuildKeyframesAndProps = inval.rebuildKeyframesAndProps;
 
 /// The nearest ancestor that is a container, with this name if one is given.
 fn nearestContainer(n: *const dom.Node, name: []const u8) ?*const dom.Node {
@@ -300,7 +168,7 @@ pub fn setScopedSheets(e: *Engine, roots: []const *dom.Node, lists: []const []co
     }
     var rem = e.scoped.iterator();
     while (rem.next()) |kv| {
-        existing_changed = true;
+        kv.key_ptr.*.has_host_rules = false;
         e.doc.markStyle(kv.key_ptr.*.parent orelse kv.key_ptr.*);
         e.gpa.free(kv.value_ptr.*);
     }
@@ -309,12 +177,25 @@ pub fn setScopedSheets(e: *Engine, roots: []const *dom.Node, lists: []const []co
     e.last_scope_root = null;
     e.last_scope_ix = null;
     if (existing_changed) bumpShareGen(e);
+    if (e.index != null and !e.index_dirty) {
+        for (roots) |r| _ = indexOfScope(e, r) catch {};
+        syncDocRuleMeta(e);
+    } else {
+        e.doc.rule_meta.scopes_indexed = false;
+    }
+}
+
+fn anyScopeHasSlotted(e: *const Engine) bool {
+    if (e.scoped.count() == 0) return false;
+    if (e.doc.rule_meta.scopes_indexed) return (e.scope_unpersist_flags & 16) != 0;
+    return true;
 }
 
 pub fn dropScopeIndexes(e: *Engine) void {
     e.last_scope_root = null;
     e.last_scope_ix = null;
-    e.any_scope_unpersist = false;
+    e.scope_unpersist_flags = 0;
+    e.doc.rule_meta.scopes_indexed = false;
     bumpShareGen(e);
     var it = e.scope_index.valueIterator();
     while (it.next()) |x| {
@@ -328,12 +209,14 @@ pub fn dropScopeIndexes(e: *Engine) void {
 pub fn indexOfScope(e: *Engine, root: *dom.Node) Allocator.Error!?*rule_index.Index {
     if (e.last_scope_root == root) return e.last_scope_ix;
     const list = e.scoped.get(root) orelse {
+        root.has_host_rules = false;
         e.last_scope_root = root;
         e.last_scope_ix = null;
         return null;
     };
     const key = std.hash.Wyhash.hash(0, std.mem.sliceAsBytes(list));
     if (e.scope_index.get(key)) |x| {
+        root.has_host_rules = x.host.items.len > 0 or x.uses_host_in_subtree;
         e.last_scope_root = root;
         e.last_scope_ix = x;
         return x;
@@ -346,10 +229,17 @@ pub fn indexOfScope(e: *Engine, root: *dom.Node) Allocator.Error!?*rule_index.In
     const ranks = try rule_index.LayerRanks.build(a, list, e.viewport);
     var order: u32 = 0;
     for (list) |s| try ix.addSheet(s, e.viewport, false, &ranks, &order);
-    if (ix.uses_ancestor_positional or ix.uses_container or ix.uses_focus_within) e.any_scope_unpersist = true;
+    if (ix.uses_ancestor_positional) e.scope_unpersist_flags |= 1;
+    if (ix.uses_container) e.scope_unpersist_flags |= 2;
+    if (ix.uses_focus_within) e.scope_unpersist_flags |= 4;
+    if (ix.uses_ancestor_sib) e.scope_unpersist_flags |= 8;
+    if (ix.slotted.items.len > 0) e.scope_unpersist_flags |= 16;
+    if (ix.uses_target) e.scope_unpersist_flags |= 32;
+    root.has_host_rules = ix.host.items.len > 0 or ix.uses_host_in_subtree;
     e.doc.rule_flags |= ix.ruleFlags();
     e.doc.rule_attr_filter |= ix.attr_filter;
     e.doc.rule_id_bloom |= ix.referenced_ids_bloom;
+    ix.meta.writeToRuleMeta(&e.doc.rule_meta, true);
     try e.scope_index.put(e.gpa, key, ix);
     e.last_scope_root = root;
     e.last_scope_ix = ix;
@@ -371,12 +261,14 @@ pub fn collectFor(e: *Engine, n: *dom.Node) Allocator.Error!void {
     };
     // Each shadow tree `n` is slotted through: a `<slot>` that is itself a host's
     // child forwards what it takes to that host's slots.
+    if (!anyScopeHasSlotted(e)) return;
     var through: *dom.Node = n;
     var hops: u32 = 0;
     while (through.parent) |p| : (hops += 1) {
         const root = p.shadow_root orelse break;
-        if (try indexOfScope(e, root)) |ix| {
-            for (ix.slotted.items) |entry| if (match.matchesAny(entry.sel.slotted, n, &e.match_ctx)) try list.append(gpa, entry);
+        const ix = try indexOfScope(e, root);
+        if (ix) |s_ix| {
+            for (s_ix.slotted.items) |entry| if (match.matchesAny(entry.sel.slotted, n, &e.match_ctx)) try list.append(gpa, entry);
         }
         if (hops >= 16) break;
         through = slotFor(root, through) orelse break;
@@ -463,7 +355,7 @@ fn detached(e: *Engine, n: *dom.Node, memo: *cascade_mod.DetachedMemo, a: Alloca
     };
     @import("../perf_rules.zig").updateAncestorBloom(n, n);
     var fresh: style.Style = undefined;
-    const r = try compute.element(e, n, up.style, up.scope, &fresh);
+    const r = try compute.element(e, n, up.style, up.scope, null, &fresh);
     const s = try e.genArena().create(style.Style);
     s.* = fresh;
     const out: cascade_mod.Detached = .{ .style = s, .scope = r.scope };

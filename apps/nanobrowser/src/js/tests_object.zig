@@ -156,3 +156,101 @@ test "polymorphic IC, 12 inline slots, prebuilt arguments, and bound JIT calls" 
     });
 }
 
+test "arm64 pure-push get_field and put_field_pop fusions" {
+    try t.expectAll(&.{
+        .{
+            .src =
+            \\class Box {
+            \\  constructor(v) { this.x = v; this.flag = (v & 1) === 0; }
+            \\  step(n) {
+            \\    var sum = 0;
+            \\    for (var i = 0; i < n; i++) {
+            \\      if (this.flag) { var v = this.x; this.x = v + 2; }
+            \\      else { this.x = this.x + 1; }
+            \\      var cur = this.x;
+            \\      sum += cur;
+            \\    }
+            \\    return sum;
+            \\  }
+            \\}
+            \\var b = new Box(2);
+            \\var out = 0;
+            \\for (var k = 0; k < 25; k++) out = b.step(4);
+            \\out + ',' + b.x
+            ,
+            .want = "796,202",
+        },
+        .{
+            .src =
+            \\var o = { get boom() { throw new Error('ok'); }, get val() { return this.k + 1; }, k: 40 };
+            \\function readLoc(x) { var v = x.val; if (!x.missing) return v; return 0; }
+            \\function hitBoom(x) { try { return x.boom; } catch (e) { return e.message; } }
+            \\var r = 0, h = '';
+            \\for (var i = 0; i < 25; i++) { r = readLoc(o); h = hitBoom(o); }
+            \\r + ',' + h
+            ,
+            .want = "41,ok",
+        },
+        .{
+            .src =
+            \\Object.prototype.inheritedProp = 9;
+            \\var a = { own: 1, get acc() { return 2; } };
+            \\var b = Object.create(null);
+            \\b.x = 3;
+            \\var hits = 0;
+            \\for (var i = 0; i < 40; i++) {
+            \\  if (Object.hasOwn(a, 'own') && !Object.hasOwn(a, 'inheritedProp') &&
+            \\      !Object.hasOwn(a, 'missing') && a.hasOwnProperty('acc') &&
+            \\      Object.hasOwn(b, 'x') && !Object.hasOwn(b, 'toString')) hits++;
+            \\}
+            \\var bad = 0;
+            \\try { Object.hasOwn(null, { toString() { bad = 99; return 'a'; } }); } catch (e) { bad++; }
+            \\hits + ',' + Object.hasOwn([7], 0) + ',' + Object.hasOwn('hi', 1) + ',' + bad
+            ,
+            .want = "40,true,true,1",
+        },
+        .{
+            .src =
+            \\class PrivBox {
+            \\  #x = 1;
+            \\  #y;
+            \\  constructor(v) { this.#y = v; }
+            \\  #double(k) { return k * 2; }
+            \\  get #sum() { return this.#x + this.#y; }
+            \\  set #sum(v) { this.#x = v; }
+            \\  step(d) { this.#sum = this.#x + d; return this.#sum + this.#double(1); }
+            \\}
+            \\function runHot() {
+            \\  var acc = 0, s = 'aZ0', arr = [];
+            \\  var f = function(a, b) { return this.k + a + b; };
+            \\  var ctx = { k: 10 };
+            \\  for (var i = 0; i < 150; i++) {
+            \\    var pb = new PrivBox(i);
+            \\    acc += pb.step(2);
+            \\    if (Array.isArray(arr) && !Array.isArray(ctx)) acc++;
+            \\    if (!Object.is(-0, 0) && Object.is(-0, -0) && Object.is(NaN, NaN)) acc++;
+            \\    arr.push(i & 7);
+            \\    acc += arr.pop();
+            \\    acc += Math.abs(-3) + Math.floor(2.9) + Math.ceil(1.1) + Math.trunc(-2.9);
+            \\    acc += Math.min(4, 9) + Math.max(1, 3);
+            \\    acc += s.charCodeAt(i % 3);
+            \\    acc += f.call(ctx, 1, 2) + f.apply(ctx, [3, 4]);
+            \\    var d = i % 10;
+            \\    var ds = `${d}`;
+            \\    if (ds.length === 1) acc += (d ** 2);
+            \\    if (1 / (-false) === -Infinity && 1 / (-null) === -Infinity && -true === -1 && Number.isNaN(-undefined)) acc++;
+            \\    if (1 / Math.min(-0, +0) === -Infinity && 1 / Math.max(-0, +0) === Infinity) acc++;
+            \\    var o = { ...null, ...undefined, a: 1 };
+            \\    delete o['a'];
+            \\    if (typeof undeclaredW14 === 'undefined' && !('a' in o)) acc++;
+            \\  }
+            \\  var bigSq = 0;
+            \\  for (var j = 0; j < 130; j++) bigSq = 50000 ** 2;
+            \\  return acc + '|' + bigSq + '|' + [...[7, 8]].join(',');
+            \\}
+            \\runHot()
+            ,
+            .want = "35519|2500000000|7,8",
+        },
+    });
+}

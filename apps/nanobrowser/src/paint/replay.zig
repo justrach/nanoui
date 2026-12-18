@@ -242,7 +242,7 @@ fn draw(c: *ui.Context, it: *const display.Item, x: f32, y: f32, r: Rect, view: 
             // lands it on the one layout worked out.
             const f = c.text.font(s);
             const top = y + (t.baseline - it.rect.y) - (f.ascent + f.leading / 2);
-            _ = c.leaf(.{ .absolute = true, .offset = .{ .x = x, .y = top }, .opacity = it.opacity }, .{ .text = .{ .str = t.str, .style = s, .color = color(t.color), .spans = gradientSpans(c, t, it.rect.x, s) } }, null);
+            _ = c.leaf(.{ .absolute = true, .offset = .{ .x = x, .y = top }, .width = .{ .px = @ceil(@max(r.w, 1)) }, .height = .{ .px = f.lineHeight() }, .opacity = it.opacity }, .{ .text = .{ .str = t.str, .style = s, .color = color(t.color), .spans = gradientSpans(c, t, it.rect.x, s) } }, null);
         },
         .image => |im| if (im.node.isTag("iframe")) host.frame(c, im.node, x, y, r) else if (im.node.isTag("canvas")) drawCanvas(c, host.canvas(im.node), placed, r) else drawPicture(c, im, placed, r),
         .background => |bg| if (host.picture(bg.url)) |bytes| backgrounds.picture(c, bg, bytes, placed, r, view),

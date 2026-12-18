@@ -40,10 +40,10 @@ pub const pseudo_classes = std.StaticStringMap(PseudoClass).initComptime(.{
     .{ "indeterminate", .indeterminate }, .{ "invalid", .never },                       .{ "user-valid", .never },
     .{ "user-invalid", .never },          .{ "in-range", .valid },                      .{ "out-of-range", .never },
     .{ "fullscreen", .never },            .{ "modal", .modal },                         .{ "popover-open", .popover_open },
-    .{ "autofill", .never },              .{ "-webkit-autofill", .never },
-    .{ "open", .open },                   .{ "closed", .never },                        .{ "paused", .never },
-    .{ "playing", .never },               .{ "past", .never },                          .{ "future", .never },
-    .{ "current", .never },               .{ "picture-in-picture", .never },            .{ "blank", .never },
+    .{ "autofill", .never },              .{ "-webkit-autofill", .never },              .{ "open", .open },
+    .{ "closed", .never },                .{ "paused", .never },                        .{ "playing", .never },
+    .{ "past", .never },                  .{ "future", .never },                        .{ "current", .never },
+    .{ "picture-in-picture", .never },    .{ "blank", .never },
 });
 
 /// `An+B`: `odd`, `even`, `3`, `2n`, `-n+3`, `2n - 1`. The tokenizer splits

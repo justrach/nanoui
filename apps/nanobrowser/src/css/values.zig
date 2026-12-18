@@ -24,6 +24,7 @@ pub const Ctx = struct {
     vh: f32 = 768,
     /// Told when anything reads the viewport's size: a new size then has to restyle.
     viewport_read: ?*bool = null,
+    font_units_read: ?*bool = null,
     viewport_dark: bool = false,
     node: ?*dom.Node = null,
     arena: Allocator,
@@ -187,6 +188,7 @@ pub fn keywordOf(comptime T: type, t: []const Token) ?T {
 /// What the font's own measures give `ex`, `ch` and `cap`, when there's a font
 /// system to ask.
 fn fontUnits(ctx: *const Ctx) ?@import("font_family.zig").Units {
+    if (ctx.font_units_read) |r| r.* = true;
     const n = ctx.fonts orelse return null;
     const probe = n.probe orelse return null;
     const m = probe(n.ctx orelse return null, ctx.style.font_family, ctx.em(), ctx.style.font_weight, ctx.style.italic) orelse return null;

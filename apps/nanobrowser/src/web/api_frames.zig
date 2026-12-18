@@ -25,7 +25,13 @@ var next_id: u32 = 1;
 /// The frames whose window scripts have named, by a number from the same run.
 var windows: std.AutoHashMapUnmanaged(u32, *frames.Frame) = .empty;
 
-fn idOf(p: *Page) u32 {
+const fast = @import("api_frames_fast.zig");
+pub const fastRemoteGet = fast.fastRemoteGet;
+pub const fastRemoteSet = fast.fastRemoteSet;
+pub const fastRemoteCall = fast.fastRemoteCall;
+pub const fastRemoteConstruct = fast.fastRemoteConstruct;
+
+pub fn idOf(p: *Page) u32 {
     if (p.id == 0) {
         p.id = next_id;
         next_id +%= 1;
@@ -73,7 +79,7 @@ fn windowIdOf(p: *Page) u32 {
 /// An object one world holds that another's proxy stands for.
 pub const Remote = struct { peer: u32, id: u32 };
 /// A remote's `id` when it stands for the window itself.
-const window_export = 0;
+pub const window_export = 0;
 
 fn exported(from: *World, obj: *js.Object) Error!u32 {
     const got = try from.export_ids.getOrPut(from.gpa, obj);
@@ -109,6 +115,10 @@ fn makeProxy(to: *World, peer: u32, id: u32, callable: bool, array: bool) Error!
     const proxy = try to.vm.call(to.h.makeRemote, Value.undefined, &.{ Value.fromUsize(peer), Value.fromUsize(id), Value.fromBool(callable), Value.fromBool(array) });
     if (proxy.isObject()) {
         const pobj = proxy.asObject();
+        if (pobj.class == .proxy) {
+            pobj.payload.proxy.remote_peer = peer;
+            pobj.payload.proxy.remote_id = id;
+        }
         try to.imports.put(to.gpa, pobj, .{ .peer = peer, .id = id });
         try to.import_by_remote.put(to.gpa, remote_key, pobj);
     }
@@ -236,6 +246,12 @@ fn remote(vm: *Vm, _: Value, args: []const Value) Error!Value {
         else => return e,
     };
     return carry(o, me, out);
+}
+
+pub fn lookupPeer(peer: u32) ?*Page {
+    if (pages.get(peer)) |p| return p;
+    if (windows.get(peer)) |f| return f.page;
+    return null;
 }
 
 fn frameWindow(vm: *Vm, _: Value, args: []const Value) Error!Value {

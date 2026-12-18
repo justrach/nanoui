@@ -46,19 +46,19 @@ fn nodeName(vm: *Vm, this: Value, _: []const Value) Error!Value {
     };
 }
 
-fn nodeValue(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn nodeValue(vm: *Vm, this: Value, _: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     return if (n.kind == .text or n.kind == .comment) vm.newString(n.data) else Value.null;
 }
 
-fn setNodeValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn setNodeValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     if (n.kind == .text or n.kind == .comment) try mutate.setData(bind.world(vm), n, try bind.strNullEmpty(vm, args, 0));
     return Value.undefined;
 }
 
 /// What scripts see of the text within.
-fn textContent(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn textContent(vm: *Vm, this: Value, _: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     if (n.kind == .document or n.kind == .doctype) return Value.null;
     const w = bind.world(vm);
@@ -70,7 +70,7 @@ fn textContent(vm: *Vm, this: Value, _: []const Value) Error!Value {
     return vm.newString(out.items);
 }
 
-fn setTextContent(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn setTextContent(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const w = bind.world(vm);
     if (n.kind == .document or n.kind == .doctype) return Value.undefined;
@@ -140,7 +140,7 @@ fn hierarchyError(vm: *Vm, what: []const u8) Error {
 }
 
 /// Whether `child` may go in `parent`, as DOM's "ensure pre-insertion validity".
-fn checkInsert(vm: *Vm, parent: *Node, child: *Node, ref: ?*Node) Error!void {
+pub fn checkInsert(vm: *Vm, parent: *Node, child: *Node, ref: ?*Node) Error!void {
     if (parent.kind == .text or parent.kind == .comment or parent.kind == .doctype) return hierarchyError(vm, "This node type does not support this method.");
     if (child.contains(parent)) return hierarchyError(vm, "The new child element contains the parent.");
     if (child.kind == .document) return hierarchyError(vm, "Nodes of type '#document' may not be inserted.");
@@ -174,7 +174,7 @@ fn removeChild(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return args[0];
 }
 
-fn replaceChild(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn replaceChild(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const p = try nodeOf(vm, this);
     const c = try bind.nodeArg(vm, args, 0, "replaceChild");
     const old = try bind.nodeArg(vm, args, 1, "replaceChild");
@@ -211,6 +211,8 @@ pub fn clone(w: *bind.World, n: *Node, deep: bool, doc: *dom.Document) Error!*No
         .attr_filter = n.attr_filter,
         .subtree_class_bloom = n.class_filter,
         .subtree_attr_bloom = n.attr_filter,
+        .subtree_tag_bloom = if (n.kind == .element) @import("../dom_flags.zig").tagBloom(n.tag) else 0,
+        .subtree_has_inline_inherit = if ((n.attr_filter & @import("../perf_rules.zig").attrBit("style")) != 0) (if (n.attr("style")) |sv| @import("../dom_flags.zig").inlineStyleMayInherit(sv) else false) else false,
         .class_src = n.class_src,
         .class_src_len = n.class_src_len,
         .class_single = n.class_single,
@@ -254,6 +256,8 @@ pub fn clone(w: *bind.World, n: *Node, deep: bool, doc: *dom.Document) Error!*No
                     .attr_filter = child.attr_filter,
                     .subtree_class_bloom = child.class_filter,
                     .subtree_attr_bloom = child.attr_filter,
+                    .subtree_tag_bloom = if (child.kind == .element) @import("../dom_flags.zig").tagBloom(child.tag) else 0,
+                    .subtree_has_inline_inherit = if ((child.attr_filter & @import("../perf_rules.zig").attrBit("style")) != 0) (if (child.attr("style")) |sv| @import("../dom_flags.zig").inlineStyleMayInherit(sv) else false) else false,
                     .class_src = child.class_src,
                     .class_src_len = child.class_src_len,
                     .class_single = child.class_single,
@@ -287,7 +291,7 @@ pub fn clone(w: *bind.World, n: *Node, deep: bool, doc: *dom.Document) Error!*No
     return copy;
 }
 
-fn cloneNode(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn cloneNode(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const w = bind.world(vm);
     if (n.kind == .document) {
@@ -300,7 +304,7 @@ fn cloneNode(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return bind.wrap(vm, c);
 }
 
-fn contains(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn contains(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const o = bind.asNode(bind.arg(args, 0)) orelse return Value.false;
     // What's in a shadow tree isn't in its host, as scripts see it.
@@ -312,7 +316,7 @@ fn contains(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.false;
 }
 
-fn hasChildNodes(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn hasChildNodes(vm: *Vm, this: Value, _: []const Value) Error!Value {
     return Value.fromBool(bind.firstChild(try nodeOf(vm, this)) != null);
 }
 
@@ -422,34 +426,34 @@ pub fn install(w: *bind.World) Error!void {
     const classes = @import("classes.zig");
     const node = classes.proto(w, "Node");
     try bind.accessors(vm, node, &.{
-        .{ .name = "nodeType", .get = nodeType },
+        .{ .name = "nodeType", .get = nodeType, .intr = .dom_node_type },
         .{ .name = "nodeName", .get = nodeName },
-        .{ .name = "nodeValue", .get = nodeValue, .set = setNodeValue },
-        .{ .name = "textContent", .get = textContent, .set = setTextContent },
-        .{ .name = "parentNode", .get = parentNode },
-        .{ .name = "parentElement", .get = parentElement },
-        .{ .name = "firstChild", .get = firstChild },
-        .{ .name = "lastChild", .get = lastChild },
-        .{ .name = "nextSibling", .get = nextSibling },
-        .{ .name = "previousSibling", .get = previousSibling },
-        .{ .name = "childNodes", .get = childNodes },
-        .{ .name = "ownerDocument", .get = ownerDocument },
-        .{ .name = "isConnected", .get = isConnected },
+        .{ .name = "nodeValue", .get = nodeValue, .set = setNodeValue, .intr = .dom_node_value, .set_intr = .dom_set_node_value },
+        .{ .name = "textContent", .get = textContent, .set = setTextContent, .intr = .dom_text_content, .set_intr = .dom_set_text_content },
+        .{ .name = "parentNode", .get = parentNode, .intr = .dom_parent_node },
+        .{ .name = "parentElement", .get = parentElement, .intr = .dom_parent_element },
+        .{ .name = "firstChild", .get = firstChild, .intr = .dom_first_child },
+        .{ .name = "lastChild", .get = lastChild, .intr = .dom_last_child },
+        .{ .name = "nextSibling", .get = nextSibling, .intr = .dom_next_sibling },
+        .{ .name = "previousSibling", .get = previousSibling, .intr = .dom_prev_sibling },
+        .{ .name = "childNodes", .get = childNodes, .intr = .dom_child_nodes },
+        .{ .name = "ownerDocument", .get = ownerDocument, .intr = .dom_owner_document },
+        .{ .name = "isConnected", .get = isConnected, .intr = .dom_is_connected },
     });
     try bind.methods(vm, node, &.{
-        .{ .name = "appendChild", .arity = 1, .f = appendChild },
-        .{ .name = "insertBefore", .arity = 2, .f = insertBefore },
-        .{ .name = "removeChild", .arity = 1, .f = removeChild },
-        .{ .name = "replaceChild", .arity = 2, .f = replaceChild },
-        .{ .name = "cloneNode", .arity = 0, .f = cloneNode },
-        .{ .name = "contains", .arity = 1, .f = contains },
-        .{ .name = "hasChildNodes", .arity = 0, .f = hasChildNodes },
+        .{ .name = "appendChild", .arity = 1, .f = appendChild, .intr = .dom_append_child },
+        .{ .name = "insertBefore", .arity = 2, .f = insertBefore, .intr = .dom_insert_before },
+        .{ .name = "removeChild", .arity = 1, .f = removeChild, .intr = .dom_remove_child },
+        .{ .name = "replaceChild", .arity = 2, .f = replaceChild, .intr = .dom_replace_child },
+        .{ .name = "cloneNode", .arity = 0, .f = cloneNode, .intr = .dom_clone_node },
+        .{ .name = "contains", .arity = 1, .f = contains, .intr = .dom_contains },
+        .{ .name = "hasChildNodes", .arity = 0, .f = hasChildNodes, .intr = .dom_has_child_nodes },
         .{ .name = "compareDocumentPosition", .arity = 1, .f = compareDocumentPosition },
         .{ .name = "getRootNode", .arity = 0, .f = getRootNode },
         .{ .name = "normalize", .arity = 0, .f = normalize },
         .{ .name = "isEqualNode", .arity = 1, .f = isEqualNode },
     });
     try bind.accessors(vm, classes.proto(w, "CharacterData"), &.{
-        .{ .name = "data", .get = data, .set = setCharData },
+        .{ .name = "data", .get = data, .set = setCharData, .intr = .dom_char_data, .set_intr = .dom_set_char_data },
     });
 }

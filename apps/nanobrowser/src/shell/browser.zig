@@ -5,6 +5,7 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const Page = @import("../page.zig").Page;
+const PageReaper = @import("../page_reaper.zig").PageReaper;
 const Tab = @import("tab.zig").Tab;
 const strip = @import("strip.zig");
 const omnibox = @import("omnibox.zig");
@@ -57,6 +58,8 @@ pub const Browser = struct {
     /// Pages let go of in this frame: what it has drawn may still read their
     /// strings, so they are freed when the next one starts.
     retired: std.ArrayList(*Page) = .empty,
+    async_reap: bool = false,
+    reaper: PageReaper = .{},
 
     pub fn init(b: *Browser) !void {
         try b.newTab(null);
@@ -66,10 +69,12 @@ pub const Browser = struct {
     pub fn connect(b: *Browser) !void {
         b.engine = search.load(b.gpa);
         b.keep_engine = true;
+        b.async_reap = true;
         b.suggest = try Suggest.create(b.gpa, b, redrawn);
     }
 
     pub fn deinit(b: *Browser) void {
+        b.async_reap = false;
         if (b.suggest) |s| s.release();
         for (b.tabs.items) |t| t.destroy();
         b.tabs.deinit(b.gpa);
@@ -83,6 +88,7 @@ pub const Browser = struct {
         b.visited.deinit(b.gpa);
         b.freeRetired();
         b.retired.deinit(b.gpa);
+        b.reaper.deinit();
     }
 
     fn retire(ctx: *anyopaque, page: *Page) void {
@@ -96,7 +102,11 @@ pub const Browser = struct {
     fn freeRetired(b: *Browser) void {
         for (b.retired.items) |page| {
             page.busy -= 1;
-            page.maybeFree();
+            if (b.async_reap and page.tryDetachForReap()) {
+                b.reaper.submit(page);
+            } else {
+                page.maybeFree();
+            }
         }
         b.retired.clearRetainingCapacity();
     }

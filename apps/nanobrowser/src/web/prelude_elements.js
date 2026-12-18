@@ -500,12 +500,17 @@ url(HTMLVideoElement.prototype, "poster");
 
 // Style sheets. A sheet's rules are text: inserting one rewrites its element's
 // text and the page restyles. The CSSOM stops there (rules have `cssText`).
-class CSSRule { constructor(text, sheet) { this.cssText = text; this.parentStyleSheet = sheet; const m = /^\s*([^{]*)\{/.exec(text); this.selectorText = m ? m[1].trim() : ""; this.type = text.trimStart().startsWith("@") ? 0 : 1; } }
+class CSSRule {
+  #sel; #type;
+  constructor(text, sheet) { this.cssText = text; this.parentStyleSheet = sheet; this.#sel = null; this.#type = -1; }
+  get selectorText() { if (this.#sel === null) { const m = /^\s*([^{]*)\{/.exec(this.cssText); this.#sel = m ? m[1].trim() : ""; } return this.#sel; }
+  get type() { if (this.#type < 0) this.#type = this.cssText.trimStart().startsWith("@") ? 0 : 1; return this.#type; }
+}
 class CSSStyleSheet {
-  #el; #rules;
+  #el; #rules; #texts; #joined;
   constructor(el) {
     this.#el = el || null;
-    this.#rules = null;
+    this.#rules = null; this.#texts = null; this.#joined = null;
     this.disabled = false;
     this.ownerNode = el || null;
     this.type = "text/css";
@@ -515,34 +520,47 @@ class CSSStyleSheet {
     this.ownerRule = null;
     this.title = null;
   }
-  #load() {
-    if (this.#rules) return this.#rules;
+  #ensureTexts() {
+    if (this.#texts) return this.#texts;
     const text = this.#el && this.#el.tagName === "STYLE" ? this.#el.textContent : "";
-    this.#rules = splitRules(text).map((t) => new CSSRule(t, this));
+    this.#texts = splitRules(text);
+    this.#joined = text;
+    return this.#texts;
+  }
+  #load() {
+    if (!this.#rules) this.#rules = this.#ensureTexts().map((t) => new CSSRule(t, this));
     return this.#rules;
   }
-  #write() {
-    if (this.#el && this.#el.tagName === "STYLE") $.setStyleText(this.#el, this.#rules.map((r) => r.cssText).join("\n"));
-  }
+  #sync() { if (this.#el && this.#el.tagName === "STYLE") $.setStyleText(this.#el, this.#joined); }
   get cssRules() { return this.#load(); }
   get rules() { return this.#load(); }
   insertRule(text, i = 0) {
-    const rules = this.#load();
-    if (i < 0 || i > rules.length) throw new DOMException("The index provided is outside the range.", "IndexSizeError");
-    rules.splice(i, 0, new CSSRule(String(text), this));
-    this.#write();
+    const s = String(text), texts = this.#ensureTexts();
+    if (i < 0 || i > texts.length) throw new DOMException("The index provided is outside the range.", "IndexSizeError");
+    if (i === texts.length) {
+      texts.push(s);
+      if (this.#rules) this.#rules.push(new CSSRule(s, this));
+      this.#joined = this.#joined ? this.#joined + "\n" + s : s;
+    } else {
+      texts.splice(i, 0, s);
+      if (this.#rules) this.#rules.splice(i, 0, new CSSRule(s, this));
+      this.#joined = texts.join("\n");
+    }
+    this.#sync();
     return i;
   }
-  addRule(selector, style, i) { return this.insertRule(`${selector} { ${style} }`, i === undefined ? this.#load().length : i); }
+  addRule(selector, style, i) { const t = this.#ensureTexts(); return this.insertRule(`${selector} { ${style} }`, i === undefined ? t.length : i); }
   deleteRule(i) {
-    const rules = this.#load();
-    if (i < 0 || i >= rules.length) throw new DOMException("The index provided is outside the range.", "IndexSizeError");
-    rules.splice(i, 1);
-    this.#write();
+    const texts = this.#ensureTexts();
+    if (i < 0 || i >= texts.length) throw new DOMException("The index provided is outside the range.", "IndexSizeError");
+    texts.splice(i, 1);
+    if (this.#rules) this.#rules.splice(i, 1);
+    this.#joined = texts.join("\n");
+    this.#sync();
   }
   removeRule(i) { this.deleteRule(i); }
-  replace(text) { this.#rules = splitRules(String(text)).map((t) => new CSSRule(t, this)); this.#write(); return Promise.resolve(this); }
-  replaceSync(text) { this.#rules = splitRules(String(text)).map((t) => new CSSRule(t, this)); this.#write(); }
+  replaceSync(text) { this.#texts = splitRules(String(text)); this.#rules = null; this.#joined = this.#texts.join("\n"); this.#sync(); }
+  replace(text) { this.replaceSync(text); return Promise.resolve(this); }
 }
 function splitRules(text) {
   const out = []; let depth = 0, start = 0, quote = "";

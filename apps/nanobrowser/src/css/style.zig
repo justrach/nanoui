@@ -421,6 +421,13 @@ pub const Style = struct {
     font_stretch: u16 = 100,
     /// `font-variant-numeric: tabular-nums`.
     tabular: bool = false,
+    /// Cached `layout.box.Font` hashes populated by `compute.Run.finish`.
+    font_flags_cached: u64 = 0,
+    font_family_ptr: usize = 0,
+    font_family_len: usize = 0,
+    font_hash: u64 = 0,
+    unscoped_font_hash: u64 = 0,
+    font_scoped: bool = false,
     /// `normal` when 0; else the used line height, in pixels.
     line_height: f32 = 0,
     /// The multiplier when `line-height` was a number: children recompute

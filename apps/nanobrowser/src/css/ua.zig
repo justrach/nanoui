@@ -46,7 +46,7 @@ pub const sheet =
     \\ruby { display: inline; }
     \\rt { font-size: 50%; }
     \\
-    \\:link, :visited { color: LinkText; }
+    \\a:link, area:link, a:visited, area:visited { color: LinkText; }
     \\a:-webkit-any-link { color: LinkText; text-decoration: underline; cursor: pointer; }
     \\a:-webkit-any-link:active { color: ActiveText; }
     \\area:-webkit-any-link { cursor: pointer; }
@@ -65,9 +65,9 @@ pub const sheet =
     \\
     \\dir, menu, ol, ul { padding-inline-start: 40px; margin-block: 1em; list-style-type: disc; }
     \\ol { list-style-type: decimal; }
-    \\:is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-block: 0; }
-    \\:is(dir, menu, ul) :is(dir, menu, ul) { list-style-type: circle; }
-    \\:is(dir, menu, ol, ul) :is(dir, menu, ul) :is(dir, menu, ul) { list-style-type: square; }
+    \\:is(dir, menu, ol, ul) dir, :is(dir, menu, ol, ul) menu, :is(dir, menu, ol, ul) ol, :is(dir, menu, ol, ul) ul { margin-block: 0; }
+    \\:is(dir, menu, ul) dir, :is(dir, menu, ul) menu, :is(dir, menu, ul) ul { list-style-type: circle; }
+    \\:is(dir, menu, ol, ul) :is(dir, menu, ul) dir, :is(dir, menu, ol, ul) :is(dir, menu, ul) menu, :is(dir, menu, ol, ul) :is(dir, menu, ul) ul { list-style-type: square; }
     \\ol ol, ol ul ol { list-style-type: decimal; }
     \\li { display: list-item; text-align: match-parent; }
     \\summary { display: list-item; cursor: pointer; }
@@ -110,7 +110,6 @@ pub const sheet =
     \\iframe { border: 2px inset ButtonBorder; }
     \\svg:not(:root) { overflow: hidden; }
     \\marquee { display: inline-block; }
-    \\[popover]:not(:popover-open) { display: none; }
     \\dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em; background-color: Canvas; color: CanvasText; }
     \\dialog:modal { position: fixed; overflow: auto; top: 0; bottom: 0; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
     \\frameset { display: block; }

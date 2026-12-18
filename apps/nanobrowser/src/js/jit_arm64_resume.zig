@@ -114,12 +114,13 @@ pub fn getFastGetterStub() ?*const anyopaque {
     const b_slow = e.len;
     e.cbnz64(8, 0);
     e.ldrbImm(8, 7, @intCast(@offsetOf(Object, "class")));
-    e.cmpImm64(8, @intFromEnum(objmod.Class.native));
+    e.cmpImm64(8, @backingInt(objmod.Class.native));
     const b_not_native = e.len;
     e.bCond(.ne, 0);
     e.ldrhImm(8, 7, @intCast(@offsetOf(Object, "flags") / 2));
     const b_host_class = e.len;
     e.tbnz32(8, @bitOffsetOf(objmod.Flags, "host_class"), 0);
+    @import("jit_arm64_intrinsics.zig").emitGetterIntrinsics(&e);
     e.mov64(4, 7);
     e.mov64(2, 22);
     e.mov64(1, 20);
@@ -187,7 +188,7 @@ pub fn getFastArgsApplyStub() ?*const anyopaque {
     const b_fn_not_obj = e.len;
     e.cbnz64(7, 0);
     e.ldrbImm(7, 6, @intCast(@offsetOf(Object, "class")));
-    e.cmpImm64(7, @intFromEnum(objmod.Class.native));
+    e.cmpImm64(7, @backingInt(objmod.Class.native));
     const b_fn_not_nat = e.len;
     e.bCond(.ne, 0);
     e.ldrImm64(7, 6, @intCast(@offsetOf(Object, "payload") / 8));
@@ -255,4 +256,262 @@ pub fn getFastArgsApplyStub() ?*const anyopaque {
     if (e.overflow) return null;
     cached_args_apply_stub = allocSmallStub(stub_mod.stub_words_buf[0..e.len]);
     return cached_args_apply_stub;
+}
+
+pub fn emitMiscOp(e: *Emitter, op: bc.Op, pc_ptr: [*]const u8, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
+    switch (op) {
+        .get_super_ctor => {
+            e.ldur64(0, 22, -8);
+            e.eorReg64(2, 0, 27);
+            e.ldrbImm(3, 2, @intCast(@offsetOf(Object, "flags")));
+            const b1 = e.len;
+            e.tbnz32(3, @bitOffsetOf(objmod.Flags, "exotic"), 0);
+            e.ldrImm64(2, 2, @intCast(@offsetOf(Object, "shape") / 8));
+            e.ldrImm64(2, 2, @intCast(@offsetOf(@import("shape.zig").Shape, "proto") / 8));
+            const b2 = e.len;
+            e.cbz64(2, 0);
+            e.ldrbImm(3, 2, @intCast(@offsetOf(Object, "flags")));
+            const b3 = e.len;
+            e.tbz32(3, @bitOffsetOf(objmod.Flags, "constructor"), 0);
+            e.orrReg64(0, 2, 27);
+            e.stur64(0, 22, -8);
+            const b_done = e.len;
+            e.bImm(0);
+            const slow_idx = e.len;
+            e.buf[b1] |= (@as(u32, @intCast(slow_idx - b1)) & 0x3FFF) << 5;
+            e.buf[b2] |= (@as(u32, @intCast(slow_idx - b2)) & 0x7FFFF) << 5;
+            e.buf[b3] |= (@as(u32, @intCast(slow_idx - b3)) & 0x3FFF) << 5;
+            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(op), epilogue_idx, pass);
+            e.mov64(22, 0);
+            e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
+        },
+        .super_call => {
+            const argc = std.mem.readInt(u16, (pc_ptr + 1)[0..2], .little);
+            e.movImm64(3, pc_addr + 3);
+            e.movz(4, argc, 0);
+            e.movz(5, 1, 0);
+            e.ldrImm64(9, 19, @intCast(@offsetOf(Vm, "fast_new_stub") / 8));
+            e.blr(9);
+            e.emitCbnzTo(1, epilogue_idx, pass);
+            e.mov64(22, 0);
+        },
+        .super_get => {
+            e.callHelper4(@intFromPtr(&jit.jitSuperGet), pc_addr, epilogue_idx, pass);
+            e.stur64(0, 22, -24);
+            e.subImm64(22, 22, 16);
+        },
+        .define_method => {
+            e.callHelper5(@intFromPtr(&jit.jitDefineMethod), pc_addr, pc_ptr[1], epilogue_idx, pass);
+            e.subImm64(22, 22, 16);
+        },
+        else => {
+            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(op), epilogue_idx, pass);
+            e.mov64(22, 0);
+        },
+    }
+}
+
+pub fn emitUnaryFast(e: *Emitter, op: bc.Op, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
+    e.ldur64(0, 22, -8);
+    switch (op) {
+        .bit_not => {
+            e.eorReg64(2, 0, 25);
+            e.lsrImm64(2, 2, 48);
+            const b_slow = e.len;
+            e.cbnz64(2, 0);
+            e.mvn32(0, 0);
+            e.orrReg64(0, 0, 25);
+            e.stur64(0, 22, -8);
+            const b_done = e.len;
+            e.bImm(0);
+            e.buf[b_slow] |= (@as(u32, @intCast(e.len - b_slow)) & 0x7FFFF) << 5;
+            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(op), epilogue_idx, pass);
+            e.mov64(22, 0);
+            e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
+        },
+        .neg => {
+            e.eorReg64(2, 0, 25);
+            e.lsrImm64(2, 2, 48);
+            const b_not_int = e.len;
+            e.cbnz64(2, 0);
+            const b_zero = e.len;
+            e.cbz32(0, 0);
+            e.subsReg32(2, 31, 0);
+            const b_ovf = e.len;
+            e.bCond(.vs, 0);
+            e.orrReg64(0, 2, 25);
+            const b_done1 = e.len;
+            e.bImm(0);
+
+            e.buf[b_zero] |= (@as(u32, @intCast(e.len - b_zero)) & 0x7FFFF) << 5;
+            e.movz(0, 0x8000, 3);
+            const b_done2 = e.len;
+            e.bImm(0);
+
+            e.buf[b_ovf] |= (@as(u32, @intCast(e.len - b_ovf)) & 0x7FFFF) << 5;
+            e.movz(0, 0x41E0, 3);
+            const b_done3 = e.len;
+            e.bImm(0);
+
+            e.buf[b_not_int] |= (@as(u32, @intCast(e.len - b_not_int)) & 0x7FFFF) << 5;
+            e.cmpReg64(0, 25);
+            const b_not_f64 = e.len;
+            e.bCond(.hs, 0);
+            e.fmovToD(0, 0);
+            e.fnegD(0, 0);
+            @import("jit_arm64_ops.zig").emitBoxNumberFromD0(e);
+            const b_done4 = e.len;
+            e.bImm(0);
+
+            e.buf[b_not_f64] |= (@as(u32, @intCast(e.len - b_not_f64)) & 0x7FFFF) << 5;
+            e.subReg64(2, 0, 26);
+            e.addImm64(2, 2, 2);
+            e.cmpImm64(2, 3);
+            const b_slow = e.len;
+            e.bCond(.hi, 0);
+            const b_undef = e.len;
+            e.cbz64(2, 0);
+            e.cmpImm64(2, 3);
+            const b_true = e.len;
+            e.bCond(.eq, 0);
+            e.movz(0, 0x8000, 3);
+            const b_done5 = e.len;
+            e.bImm(0);
+
+            e.buf[b_undef] |= (@as(u32, @intCast(e.len - b_undef)) & 0x7FFFF) << 5;
+            e.movz(0, 0x7FF8, 3);
+            const b_done6 = e.len;
+            e.bImm(0);
+
+            e.buf[b_true] |= (@as(u32, @intCast(e.len - b_true)) & 0x7FFFF) << 5;
+            e.movImm64(0, @import("value.zig").Value.fromInt(-1).bits);
+            const b_done7 = e.len;
+            e.bImm(0);
+
+            e.buf[b_slow] |= (@as(u32, @intCast(e.len - b_slow)) & 0x7FFFF) << 5;
+            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(op), epilogue_idx, pass);
+            e.mov64(22, 0);
+            const b_end = e.len;
+            e.bImm(0);
+
+            const store_idx = e.len;
+            e.buf[b_done1] |= @as(u32, @intCast(store_idx - b_done1)) & 0x03FF_FFFF;
+            e.buf[b_done2] |= @as(u32, @intCast(store_idx - b_done2)) & 0x03FF_FFFF;
+            e.buf[b_done3] |= @as(u32, @intCast(store_idx - b_done3)) & 0x03FF_FFFF;
+            e.buf[b_done4] |= @as(u32, @intCast(store_idx - b_done4)) & 0x03FF_FFFF;
+            e.buf[b_done5] |= @as(u32, @intCast(store_idx - b_done5)) & 0x03FF_FFFF;
+            e.buf[b_done6] |= @as(u32, @intCast(store_idx - b_done6)) & 0x03FF_FFFF;
+            e.buf[b_done7] |= @as(u32, @intCast(store_idx - b_done7)) & 0x03FF_FFFF;
+            e.stur64(0, 22, -8);
+            e.buf[b_end] |= @as(u32, @intCast(e.len - b_end)) & 0x03FF_FFFF;
+        },
+        .to_propkey => {
+            e.subReg64(2, 0, 25);
+            e.lsrImm64(2, 2, 48);
+            const b_int = e.len;
+            e.cbz64(2, 0);
+            e.subImm64(3, 2, 3);
+            e.cmpImm64(3, 1);
+            const b_str_sym = e.len;
+            e.bCond(.ls, 0);
+            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(op), epilogue_idx, pass);
+            e.mov64(22, 0);
+            e.buf[b_int] |= (@as(u32, @intCast(e.len - b_int)) & 0x7FFFF) << 5;
+            e.buf[b_str_sym] |= (@as(u32, @intCast(e.len - b_str_sym)) & 0x7FFFF) << 5;
+        },
+        else => {
+            e.eorReg64(2, 0, 25);
+            e.lsrImm64(2, 2, 48);
+            const b_slow1 = e.len;
+            e.cbnz64(2, 0);
+            if (op == .inc) e.addsImm32(0, 0, 1) else e.subsImm32(0, 0, 1);
+            const b_slow2 = e.len;
+            e.bCond(.vs, 0);
+            e.orrReg64(0, 0, 25);
+            const b_done = e.len;
+            e.bImm(0);
+            const slow_idx = e.len;
+            e.buf[b_slow1] |= (@as(u32, @intCast(slow_idx - b_slow1)) & 0x7FFFF) << 5;
+            e.buf[b_slow2] |= (@as(u32, @intCast(slow_idx - b_slow2)) & 0x7FFFF) << 5;
+            e.callHelper5(@intFromPtr(&jit.jitUnaryOp), pc_addr, @backingInt(op), epilogue_idx, pass);
+            e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
+            e.stur64(0, 22, -8);
+        },
+    }
+}
+
+pub fn emitLocCheck(e: *Emitter, op: bc.Op, code_ptr: [*]const u8, pc: usize, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
+    const slot = std.mem.readInt(u16, (code_ptr + pc + 1)[0..2], .little);
+    const name_idx = std.mem.readInt(u32, (code_ptr + pc + 3)[0..4], .little);
+    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else {
+        e.movz(3, @intCast(slot), 0);
+        e.ldrRegScaled64(0, 21, 3);
+    }
+    e.addImm64(2, 26, 2);
+    e.cmpReg64(0, 2);
+    const before_call = e.len;
+    e.bCond(.ne, 0);
+    e.callHelper5(@intFromPtr(&jit.jitThrowTdz), pc_addr, name_idx, epilogue_idx, pass);
+    e.buf[before_call] |= (@as(u32, @intCast(e.len - before_call)) & 0x7FFFF) << 5;
+    if (op == .get_loc_check) {
+        e.strImm64(0, 22, 0);
+        e.addImm64(22, 22, 8);
+    } else {
+        e.ldur64(0, 22, -8);
+        e.subImm64(22, 22, 8);
+        if (slot < 4096) e.strImm64(0, 21, @intCast(slot)) else {
+            e.movz(3, @intCast(slot), 0);
+            e.strRegScaled64(0, 21, 3);
+        }
+    }
+}
+
+pub fn emitEnvOp(e: *Emitter, op: bc.Op, code_ptr: [*]const u8, pc: usize, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
+    const depth = code_ptr[pc + 1];
+    const slot = std.mem.readInt(u16, (code_ptr + pc + 2)[0..2], .little);
+    const slot_off: u32 = @sizeOf(heap.Env) / 8 + slot;
+    e.ldrImm64(2, 20, @intCast(@offsetOf(Frame, "env") / 8));
+    if (depth <= 16) {
+        var d: u8 = 0;
+        while (d < depth) : (d += 1) {
+            e.ldrImm64(2, 2, @intCast(@offsetOf(heap.Env, "parent") / 8));
+        }
+    } else {
+        e.movz(3, depth, 0);
+        const loop_idx = e.len;
+        e.ldrImm64(2, 2, @intCast(@offsetOf(heap.Env, "parent") / 8));
+        e.subsImm32(3, 3, 1);
+        e.bCond(.ne, @as(i32, @intCast(loop_idx)) - @as(i32, @intCast(e.len)));
+    }
+    if (op == .get_env_check or op == .put_env_check) {
+        const name_idx = std.mem.readInt(u32, (code_ptr + pc + 4)[0..4], .little);
+        if (slot_off < 4096) e.ldrImm64(0, 2, @intCast(slot_off)) else {
+            e.movImm64(4, slot_off);
+            e.ldrRegScaled64(0, 2, 4);
+        }
+        e.addImm64(3, 26, 2);
+        e.cmpReg64(0, 3);
+        const before_call = e.len;
+        e.bCond(.ne, 0);
+        e.callHelper5(@intFromPtr(&jit.jitThrowTdz), pc_addr, name_idx, epilogue_idx, pass);
+        e.buf[before_call] |= (@as(u32, @intCast(e.len - before_call)) & 0x7FFFF) << 5;
+    }
+    if (op == .get_env) {
+        if (slot_off < 4096) e.ldrImm64(0, 2, @intCast(slot_off)) else {
+            e.movImm64(4, slot_off);
+            e.ldrRegScaled64(0, 2, 4);
+        }
+        e.strImm64(0, 22, 0);
+        e.addImm64(22, 22, 8);
+    } else if (op == .get_env_check) {
+        e.strImm64(0, 22, 0);
+        e.addImm64(22, 22, 8);
+    } else {
+        e.ldur64(0, 22, -8);
+        e.subImm64(22, 22, 8);
+        if (slot_off < 4096) e.strImm64(0, 2, @intCast(slot_off)) else {
+            if (op == .put_env) e.movImm64(4, slot_off);
+            e.strRegScaled64(0, 2, 4);
+        }
+    }
 }

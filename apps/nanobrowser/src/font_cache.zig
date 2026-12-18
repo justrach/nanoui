@@ -113,25 +113,43 @@ pub const Fonts = struct {
         const k = font.wordKey(text);
         if (!font.isScoped()) {
             if (getWidth(k)) |w| {
-                if (is_space) { f.space_key = font.key(); f.space_w = w; }
+                if (is_space) {
+                    f.space_key = font.key();
+                    f.space_w = w;
+                }
                 return w;
             }
             const w = lctx.clean(f.c.text.width(text, replay.textStyle(font)));
             putWidth(k, w);
-            if (is_space) { f.space_key = font.key(); f.space_w = w; }
+            if (is_space) {
+                f.space_key = font.key();
+                f.space_w = w;
+            }
             return w;
         }
         if (f.p.widths.get(k)) |w| {
-            if (is_space) { f.space_key = font.key(); f.space_w = w; }
+            if (is_space) {
+                f.space_key = font.key();
+                f.space_w = w;
+            }
             return w;
         }
         webfonts.need(f.p, f.c, font, text);
-        const w = f.c.text.width(text, replay.textStyle(font));
-        if (!f.p.faces.changed) {
+        if (!f.p.faces.changed and f.c.text.fontsCurrent()) {
+            const sk = font.sharedWordKey(text, f.p.faces.state_sig);
+            const w = getWidth(sk) orelse blk: {
+                const measured = lctx.clean(f.c.text.width(text, replay.textStyle(font)));
+                putWidth(sk, measured);
+                break :blk measured;
+            };
             f.p.widths.put(f.p.gpa, k, w) catch {};
-            if (is_space) { f.space_key = font.key(); f.space_w = w; }
+            if (is_space) {
+                f.space_key = font.key();
+                f.space_w = w;
+            }
+            return w;
         }
-        return w;
+        return lctx.clean(f.c.text.width(text, replay.textStyle(font)));
     }
 
     fn metrics(ctx: *anyopaque, font: box.Font) box.Metrics {
@@ -140,18 +158,36 @@ pub const Fonts = struct {
         const k = font.key();
         if (f.metrics_key == k) return f.metrics_val;
         if (!font.isScoped()) {
-            if (getMetrics(k)) |m| { f.metrics_key = k; f.metrics_val = m; return m; }
+            if (getMetrics(k)) |m| {
+                f.metrics_key = k;
+                f.metrics_val = m;
+                return m;
+            }
             const m = lineMetrics(f.c, replay.textStyle(font));
             putMetrics(k, m);
             f.metrics_key = k;
             f.metrics_val = m;
             return m;
         }
-        if (f.p.font_metrics.get(k)) |m| { f.metrics_key = k; f.metrics_val = m; return m; }
+        if (f.p.font_metrics.get(k)) |m| {
+            f.metrics_key = k;
+            f.metrics_val = m;
+            return m;
+        }
         webfonts.need(f.p, f.c, font, "");
-        const m = lineMetrics(f.c, replay.textStyle(font));
-        if (!f.p.faces.changed) { f.p.font_metrics.put(f.p.gpa, k, m) catch {}; f.metrics_key = k; f.metrics_val = m; }
-        return m;
+        if (!f.p.faces.changed and f.c.text.fontsCurrent()) {
+            const sk = font.sharedKey(f.p.faces.state_sig);
+            const m = getMetrics(sk) orelse blk: {
+                const measured = lineMetrics(f.c, replay.textStyle(font));
+                putMetrics(sk, measured);
+                break :blk measured;
+            };
+            f.p.font_metrics.put(f.p.gpa, k, m) catch {};
+            f.metrics_key = k;
+            f.metrics_val = m;
+            return m;
+        }
+        return lineMetrics(f.c, replay.textStyle(font));
     }
 
     fn image(ctx: *anyopaque, node: *dom.Node) ?box.Size {
@@ -169,8 +205,31 @@ pub const Fonts = struct {
         return .{ .w = 300, .h = 150 };
     }
 
+    fn spaceKern(ctx: *anyopaque, a: u8, b: u8, font: box.Font) ?f32 {
+        const f: *Fonts = @ptrCast(@alignCast(ctx));
+        if (font.size <= 0) return null;
+        if (font.isScoped()) {
+            webfonts.need(f.p, f.c, font, &[3]u8{ a, ' ', b });
+            if (f.p.faces.changed or !f.c.text.fontsCurrent()) return null;
+        }
+        // Only CoreText's fast path knows it (`text_mac_fast.zig`).
+        if (!@hasDecl(@TypeOf(f.c.text.*), "spaceKernAscii")) return null;
+        const raw = f.c.text.spaceKernAscii(replay.textStyle(font), a, b) orelse return null;
+        return lctx.clean(raw);
+    }
+
     pub fn measurer(f: *Fonts) box.Measurer {
         syncZoom(f.c.text.zoom);
-        return .{ .ctx = f, .width = width, .metrics = metrics, .image = image, .widths = &f.p.widths, .widths_gpa = f.p.gpa, .shared_ok = true };
+        return .{
+            .ctx = f,
+            .width = width,
+            .metrics = metrics,
+            .image = image,
+            .space_kern = spaceKern,
+            .widths = &f.p.widths,
+            .widths_gpa = f.p.gpa,
+            .shared_ok = true,
+            .scoped_ascii_sig = if (!f.p.faces.changed and !f.p.faces.has_idle_ascii and f.c.text.fontsCurrent()) f.p.faces.state_sig else 0,
+        };
     }
 };

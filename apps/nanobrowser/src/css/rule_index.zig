@@ -20,6 +20,7 @@ pub const Entry = struct {
     key: u64,
     ancestor_bloom: u64 = 0,
     attr_bloom: u64 = 0,
+    subj_class_bloom: u64 = 0,
     layer: u16,
     ua: bool,
     /// The `@container` it sits under: checked when an element has matched it.
@@ -56,35 +57,26 @@ fn makeKey(ua: bool, layer: u16, specificity: u32, order: u32) u64 {
 
 pub const RuleReq = @import("subject_mask.zig").RuleReq;
 pub const SubjectMask = @import("subject_mask.zig").SubjectMask;
+const pos = @import("rule_index_pos.zig");
 
-fn compoundHasPositional(c: *const sel.Compound) bool {
-    for (c.simples) |x| switch (x) {
-        .nth, .has => return true,
-        .pseudo => |p| switch (p) {
-            .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type, .empty => return true,
-            else => {},
-        },
-        .not, .is, .host, .host_context => |l| for (l) |*sub| if (selectorHasPositionalOrSibling(sub)) return true,
-        else => {},
-    };
-    return false;
-}
-
-fn selectorHasPositionalOrSibling(s: *const sel.Selector) bool {
-    for (s.compounds, 0..) |*c, idx| {
-        if (idx > 0 and (c.combinator == .next or c.combinator == .later)) return true;
-        if (compoundHasPositional(c)) return true;
-    }
-    return false;
-}
+/// Reserved cascade order range `[cur, limit)` per author stylesheet so an
+/// incremental `insertRule` append can assign higher order keys within that
+/// sheet without colliding with subsequent sheets.
+pub const SheetSpan = struct {
+    cur: u32,
+    limit: u32,
+};
 
 pub const Index = struct {
     arena: std.heap.ArenaAllocator,
     ids: Map = .empty,
     classes: Map = .empty,
     tags: Map = .empty,
-    universal: List = .empty,
+    universal_plain: List = .empty,
+    universal_attr: List = .empty,
+    universal_attr_bloom: u64 = 0,
     state_deps: std.ArrayList(StateDep) = .empty,
+    sheet_spans: std.ArrayList(SheetSpan) = .empty,
     /// Rules for a shadow tree's host (`:host`), and what's slotted into it
     /// (`::slotted`); `::part` rules for what's in the shadow trees of this tree.
     host: List = .empty,
@@ -98,18 +90,27 @@ pub const Index = struct {
     uses_ancestor_positional: bool = false,
     uses_attr_before_next: bool = false,
     uses_focus_within: bool = false,
+    uses_target: bool = false,
     uses_nth_or_type: bool = false,
+    uses_ancestor_sib: bool = false,
+    host_unshareable: bool = false,
     any_first: bool = false,
     any_last: bool = false,
     any_empty: bool = false,
     unshareable_subj: SubjectMask = .{},
+    cousin_unshare_subj: SubjectMask = .{},
     first_subj: SubjectMask = .{},
     last_subj: SubjectMask = .{},
     empty_subj: SubjectMask = .{},
     next_subj: SubjectMask = .{},
     anc_pos_subj: SubjectMask = .{},
+    meta: @import("subject_mask.zig").IndexMeta = .{},
+    ranks: LayerRanks = .{},
+    next_order: u32 = 0,
     /// 64-bit Bloom filter of attribute names in `[attr]` selectors.
     attr_filter: u64 = 0,
+    /// 64-bit Bloom filter of primary class keys stored in `classes`.
+    class_bloom: u64 = 0,
     referenced_ids_bloom: u64 = 0,
     referenced_ids: std.StringHashMapUnmanaged(void) = .empty,
     referenced_attrs: std.StringHashMapUnmanaged(void) = .empty,
@@ -128,7 +129,7 @@ pub const Index = struct {
         return ix.referenced_attrs.contains(lower_name);
     }
 
-    pub fn ruleFlags(ix: *const Index) u8 {
+    pub inline fn ruleFlags(ix: *const Index) u8 {
         return @as(u8, @intFromBool(ix.uses_has)) |
             (@as(u8, @intFromBool(ix.uses_next_sibling)) << 1) |
             (@as(u8, @intFromBool(ix.uses_later_sibling)) << 2) |
@@ -136,162 +137,6 @@ pub const Index = struct {
             (@as(u8, @intFromBool(ix.any_first)) << 4) |
             (@as(u8, @intFromBool(ix.any_last)) << 5) |
             (@as(u8, @intFromBool(ix.any_empty)) << 6);
-    }
-
-    fn scanAttrAndHas(ix: *Index, selector: *const sel.Selector, ua: bool, before_next_outer: bool) void {
-        for (selector.compounds, 0..) |*c, idx| {
-            const is_subject = idx + 1 == selector.compounds.len;
-            const before_next = before_next_outer or (!is_subject and selector.compounds[idx + 1].combinator == .next);
-            if (!ua and idx > 0) switch (c.combinator) {
-                .next => {
-                    ix.uses_next_sibling = true;
-                    if (before_next) ix.uses_nth_or_type = true;
-                },
-                .later => ix.uses_later_sibling = true,
-                else => {},
-            };
-            for (c.simples) |x| switch (x) {
-                .id => |id| {
-                    ix.referenced_ids_bloom |= perf.attrBit(id);
-                    ix.referenced_ids.put(ix.arena.allocator(), id, {}) catch {};
-                },
-                .attr => |a| {
-                    ix.attr_filter |= perf.attrBit(a.lower);
-                    ix.referenced_attrs.put(ix.arena.allocator(), a.lower, {}) catch {};
-                    if (!ua and before_next) ix.uses_attr_before_next = true;
-                },
-                .pseudo => |p| if (!ua) switch (p) {
-                    .focus_within => ix.uses_focus_within = true,
-                    .first_child => ix.any_first = true,
-                    .last_child => ix.any_last = true,
-                    .only_child => { ix.any_first = true; ix.any_last = true; },
-                    .empty => ix.any_empty = true,
-                    .first_of_type, .last_of_type, .only_of_type => ix.uses_nth_or_type = true,
-                    else => {},
-                },
-                .nth => |n| {
-                    if (!ua) {
-                        if (n.a != 0 or n.b != 1 or n.of_type or n.of.len > 0) ix.uses_nth_or_type = true else if (n.from_end) ix.any_last = true else ix.any_first = true;
-                    }
-                    if (n.of.len > 0) {
-                        ix.uses_later_sibling = true;
-                        for (n.of) |*sub| ix.scanAttrAndHas(sub, ua, before_next);
-                    }
-                },
-                .not, .is, .host, .host_context => |l| for (l) |*sub| ix.scanAttrAndHas(sub, ua, before_next),
-                .has => |l| {
-                    if (!ua) ix.uses_has = true;
-                    for (l) |*sub| ix.scanAttrAndHas(sub, ua, before_next);
-                },
-                else => {},
-            };
-        }
-        for (selector.slotted) |*sub| ix.scanAttrAndHas(sub, ua, false);
-    }
-
-    fn scanSelector(ix: *Index, selector: *const sel.Selector, ua: bool, anc_bloom: u64) void {
-        ix.scanAttrAndHas(selector, ua, false);
-        if (ua or selector.compounds.len == 0) return;
-        const subj_idx = selector.compounds.len - 1;
-        const subj_simples = selector.compounds[subj_idx].simples;
-        var subj_chain_start: usize = subj_idx;
-        while (subj_chain_start > 0) {
-            const comb = selector.compounds[subj_chain_start].combinator;
-            if (comb != .next and comb != .later) break;
-            subj_chain_start -= 1;
-        }
-        for (selector.compounds[0..subj_chain_start], 0..) |*c, idx| {
-            if ((idx > 0 and (c.combinator == .next or c.combinator == .later)) or compoundHasPositional(c)) {
-                ix.uses_ancestor_positional = true;
-                ix.anc_pos_subj.record(subj_simples, anc_bloom);
-                break;
-            }
-        }
-        for (selector.compounds[subj_chain_start..], subj_chain_start..) |*c, idx| {
-            const is_subject = idx == subj_idx;
-            const before_next = !is_subject and selector.compounds[idx + 1].combinator == .next;
-            if (idx > subj_chain_start) switch (c.combinator) {
-                .next => {
-                    ix.next_subj.record(subj_simples, anc_bloom);
-                    if (!is_subject or idx > subj_chain_start + 1) ix.unshareable_subj.record(subj_simples, anc_bloom);
-                },
-                .later => ix.unshareable_subj.record(subj_simples, anc_bloom),
-                else => {},
-            };
-            for (c.simples) |x| switch (x) {
-                .pseudo => |p| switch (p) {
-                    .first_of_type, .last_of_type, .only_of_type => ix.unshareable_subj.record(subj_simples, anc_bloom),
-                    .first_child => {
-                        ix.first_subj.record(subj_simples, anc_bloom);
-                        if (before_next) ix.unshareable_subj.record(subj_simples, anc_bloom);
-                    },
-                    .last_child => {
-                        ix.last_subj.record(subj_simples, anc_bloom);
-                        if (before_next) ix.unshareable_subj.record(subj_simples, anc_bloom);
-                    },
-                    .only_child => {
-                        ix.first_subj.record(subj_simples, anc_bloom);
-                        ix.last_subj.record(subj_simples, anc_bloom);
-                        if (before_next) ix.unshareable_subj.record(subj_simples, anc_bloom);
-                    },
-                    .empty => {
-                        ix.empty_subj.record(subj_simples, anc_bloom);
-                        if (before_next) ix.unshareable_subj.record(subj_simples, anc_bloom);
-                    },
-                    else => {},
-                },
-                .nth => |n| {
-                    if (n.a != 0 or n.b != 1 or n.of_type or n.of.len > 0 or before_next) {
-                        ix.unshareable_subj.record(subj_simples, anc_bloom);
-                    } else if (n.from_end) {
-                        ix.last_subj.record(subj_simples, anc_bloom);
-                    } else {
-                        ix.first_subj.record(subj_simples, anc_bloom);
-                    }
-                },
-                .not, .is => |l| for (l) |*sub| {
-                    recordSubPositional(ix, sub, subj_simples, anc_bloom, !before_next);
-                },
-                .host, .host_context => |l| for (l) |*sub| {
-                    if (selectorHasPositionalOrSibling(sub)) ix.unshareable_subj.record(subj_simples, anc_bloom);
-                },
-                else => {},
-            };
-        }
-    }
-
-    fn recordSubPositional(ix: *Index, sub: *const sel.Selector, subj_simples: []const sel.Simple, anc_bloom: u64, allow_shareable: bool) void {
-        if (!selectorHasPositionalOrSibling(sub)) return;
-        if (!allow_shareable or sub.compounds.len != 1) {
-            ix.unshareable_subj.record(subj_simples, anc_bloom);
-            return;
-        }
-        for (sub.compounds[0].simples) |sx| switch (sx) {
-            .pseudo => |p| switch (p) {
-                .first_child => ix.first_subj.record(subj_simples, anc_bloom),
-                .last_child => ix.last_subj.record(subj_simples, anc_bloom),
-                .only_child => {
-                    ix.first_subj.record(subj_simples, anc_bloom);
-                    ix.last_subj.record(subj_simples, anc_bloom);
-                },
-                .empty => ix.empty_subj.record(subj_simples, anc_bloom),
-                .first_of_type, .last_of_type, .only_of_type => ix.unshareable_subj.record(subj_simples, anc_bloom),
-                else => {},
-            },
-            .nth => |n| {
-                if (n.a != 0 or n.b != 1 or n.of_type or n.of.len > 0) {
-                    ix.unshareable_subj.record(subj_simples, anc_bloom);
-                } else if (n.from_end) {
-                    ix.last_subj.record(subj_simples, anc_bloom);
-                } else {
-                    ix.first_subj.record(subj_simples, anc_bloom);
-                }
-            },
-            .has => ix.unshareable_subj.record(subj_simples, anc_bloom),
-            .not, .is => |l2| for (l2) |*s2| recordSubPositional(ix, s2, subj_simples, anc_bloom, allow_shareable),
-            .host, .host_context => ix.unshareable_subj.record(subj_simples, anc_bloom),
-            else => {},
-        };
     }
 
     pub fn init(gpa: Allocator) Index {
@@ -304,19 +149,34 @@ pub const Index = struct {
 
     /// Adds a sheet's active rules. `order` continues across sheets.
     pub fn addSheet(ix: *Index, s: *const sheet.Sheet, v: media.Viewport, ua: bool, layers: *const LayerRanks, order: *u32) Allocator.Error!void {
-        if (!s.active(v)) return;
-        for (s.rules) |*r| {
+        return ix.addSheetFrom(s, 0, v, ua, layers, order, null);
+    }
+
+    pub fn addSheetFrom(ix: *Index, s: *const sheet.Sheet, start_rule: usize, v: media.Viewport, ua: bool, layers: *const LayerRanks, order: *u32, added_mask: ?*SubjectMask) Allocator.Error!void {
+        if (!s.active(v) or start_rule >= s.rules.len) return;
+        for (s.rules[start_rule..]) |*r| {
             if (r.cond) |c| if (!c.matches(v)) continue;
             order.* += 1;
+            ix.meta.scanDecls(r.decls, ua);
             const layer = if (ua) 0 else layers.rank(r.layer);
             for (r.selectors) |*selector| {
                 if (selector.pseudo == .other) continue;
+                var subj_class_bloom: u64 = 0;
+                if (!ix.quirks and selector.pseudo != .slotted and selector.pseudo != .part and selector.compounds.len > 0) {
+                    for (selector.compounds[selector.compounds.len - 1].simples) |smp| switch (smp) {
+                        .class => |n| if (n.len > 0) {
+                            subj_class_bloom |= perf.classBit(n);
+                        },
+                        else => {},
+                    };
+                }
                 const entry: Entry = .{
                     .sel = selector,
                     .decls = r.decls,
                     .key = makeKey(ua, layer, selector.specificity, order.*),
-                    .ancestor_bloom = if (ix.quirks) 0 else selectorAncestorBloom(selector),
-                    .attr_bloom = selectorSubjectAttrBloom(selector),
+                    .ancestor_bloom = if (ix.quirks) 0 else pos.selectorAncestorBloom(selector),
+                    .attr_bloom = pos.selectorSubjectAttrBloom(selector),
+                    .subj_class_bloom = subj_class_bloom,
                     .layer = layer,
                     .ua = ua,
                     .container = r.container,
@@ -325,21 +185,39 @@ pub const Index = struct {
                 const a = ix.arena.allocator();
                 if (selector.pseudo == .slotted) {
                     try ix.slotted.append(a, entry.outerWeak());
+                    if (added_mask) |am| am.universal = true;
                 } else if (selector.pseudo == .part) {
                     try ix.parts.append(a, entry);
+                    if (added_mask) |am| am.universal = true;
                 } else if (isHostRule(selector)) {
+                    if (!isShareableHostSelector(selector, 0)) ix.host_unshareable = true;
                     try ix.host.append(a, entry.outerWeak());
-                } else try ix.add(entry);
+                    if (added_mask) |am| am.universal = true;
+                } else {
+                    try ix.add(entry);
+                    if (added_mask) |am| {
+                        if (selector.compounds.len == 0) am.universal = true else am.record(selector.compounds[selector.compounds.len - 1].simples, entry.ancestor_bloom);
+                    }
+                }
                 if (selector.uses_state and !ua) try ix.state_deps.append(ix.arena.allocator(), .{ .sel = selector });
-                ix.scanSelector(selector, ua, entry.ancestor_bloom);
+                pos.scanSelector(ix, selector, ua, entry.ancestor_bloom);
+                ix.meta.scanSelector(selector, ua, entry.ancestor_bloom);
             }
         }
+    }
+
+    fn appendUniversal(ix: *Index, a: Allocator, e: Entry) Allocator.Error!void {
+        if (e.attr_bloom != 0) {
+            ix.universal_attr_bloom |= e.attr_bloom;
+            return ix.universal_attr.append(a, e);
+        }
+        return ix.universal_plain.append(a, e);
     }
 
     fn add(ix: *Index, e: Entry) Allocator.Error!void {
         const a = ix.arena.allocator();
         const c = e.sel.compounds;
-        if (c.len == 0) return ix.universal.append(a, e);
+        if (c.len == 0) return ix.appendUniversal(a, e);
         if (!ix.uses_host_in_subtree) {
             for (c) |comp| for (comp.simples) |x| switch (x) {
                 .host, .host_context => ix.uses_host_in_subtree = true,
@@ -357,9 +235,12 @@ pub const Index = struct {
             .tag => |n| tag = n,
             else => {},
         };
-        if (class) |n| return ix.put(&ix.classes, n, e);
+        if (class) |n| {
+            if (!ix.quirks and n.len > 0) ix.class_bloom |= perf.classBit(n);
+            return ix.put(&ix.classes, n, e);
+        }
         if (tag) |n| return ix.put(&ix.tags, n, e);
-        return ix.universal.append(a, e);
+        return ix.appendUniversal(a, e);
     }
 
     fn put(ix: *Index, map: *Map, key_in: []const u8, e: Entry) Allocator.Error!void {
@@ -376,17 +257,19 @@ pub const Index = struct {
     /// Appends every rule matching `el` to `out`, unsorted, its pseudo-element
     /// rules included.
     pub fn collect(ix: *const Index, gpa: Allocator, el: *dom.Node, ctx: *match.Ctx, out: *List) Allocator.Error!void {
-        try tryList(gpa, ix.universal.items, el, ctx, out);
+        try tryList(gpa, ix.universal_plain.items, el, ctx, out);
+        if ((ix.universal_attr_bloom & el.attr_filter) != 0) try tryList(gpa, ix.universal_attr.items, el, ctx, out);
         if (el.attrs.items.len > 0) {
             if (el.id_attr) |id| if (ix.ids.count() > 0) {
                 if (ix.lookup(&ix.ids, id)) |l| try tryList(gpa, l.items, el, ctx, out);
             };
-            if (el.class_attr) |classes| if (ix.classes.count() > 0) {
+            if (el.class_attr) |classes| if (ix.classes.count() > 0 and (ix.quirks or (el.class_filter & ix.class_bloom) != 0)) {
                 if (el.class_single) {
                     if (ix.lookup(&ix.classes, el.class_src[0..el.class_src_len])) |l| try tryList(gpa, l.items, el, ctx, out);
                 } else {
                     var it = std.mem.tokenizeAny(u8, classes, " \t\r\n\x0c");
                     while (it.next()) |c| {
+                        if (!ix.quirks and (perf.classBit(c) & ix.class_bloom) == 0) continue;
                         if (ix.lookup(&ix.classes, c)) |l| try tryList(gpa, l.items, el, ctx, out);
                     }
                 }
@@ -412,7 +295,7 @@ pub const Index = struct {
 };
 
 /// Whether a selector's subject is `:host`.
-fn isHostRule(s: *const sel.Selector) bool {
+pub fn isHostRule(s: *const sel.Selector) bool {
     if (s.compounds.len == 0) return false;
     for (s.compounds[s.compounds.len - 1].simples) |x| switch (x) {
         .host, .host_context => return true,
@@ -421,40 +304,17 @@ fn isHostRule(s: *const sel.Selector) bool {
     return false;
 }
 
-fn selectorAncestorBloom(s: *const sel.Selector) u64 {
-    if (s.compounds.len <= 1 or s.pseudo == .slotted or s.pseudo == .part) return 0;
-    for (s.compounds) |c| for (c.simples) |x| switch (x) {
-        .host, .host_context => return 0,
-        else => {},
+fn isShareableHostSelector(s: *const sel.Selector, depth: u8) bool {
+    if (depth >= 8 or s.compounds.len != 1 or s.uses_state) return false;
+    for (s.compounds[0].simples) |x| switch (x) {
+        .tag, .universal, .id, .class, .attr => {},
+        .host, .is, .not => |l| for (l) |*sub| {
+            if (!isShareableHostSelector(sub, depth + 1)) return false;
+        },
+        .pseudo => |p| if (p != .defined) return false,
+        else => return false,
     };
-    var bloom: u64 = 0;
-    var i: usize = s.compounds.len - 1;
-    while (i > 0) {
-        const comb = s.compounds[i].combinator;
-        switch (comb) {
-            .child, .descendant => {
-                i -= 1;
-                for (s.compounds[i].simples) |x| switch (x) {
-                    .tag => |t| bloom |= perf.attrBit(t),
-                    .id => |id| bloom |= perf.attrBit(id),
-                    .class => |c| bloom |= perf.classBit(c),
-                    else => {},
-                };
-            },
-            .next, .later => i -= 1,
-        }
-    }
-    return bloom;
-}
-
-fn selectorSubjectAttrBloom(s: *const sel.Selector) u64 {
-    if (s.compounds.len == 0) return 0;
-    var bloom: u64 = 0;
-    for (s.compounds[s.compounds.len - 1].simples) |x| switch (x) {
-        .attr => |a| bloom |= perf.attrBit(a.lower),
-        else => {},
-    };
-    return bloom;
+    return true;
 }
 
 /// The rules of `items` that match `el`, as `collect` gives them.
@@ -465,8 +325,9 @@ pub fn collectFrom(gpa: Allocator, items: []const Entry, el: *dom.Node, ctx: *ma
 fn tryList(gpa: Allocator, items: []const Entry, el: *dom.Node, ctx: *match.Ctx, out: *List) Allocator.Error!void {
     const anc = ctx.ancestor_bloom;
     const attrs = el.attr_filter;
+    const classes = el.class_filter;
     for (items) |e| {
-        if ((e.ancestor_bloom & anc) != e.ancestor_bloom or (e.attr_bloom & attrs) != e.attr_bloom) continue;
+        if ((e.ancestor_bloom & anc) != e.ancestor_bloom or (e.attr_bloom & attrs) != e.attr_bloom or (e.subj_class_bloom & classes) != e.subj_class_bloom) continue;
         if (match.matches(e.sel, el, ctx)) try out.append(gpa, e);
     }
 }

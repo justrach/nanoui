@@ -8,24 +8,23 @@ const Change = cascade.Change;
 
 /// The fields that cannot move a box.
 const paint_only = std.StaticStringMap(void).initComptime(.{
-    .{"visibility"},      .{"inherited_visibility"}, .{"opacity"},           .{"z_index"},
-    .{"cursor"},          .{"pointer_events"},       .{"radius"},            .{"radius_pct"},
-    .{"outline"},         .{"background"},           .{"background_image"},  .{"background_gradient"},
-    .{"background_size"}, .{"background_repeat"},    .{"background_x"},      .{"background_y"},
-    .{"background_x_px"}, .{"background_y_px"},      .{"background_size_x"}, .{"background_size_y"},
-    .{"shadow"},          .{"object_fit"},           .{"transform"},         .{"color"},
-    .{"underline"},       .{"line_through"},         .{"overline"},          .{"text_decoration_color"},
-    .{"dark_scheme"},     .{"background_more"},      .{"background_clip"},   .{"mask_image"},
-    .{"radius_y"},        .{"radius_y_pct"},         .{"outline_offset"},    .{"background_origin"},
-    .{"background_fixed"},.{"bg_sizes"},             .{"bg_positions"},      .{"bg_repeats"},
-    .{"bg_clips"},        .{"bg_origins"},           .{"bg_fixed"},          .{"shadows"},
-    .{"translate_x"},     .{"translate_y"},          .{"rotate"},            .{"scale_x"},
-    .{"scale_y"},         .{"transform_origin_x"},   .{"transform_origin_y"},.{"clip_rect"},
-    .{"clip_path"},       .{"filters"},              .{"backdrop_blur"},     .{"appearance_none"},
-    .{"animations"},      .{"transitions"},          .{"text_fill"},         
-    .{"text_shadows"},    .{"accent"},               .{"placeholder"},       .{"makes_context"},
-    .{"svg"},             .{"object_x"},             .{"object_y"},          .{"object_x_px"},
-    .{"object_y_px"},
+    .{"visibility"},       .{"inherited_visibility"}, .{"opacity"},            .{"z_index"},
+    .{"cursor"},           .{"pointer_events"},       .{"radius"},             .{"radius_pct"},
+    .{"outline"},          .{"background"},           .{"background_image"},   .{"background_gradient"},
+    .{"background_size"},  .{"background_repeat"},    .{"background_x"},       .{"background_y"},
+    .{"background_x_px"},  .{"background_y_px"},      .{"background_size_x"},  .{"background_size_y"},
+    .{"shadow"},           .{"object_fit"},           .{"transform"},          .{"color"},
+    .{"underline"},        .{"line_through"},         .{"overline"},           .{"text_decoration_color"},
+    .{"dark_scheme"},      .{"background_more"},      .{"background_clip"},    .{"mask_image"},
+    .{"radius_y"},         .{"radius_y_pct"},         .{"outline_offset"},     .{"background_origin"},
+    .{"background_fixed"}, .{"bg_sizes"},             .{"bg_positions"},       .{"bg_repeats"},
+    .{"bg_clips"},         .{"bg_origins"},           .{"bg_fixed"},           .{"shadows"},
+    .{"translate_x"},      .{"translate_y"},          .{"rotate"},             .{"scale_x"},
+    .{"scale_y"},          .{"transform_origin_x"},   .{"transform_origin_y"}, .{"clip_rect"},
+    .{"clip_path"},        .{"filters"},              .{"backdrop_blur"},      .{"appearance_none"},
+    .{"animations"},       .{"transitions"},          .{"text_fill"},          .{"text_shadows"},
+    .{"accent"},           .{"placeholder"},          .{"makes_context"},      .{"svg"},
+    .{"object_x"},         .{"object_y"},             .{"object_x_px"},        .{"object_y_px"},
 });
 
 fn borderDiff(a: style.Border, b: style.Border) Change {
@@ -70,16 +69,27 @@ pub fn same(comptime T: type, a: T, b: T) bool {
     }
 }
 
+fn isSkippedDiffField(comptime n: []const u8) bool {
+    const skip = [_][]const u8{
+        "anim_raw",           "trans_raw",       "font_flags_cached",
+        "font_family_ptr",    "font_family_len", "font_hash",
+        "unscoped_font_hash", "font_scoped",
+    };
+    for (skip) |k| if (std.mem.eql(u8, n, k)) return true;
+    return false;
+}
+
 /// What changed from `a` to `b`.
 pub fn compare(a: *const Style, b: *const Style) Change {
     @setEvalBranchQuota(10_000);
+    if (a == b) return .none;
     if (std.mem.eql(u8, std.mem.asBytes(a), std.mem.asBytes(b))) return .none;
     var change: Change = .none;
     // A transform is a containing block for what's in it, whatever it does.
     if (a.hasTransform() != b.hasTransform()) return .layout;
     const names = @typeInfo(Style).@"struct".field_names;
     inline for (names) |n| {
-        if (comptime std.mem.eql(u8, n, "anim_raw") or std.mem.eql(u8, n, "trans_raw") or paint_only.has(n)) continue;
+        if (comptime isSkippedDiffField(n) or paint_only.has(n)) continue;
         const x = @field(a, n);
         const y = @field(b, n);
         if (@TypeOf(x) == style.Border) {
