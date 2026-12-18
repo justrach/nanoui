@@ -22,6 +22,10 @@ lib fixed (`tools/ios/zig-lib.sh`), Android the Android SDK and NDK.
   adding to it. `zig build lines` checks it and must pass. The one
   exception: upstream license texts kept verbatim in `third_party/licenses/`,
   which must not be split or edited.
+  Count physical lines after the applicable formatter has run, including
+  comments and blank lines. Format Zig with `zig fmt` before checking the
+  limit. Do not compress statements or remove useful comments and spacing
+  to fit: split a coherent responsibility into another file instead.
 - **Zig 0.17.0.** Use its APIs (`std.process.Init`, `std.Io`, `@Fn`,
   `std.lang.Type`'s `field_names`/`field_types`/`decl_names`), not older idioms.
 - **No C shims.** Native code is called directly: the Objective-C runtime
