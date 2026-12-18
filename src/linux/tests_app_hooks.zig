@@ -107,21 +107,25 @@ test "a closed window is no longer heard, and its going asks the others" {
     app.options.on_active = Heard.on;
     var p: Page = .{};
     const a = try app.newWindow(.{ .title = "a", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Page.view) } });
-    const kept = a.gtkwindow.?;
-    _ = gtk.api.g_object_ref(kept);
-    defer gtk.api.g_object_unref(kept);
+    // GTK 4 disposes a window, and says `destroy`, only when its last
+    // reference goes: only GTK 3's can be kept past its going.
+    const kept: ?*anyopaque = if (gtk.v4) null else gtk.api.g_object_ref(a.gtkwindow.?);
+    defer if (kept) |win| gtk.api.g_object_unref(win);
     settle(app);
     app.active.now = true;
     a.destroyNow();
     // The window that went may have had the focus: the app asks, and no
     // window is left to have it.
-    try testing.expect(app.active_source != 0);
-    settle(app);
+    var spins: usize = 0;
+    while ((app.windows.items.len != 0 or app.active_source != 0) and spins < 1000) : (spins += 1) _ = gtk.api.g_main_context_iteration(null, 0);
+    try testing.expectEqual(@as(usize, 0), app.windows.items.len);
     try testing.expectEqual(@as(usize, 1), heard.calls);
     try testing.expectEqual(@as(?bool, false), heard.last);
     // The GtkWindow, kept alive here, no longer reaches the app.
-    gtk.api.g_object_notify(kept, "is-active");
-    try testing.expectEqual(@as(c_uint, 0), app.active_source);
+    if (kept) |win| {
+        gtk.api.g_object_notify(win, "is-active");
+        try testing.expectEqual(@as(c_uint, 0), app.active_source);
+    }
 }
 
 test "an app destroyed while it waits for its windows leaves no source behind" {
