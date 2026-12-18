@@ -69,6 +69,7 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     var passes: u32 = 0;
     while (true) : (passes += 1) {
         view.build(view.ptr, c);
+        c.work.builds += 1;
         @import("tooltip.zig").flush(c);
         if (c.stack.items.len != 1)
             std.debug.panic("nanoui: {d} box(es) left open: every column, row, card, scroll and pressable needs an end", .{c.stack.items.len - 1});
@@ -110,6 +111,7 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     _ = layout.measure(c, 0, size.w);
     layout.arrange(c, 0, .{ .w = size.w, .h = size.h });
     if (c.pixel_snap) layout.snapToPixels(c);
+    c.work.layouts += 1;
     std.mem.swap(@TypeOf(c.rects), &c.prev_rects, &c.rects);
     c.rects.clearRetainingCapacity();
     const has_cap = blk: {
@@ -130,11 +132,13 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     ts.images.reset_during_frame = false;
     selection.beginPaint(c);
     paint.paint(c, instances);
+    c.work.paints += 1;
     if (ts.atlas.reset_during_frame or ts.images.reset_during_frame) {
         // An atlas filled up and was reset: earlier sprites are stale.
         c.next_hits.clearRetainingCapacity();
         selection.beginPaint(c);
         paint.paint(c, instances);
+        c.work.paints += 1;
     }
     selection.afterPaint(c);
     const t3 = now();

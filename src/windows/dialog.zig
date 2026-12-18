@@ -8,6 +8,7 @@ const w = @import("win32.zig");
 const dialog_types = @import("../dialog_types.zig");
 const webview2 = @import("webview2.zig");
 const task_dialog = @import("task_dialog.zig");
+const Window = @import("window.zig").Window;
 const Com = webview2.Com;
 
 pub const OpenOptions = dialog_types.OpenOptions;
@@ -24,6 +25,8 @@ pub const PromptResult = dialog_types.PromptResult;
 pub const OpenCallback = dialog_types.OpenCallback;
 pub const SaveCallback = dialog_types.SaveCallback;
 pub const PromptCallback = dialog_types.PromptCallback;
+pub const MessageSheetResult = dialog_types.MessageSheetResult;
+pub const MessageCallback = dialog_types.MessageCallback;
 
 /// The panel's file type list (`lpstrFilter`): the named groups, or the
 /// plain extensions as one; null for every file.
@@ -172,8 +175,26 @@ pub fn paths(gpa: std.mem.Allocator, items: *Com) ![][]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// The window a dialog for `window` is owned by: its HWND, or an error once
+/// it is closed.
+fn ownerOf(window: *Window) !w.HWND {
+    if (window.closed) return error.ChooserOwnerUnavailable;
+    return window.hwnd orelse error.ChooserOwnerUnavailable;
+}
+
 /// The paths the user chose, or null if they canceled. Free with `freePaths`.
+/// The dialog is owned by the app's active window: above it, and the window
+/// held still until it closes, as the system's modal dialogs do.
 pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
+    return openOwned(gpa, opts, w.GetActiveWindow());
+}
+
+/// As `open`, owned by `window` whether or not it is the active one.
+pub fn openForWindow(gpa: std.mem.Allocator, window: *Window, opts: OpenOptions) !?[][]u8 {
+    return openOwned(gpa, opts, try ownerOf(window));
+}
+
+fn openOwned(gpa: std.mem.Allocator, opts: OpenOptions, owner: ?w.HWND) !?[][]u8 {
     // The app's apartment on its main thread; one of this call's own where
     // there is none (it balances the app's otherwise).
     const apartment = CoInitializeEx(null, 0x2) >= 0;
@@ -181,9 +202,7 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     var texts: Texts = .{};
     const d = try make(opts, &texts);
     defer d.release();
-    // Owned by the app's active window: above it, and the window held still
-    // until it closes, as the system's modal dialogs do.
-    const shown = d.slot(*const fn (*Com, ?w.HWND) callconv(.winapi) i32, slot.show)(d, w.GetActiveWindow());
+    const shown = d.slot(*const fn (*Com, ?w.HWND) callconv(.winapi) i32, slot.show)(d, owner);
     if (shown == cancelled) return null;
     if (shown < 0) return error.DialogFailed;
     var raw: ?*anyopaque = null;
@@ -193,16 +212,46 @@ pub fn open(gpa: std.mem.Allocator, opts: OpenOptions) !?[][]u8 {
     return try paths(gpa, items);
 }
 
+/// The path the user chose, or null if they canceled. Owned by the app's
+/// active window, as `open` is.
 pub fn save(gpa: std.mem.Allocator, opts: SaveOptions) !?[]u8 {
-    var file: [4096]u16 = @splat(0);
-    _ = w.wide(&file, opts.name);
-    var title: [256]u16 = undefined;
-    var types: [2048]u16 = undefined;
-    var ofn: w.OPENFILENAMEW = .{ .lpstrFile = &file, .nMaxFile = file.len, .lpstrTitle = if (opts.title.len > 0) w.wide(&title, opts.title) else null, .Flags = w.OFN_EXPLORER | w.OFN_OVERWRITEPROMPT | w.OFN_NOCHANGEDIR };
-    ofn.lpstrFilter = filterList(&types, opts.filters, opts.extensions);
+    return saveOwned(gpa, opts, w.GetActiveWindow());
+}
+
+/// As `save`, owned by `window` whether or not it is the active one.
+pub fn saveForWindow(gpa: std.mem.Allocator, window: *Window, opts: SaveOptions) !?[]u8 {
+    return saveOwned(gpa, opts, try ownerOf(window));
+}
+
+/// The strings a save dialog is given, kept while it is shown: the file
+/// name, which it writes the chosen path over, the title and the types.
+pub const SaveTexts = struct {
+    file: [4096]u16 = @splat(0),
+    title: [256]u16 = undefined,
+    types: [2048]u16 = undefined,
+};
+
+/// A save dialog's request as `opts` says, owned by `owner`; its strings
+/// live in `texts`.
+pub fn saveRequest(opts: SaveOptions, owner: ?w.HWND, texts: *SaveTexts) w.OPENFILENAMEW {
+    _ = w.wide(&texts.file, opts.name);
+    var ofn: w.OPENFILENAMEW = .{
+        .hwndOwner = owner,
+        .lpstrFile = &texts.file,
+        .nMaxFile = texts.file.len,
+        .lpstrTitle = if (opts.title.len > 0) w.wide(&texts.title, opts.title) else null,
+        .Flags = w.OFN_EXPLORER | w.OFN_OVERWRITEPROMPT | w.OFN_NOCHANGEDIR,
+    };
+    ofn.lpstrFilter = filterList(&texts.types, opts.filters, opts.extensions);
     if (ofn.lpstrFilter != null) ofn.nFilterIndex = 1;
+    return ofn;
+}
+
+fn saveOwned(gpa: std.mem.Allocator, opts: SaveOptions, owner: ?w.HWND) !?[]u8 {
+    var texts: SaveTexts = .{};
+    var ofn = saveRequest(opts, owner, &texts);
     if (w.GetSaveFileNameW(&ofn) == 0) return null;
-    return try std.unicode.utf16LeToUtf8Alloc(gpa, std.mem.sliceTo(&file, 0));
+    return try std.unicode.utf16LeToUtf8Alloc(gpa, std.mem.sliceTo(&texts.file, 0));
 }
 
 /// A message box with the caller's buttons, the first the default, and its

@@ -36,7 +36,7 @@ pub fn run(gpa: std.mem.Allocator, scene: scenes.Scene, frames: usize) !main.Res
         const t1 = ui.clock.now();
         cv.draw(gpa, .{
             .instances = t.instances.items,
-            .text = &t.text,
+            .text = t.text,
             .clear = t.theme.background,
             .size = t.size,
             .scale = t.scale,

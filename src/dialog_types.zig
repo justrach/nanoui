@@ -92,6 +92,14 @@ pub const PromptResult = union(enum) {
     cancelled,
 };
 
+/// A message sheet's answer: the button pressed and the checkbox, or
+/// cancelled when its window closed or the sheet was taken down
+/// (`cancelForWindow`) before a button was pressed.
+pub const MessageSheetResult = union(enum) {
+    answered: MessageResult,
+    cancelled,
+};
+
 pub const OpenCallback = struct {
     ctx: ?*anyopaque = null,
     func: *const fn (?*anyopaque, OpenResult) void,
@@ -105,6 +113,11 @@ pub const SaveCallback = struct {
 pub const PromptCallback = struct {
     ctx: ?*anyopaque = null,
     func: *const fn (?*anyopaque, PromptResult) void,
+};
+
+pub const MessageCallback = struct {
+    ctx: ?*anyopaque = null,
+    func: *const fn (?*anyopaque, MessageSheetResult) void,
 };
 
 pub fn freePaths(gpa: std.mem.Allocator, paths: []const []u8) void {

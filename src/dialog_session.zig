@@ -15,6 +15,7 @@ const Active = union(enum) {
     open: dialog_types.OpenCallback,
     save: dialog_types.SaveCallback,
     prompt: dialog_types.PromptCallback,
+    message: dialog_types.MessageCallback,
 };
 
 pub const Session = struct {
@@ -37,6 +38,10 @@ pub const Session = struct {
 
     pub fn beginPrompt(self: *Session, cb: dialog_types.PromptCallback, secure: bool) Error!u64 {
         return self.begin(.{ .prompt = cb }, secure);
+    }
+
+    pub fn beginMessage(self: *Session, cb: dialog_types.MessageCallback) Error!u64 {
+        return self.begin(.{ .message = cb }, false);
     }
 
     fn begin(self: *Session, next: Active, secure: bool) Error!u64 {
@@ -67,6 +72,17 @@ pub const Session = struct {
         };
         self.clearActive();
         cb.func(cb.ctx, if (path) |p| .{ .path = p } else .cancelled);
+        return true;
+    }
+
+    pub fn finishMessage(self: *Session, token: u64, answer: ?dialog_types.MessageResult) bool {
+        if (self.owner_closed or self.token != token) return false;
+        const cb = switch (self.active) {
+            .message => |c| c,
+            else => return false,
+        };
+        self.clearActive();
+        cb.func(cb.ctx, if (answer) |a| .{ .answered = a } else .cancelled);
         return true;
     }
 
@@ -126,6 +142,7 @@ pub const Session = struct {
             .open => |cb| cb.func(cb.ctx, .cancelled),
             .save => |cb| cb.func(cb.ctx, .cancelled),
             .prompt => |cb| cb.func(cb.ctx, .cancelled),
+            .message => |cb| cb.func(cb.ctx, .cancelled),
         }
         return true;
     }

@@ -354,9 +354,12 @@ pub const Window = struct {
         if (self.surface) |s| s.occlusionChanged();
     }
 
+    /// Orders the window out. Its surface lets its drawables go as for a
+    /// window covered or minimized (`Surface.occlusionChanged`), and draws
+    /// at full size again when the window is shown.
     pub fn hide(self: *Window) void {
         objc.msg(void, self.nswindow, "orderOut:", .{@as(?objc.Object, null)});
-        if (self.surface) |s| s.is_visible = false;
+        if (self.surface) |s| s.occlusionChanged();
         self.app.wentAway();
     }
 
