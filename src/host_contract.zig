@@ -45,18 +45,19 @@ pub fn hasFeature(name: []const u8) bool {
 /// Host-only App methods (not the public cross-host API). A new `pub fn`
 /// on one App that is not here and not in `features` fails the build.
 pub const private_fns = [_][]const u8{
-    "accelerator",    "acceleratorFor",       "addRecentDocument",
-    "arrange",        "attach",               "back",
-    "barsFor",        "clearRecentDocuments", "cpuFromNow",
-    "createImpl",     "destroyImpl",          "detach",
-    "focused",        "makeCurrent",          "moving",
-    "newWindowImpl",  "nextOrder",            "refocus",
-    "runImpl",        "runSeconds",           "scheduleArrange",
-    "screens",        "setActive",            "setPresentationOptions",
-    "shared",         "showAbout",            "soon",
-    "startGtk",       "topController",        "topControllerOf",
-    "updateChrome",   "wantFrame",            "wantFrameIn",
-    "wantLayerShell", "wentAway",
+    "accelerator",          "acceleratorFor",    "activeChanged",
+    "activeNoticed",        "addRecentDocument", "arrange",
+    "attach",               "back",              "barsFor",
+    "clearRecentDocuments", "cpuFromNow",        "createImpl",
+    "deliverLaunchUrls",    "destroyImpl",       "detach",
+    "focused",              "makeCurrent",       "moving",
+    "newWindowImpl",        "nextOrder",         "refocus",
+    "runImpl",              "runSeconds",        "scheduleArrange",
+    "screens",              "setActive",         "setPresentationOptions",
+    "shared",               "showAbout",         "soon",
+    "startGtk",             "topController",     "topControllerOf",
+    "updateChrome",         "wantFrame",         "wantFrameIn",
+    "wantLayerShell",       "wentAway",
 };
 
 /// Public App / Options surface. Defaults are `.yes` on every host.

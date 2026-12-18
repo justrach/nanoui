@@ -18,12 +18,23 @@ pub const Kind = enum {
     na,
 };
 
-pub const Want = enum { present, absent };
+pub const Want = enum {
+    present,
+    absent,
+    /// `needle` is an `App.Options` hook, and `path` calls it: reads
+    /// `options.<needle>` to call it (`orelse`, `) |f|`, `.?(`). A field's
+    /// declaration is not a call.
+    called,
+    /// `path` never calls the hook `needle`.
+    not_called,
+};
 
 pub const Ev = struct {
     path: []const u8,
     needle: []const u8,
     want: Want,
+    /// The host whose cell a `called` line proves.
+    host: ?Host = null,
 };
 
 pub const Feature = struct {
@@ -46,13 +57,16 @@ pub const StubFile = struct {
 };
 
 pub const stub_files = [_]StubFile{
-    .{ .path = "src/global_shortcuts_stub.zig", .issue = 502, .why = "iOS and Android have no OS global shortcut API" },
+    .{ .path = "src/global_shortcuts_stub.zig", .why = "iOS and Android have no OS global shortcut API" },
 };
 
 pub const features = [_]Feature{
+    // `App.Options` hooks: a `yes` cell needs a `called` line for that host,
+    // or `validate` fails. A host that declares a hook and never calls it
+    // is `no` (with an issue or a why) or `na`, never `yes`.
     .{
         .name = "App.Options.on_open_urls",
-        .issue = 490,
+        .why = "Android's Options has no on_open_urls yet; Linux and Windows: the URLs a launch carries, not a running app's",
         .macos = .yes,
         .ios = .yes,
         .linux = .yes,
@@ -60,11 +74,42 @@ pub const features = [_]Feature{
         .android = .no,
         .web = .na,
         .evidence = &.{
-            .{ .path = "src/app.zig", .needle = "on_open_urls", .want = .present },
-            .{ .path = "src/windows/app.zig", .needle = "on_open_urls", .want = .present },
-            .{ .path = "src/linux/app.zig", .needle = "on_open_urls", .want = .present },
-            .{ .path = "src/ios/app.zig", .needle = "on_open_urls", .want = .present },
+            .{ .path = "src/app.zig", .needle = "on_open_urls", .want = .called, .host = .macos },
+            .{ .path = "src/ios/scenes.zig", .needle = "on_open_urls", .want = .called, .host = .ios },
+            .{ .path = "src/linux/app.zig", .needle = "on_open_urls", .want = .called, .host = .linux },
+            .{ .path = "src/windows/app.zig", .needle = "on_open_urls", .want = .called, .host = .windows },
             .{ .path = "src/android/app.zig", .needle = "on_open_urls", .want = .absent },
+        },
+    },
+    .{
+        .name = "App.Options.on_active",
+        .macos = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/app.zig", .needle = "on_active", .want = .called, .host = .macos },
+            .{ .path = "src/linux/app.zig", .needle = "on_active", .want = .called, .host = .linux },
+            .{ .path = "src/windows/app.zig", .needle = "on_active", .want = .called, .host = .windows },
+        },
+    },
+    .{
+        .name = "App.Options.on_reopen",
+        .why = "the Dock's: Linux and Windows have no Dock, and nanoui keeps no single instance there",
+        .macos = .yes,
+        .evidence = &.{
+            .{ .path = "src/app.zig", .needle = "on_reopen", .want = .called, .host = .macos },
+            .{ .path = "src/linux/app.zig", .needle = "on_reopen", .want = .not_called },
+            .{ .path = "src/windows/app.zig", .needle = "on_reopen", .want = .not_called },
+        },
+    },
+    .{
+        .name = "App.Options.on_continue_activity",
+        .why = "Handoff is Apple's",
+        .macos = .yes,
+        .evidence = &.{
+            .{ .path = "src/app.zig", .needle = "on_continue_activity", .want = .called, .host = .macos },
+            .{ .path = "src/linux/app.zig", .needle = "on_continue_activity", .want = .not_called },
+            .{ .path = "src/windows/app.zig", .needle = "on_continue_activity", .want = .not_called },
         },
     },
     .{
@@ -108,7 +153,7 @@ pub const features = [_]Feature{
     },
     .{
         .name = "ui.access.announce reaches the OS",
-        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it",
+        .why = "nanoui has no AT-SPI provider on Linux, so nothing there hears it; Android's yes holds only through a host the app supplies (android/access.zig's opt-in bridge)",
         .macos = .yes,
         .ios = .yes,
         .linux = .no,
@@ -212,7 +257,6 @@ pub const features = [_]Feature{
     },
     .{
         .name = "App.registerGlobalShortcut",
-        .issue = 502,
         .why = "iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,
         .ios = .stub,
@@ -318,11 +362,50 @@ pub fn validate() !void {
     for (stub_files) |s| {
         if (s.issue == null and s.why.len == 0) return error.StubUnexplained;
     }
-    for (features) |f| {
-        if (hasGap(f) and f.issue == null and f.why.len == 0) return error.FeatureGapNeedsIssue;
+    for (features) |f| try validateFeature(f);
+}
+
+/// A row of `App.Options` hooks: its `yes` cells need a call, not a field.
+pub fn isHook(f: Feature) bool {
+    return std.mem.startsWith(u8, f.name, "App.Options.on_");
+}
+
+pub fn validateFeature(f: Feature) !void {
+    if (hasGap(f) and f.issue == null and f.why.len == 0) return error.FeatureGapNeedsIssue;
+    if (!isHook(f)) return;
+    // A declaration proves nothing about a hook.
+    for (f.evidence) |ev| if (ev.want == .present) return error.HookEvidenceMustBeACall;
+    for ([_]Host{ .macos, .ios, .linux, .windows, .android, .web }) |host| {
+        if (kindOf(f, host) != .yes) continue;
+        const called = for (f.evidence) |ev| {
+            if (ev.want == .called and ev.host == host) break true;
+        } else false;
+        if (!called) return error.HookYesNeedsCallSite;
     }
 }
 
 test "matrix gaps are explained" {
     try validate();
+}
+
+test "a hook declared and never called cannot be yes" {
+    const declared: Feature = .{
+        .name = "App.Options.on_example",
+        .linux = .yes,
+        .evidence = &.{.{ .path = "src/linux/app.zig", .needle = "on_example", .want = .present }},
+    };
+    try std.testing.expectError(error.HookEvidenceMustBeACall, validateFeature(declared));
+    const elsewhere: Feature = .{
+        .name = "App.Options.on_example",
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{.{ .path = "src/windows/app.zig", .needle = "on_example", .want = .called, .host = .windows }},
+    };
+    try std.testing.expectError(error.HookYesNeedsCallSite, validateFeature(elsewhere));
+    const called: Feature = .{
+        .name = "App.Options.on_example",
+        .linux = .yes,
+        .evidence = &.{.{ .path = "src/linux/app.zig", .needle = "on_example", .want = .called, .host = .linux }},
+    };
+    try validateFeature(called);
 }

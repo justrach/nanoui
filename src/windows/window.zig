@@ -303,6 +303,8 @@ pub const Window = struct {
             self.destroyNow();
             return 0;
         }
+        // The app came to the foreground or left it (`Options.on_active`).
+        if (msg == w.WM_ACTIVATEAPP) self.app.activeChanged(wp != 0);
         if (msg == w.WM_SIZE) show_mod.sized(self, wp);
         if (self.caption) |*bar| bar.changed(self, msg);
         // A title bar the app draws: the frame's messages (`chrome.zig`).

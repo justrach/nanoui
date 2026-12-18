@@ -242,6 +242,8 @@ test {
     // `shell.openUrlResult`'s answer, handed over once.
     _ = @import("open_url.zig");
     _ = @import("mobile_activity.zig");
+    // Linux's and Windows' launch URLs (hostile ones too) and app activity.
+    _ = @import("app_hooks.zig");
     _ = @import("document_read_model.zig");
     _ = haptics;
     _ = location;
@@ -359,6 +361,8 @@ test {
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        // `on_open_urls` from the launch, `on_active` from the windows' focus.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
         // Above, every desktop, click-through: read back from the X server.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
         _ = @import("windows/caption_pixels.zig");

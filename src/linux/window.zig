@@ -75,6 +75,8 @@ pub const Window = struct {
     layer_namespace: [128:0]u8 = @splat(0),
     /// Above others, on every workspace, letting clicks through.
     widget: window_widget.Widget = .{},
+    /// `notify::is-active`, told to the app (`App.activeNoticed`).
+    active_signal: c_ulong = 0,
 
     pub fn create(app: *App, options: Options) !*Window {
         const g = &gtk.api;
@@ -118,6 +120,8 @@ pub const Window = struct {
         // clicks through (`window_widget.zig`): before it is realized too.
         window_widget.setup(self, win, options);
         gtk.connect(win, "destroy", @ptrCast(&onDestroy), self);
+        // The app's activity follows its windows' focus (`App.Options.on_active`).
+        self.active_signal = g.g_signal_connect_data(win, "notify::is-active", @ptrCast(&onActive), app, null, 0);
         if (gtk.v4) {
             gtk.connect(win, "close-request", @ptrCast(&onCloseRequest), self);
         } else {
@@ -223,6 +227,11 @@ pub const Window = struct {
         return true;
     }
 
+    fn onActive(_: *gtk.Widget, _: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+        const app: *App = @ptrCast(@alignCast(data));
+        app.activeNoticed();
+    }
+
     fn onDestroy(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
         const self: *Window = @ptrCast(@alignCast(data));
         self.finish();
@@ -232,6 +241,9 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        // Nothing more of this window's focus reaches the app.
+        if (self.active_signal != 0) if (self.gtkwindow) |win| gtk.api.g_signal_handler_disconnect(win, self.active_signal);
+        self.active_signal = 0;
         self.drag.detach();
         window_widget.detach(self);
         // GTK 4 has already let go of the buttons: `on_close` may still call
