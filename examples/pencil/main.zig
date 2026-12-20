@@ -82,7 +82,8 @@ const Pad = struct {
         // The release frame still carries the stroke's last samples.
         if ((it.pressed or s.drawing) and pen_ok) {
             if (it.pressed and !s.drawing and !s.eraser) s.begin();
-            if (in.pen == null) {
+            // Only a held finger adds its point: a cancelled one is parked off-screen.
+            if (in.pen == null and it.pressed) {
                 const at: ui.Point = .{ .x = in.mouse.x - origin.x, .y = in.mouse.y - origin.y };
                 if (s.eraser) s.erase(at, 12) else s.add(at, width(null));
             }
