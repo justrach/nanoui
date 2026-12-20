@@ -4,12 +4,15 @@
 //! are GTK 3's.
 const std = @import("std");
 const gtk = @import("gtk.zig");
+const titlebar = @import("titlebar.zig");
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
 const Page = @import("../page_webkitgtk.zig").Page;
 const page_request = @import("../page_request.zig");
 const window_types = @import("../window_types.zig");
 const ui = @import("../ui/ui.zig");
+const window_widget = @import("window_widget.zig");
+const widget_model = @import("widget_model.zig");
 
 pub const Asset = window_types.Asset;
 pub const PageOptions = window_types.PageOptions;
@@ -20,6 +23,7 @@ pub const PageDropPhase = window_types.PageDropPhase;
 pub const PageDropOffer = window_types.PageDropOffer;
 pub const PageDropEvent = window_types.PageDropEvent;
 pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageFileDrag = window_types.PageFileDrag;
 pub const PageDownloadRequest = window_types.PageDownloadRequest;
 pub const PageDownloadStatus = window_types.PageDownloadStatus;
 pub const PageDownloadResult = window_types.PageDownloadResult;
@@ -57,6 +61,10 @@ pub const Window = struct {
     height: f64 = 0,
     theme: ?ui.Theme = null,
     title_bar: TitleBar = .default,
+    /// Empty space in the app's title bar also moves the decorated window.
+    title_band: bool = false,
+    controls: ?titlebar.Controls = null,
+    drag: @import("window_drag.zig").Drag = .{},
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     closed: bool = false,
@@ -65,6 +73,10 @@ pub const Window = struct {
     title: [256:0]u8 = @splat(0),
     /// The layer-shell namespace, kept alive for the surface's lifetime.
     layer_namespace: [128:0]u8 = @splat(0),
+    /// Above others, on every workspace, letting clicks through.
+    widget: window_widget.Widget = .{},
+    /// `notify::is-active`, told to the app (`App.activeNoticed`).
+    active_signal: c_ulong = 0,
 
     pub fn create(app: *App, options: Options) !*Window {
         const g = &gtk.api;
@@ -77,8 +89,9 @@ pub const Window = struct {
             .view => |v| self.view = v,
         }
         // A layer surface's library must be in the global scope before GTK 4
-        // is loaded (`gtk.layerShellLib`), so say it before GTK comes up.
-        if (options.layer_shell != null) gtk.wants_layer_shell = true;
+        // is loaded (`gtk.layerShellLib`), so say it before GTK comes up. An
+        // overlay may become one on Wayland (`widget_model.wantsLayer`).
+        if (options.layer_shell != null or widget_model.wantsLayer(.of(options))) gtk.wants_layer_shell = true;
         try app.startGtk(page_options != null);
         if (!app.gui) return self;
         const win = if (gtk.v4) gtk.v4api.gtk_window_new() else gtk.v3.gtk_window_new(0);
@@ -102,14 +115,13 @@ pub const Window = struct {
         if (options.transparent and !options.decorations) self.transparent = @import("transparent.zig").setup(win);
         // Before it is realized too, and only then: the surface is a layer
         // of the desktop, and can't become one after it's on screen.
-        if (options.layer_shell) |ls| self.setupLayerShell(win, ls);
-        // Out of the taskbar and the pager. GTK 4 dropped both hints (on
-        // Wayland, a window can't ask), so there it is a no-op.
-        if (options.skip_taskbar and !gtk.v4) {
-            gtk.v3.gtk_window_set_skip_taskbar_hint(win, 1);
-            gtk.v3.gtk_window_set_skip_pager_hint(win, 1);
-        }
+        if (options.layer_shell) |ls| self.widget.layer = self.setupLayerShell(win, ls, false);
+        // Above others, on every workspace, out of the taskbar, letting
+        // clicks through (`window_widget.zig`): before it is realized too.
+        window_widget.setup(self, win, options);
         gtk.connect(win, "destroy", @ptrCast(&onDestroy), self);
+        // The app's activity follows its windows' focus (`App.Options.on_active`).
+        self.active_signal = g.g_signal_connect_data(win, "notify::is-active", @ptrCast(&onActive), app, null, 0);
         if (gtk.v4) {
             gtk.connect(win, "close-request", @ptrCast(&onCloseRequest), self);
         } else {
@@ -120,7 +132,6 @@ pub const Window = struct {
         if (page_options) |p| {
             if (Page.create(self, p)) |made| {
                 self.page = made;
-                if (gtk.v4) gtk.v4api.gtk_window_set_child(win, made.view) else gtk.v3.gtk_container_add(win, made.view);
             } else |err| switch (err) {
                 error.WebKitMissing => {
                     std.log.warn("nanoui: no WebKitGTK for this window: showing a notice instead", .{});
@@ -129,9 +140,18 @@ pub const Window = struct {
                 else => return err,
             }
         }
-        if (self.view) |v| self.surface = try Surface.create(self, v, options.theme);
+        if (self.view) |v| self.surface = try Surface.create(self, titlebar.wrap(self, v), options.theme);
+        const child = if (self.page) |p| p.view else self.surface.?.area;
+        self.drag.attach(self, child);
+        self.title_band = options.decorations and options.title_bar == .hidden and options.layer_shell == null;
+        if (self.title_band) titlebar.hide(win);
+        if (self.title_band and !options.hide_caption_buttons) {
+            self.controls = .{};
+            self.controls.?.attach(self, child);
+        } else if (gtk.v4) {
+            gtk.v4api.gtk_window_set_child(win, child);
+        } else gtk.v3.gtk_container_add(win, child);
         if (options.x != null and options.y != null) self.setPosition(options.x.?, options.y.?) else self.center();
-        if (options.always_on_top) self.setAlwaysOnTop(true);
         if (options.opacity < 1) self.setOpacity(options.opacity);
         if (!app.flags.hidden and options.visible) self.show();
         return self;
@@ -140,20 +160,22 @@ pub const Window = struct {
     /// Turns `win` into a Wayland layer surface, before anything realizes it:
     /// a panel or launcher of the desktop rather than a window among windows.
     /// Only where gtk4-layer-shell and the protocol are there; else the
-    /// window stays ordinary, and a warning says what was missing.
-    fn setupLayerShell(self: *Window, win: *gtk.Widget, ls: window_types.LayerShell) void {
+    /// window stays ordinary, and a warning says what was missing (unless
+    /// `quiet`: an overlay that would have been one, which says it itself).
+    /// Whether it became one.
+    pub fn setupLayerShell(self: *Window, win: *gtk.Widget, ls: window_types.LayerShell, quiet: bool) bool {
         if (!gtk.v4) {
-            std.log.warn("nanoui: layer_shell needs GTK 4 and gtk4-layer-shell; this window is ordinary", .{});
-            return;
+            if (!quiet) std.log.warn("nanoui: layer_shell needs GTK 4 and gtk4-layer-shell; this window is ordinary", .{});
+            return false;
         }
         if (!gtk.loadLayerShell()) {
-            std.log.warn("nanoui: no gtk4-layer-shell here; this window is ordinary", .{});
-            return;
+            if (!quiet) std.log.warn("nanoui: no gtk4-layer-shell here; this window is ordinary", .{});
+            return false;
         }
         const l = &gtk.layer_shell;
         if (l.gtk_layer_is_supported() == 0) {
-            std.log.warn("nanoui: no layer-shell protocol on this session (Wayland only); this window is ordinary", .{});
-            return;
+            if (!quiet) std.log.warn("nanoui: no layer-shell protocol on this session (Wayland only); this window is ordinary", .{});
+            return false;
         }
         const n = @min(ls.namespace.len, self.layer_namespace.len - 1);
         @memcpy(self.layer_namespace[0..n], ls.namespace[0..n]);
@@ -182,6 +204,7 @@ pub const Window = struct {
             .exclusive => gtk.keyboard_exclusive,
             .on_demand => gtk.keyboard_on_demand,
         });
+        return true;
     }
 
     fn onCloseRequest(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) c_int {
@@ -194,8 +217,19 @@ pub const Window = struct {
     }
 
     fn canClose(self: *Window) bool {
+        // Clipboard reads and dialogs may run a nested GTK loop. Keep the
+        // view and its context alive until the frame has returned.
+        if (self.surface) |s| if (s.in_frame) {
+            s.close_pending = true;
+            return false;
+        };
         if (self.should_close) |callback| return callback.func(callback.ctx, self);
         return true;
+    }
+
+    fn onActive(_: *gtk.Widget, _: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+        const app: *App = @ptrCast(@alignCast(data));
+        app.activeNoticed();
     }
 
     fn onDestroy(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
@@ -207,6 +241,15 @@ pub const Window = struct {
     fn finish(self: *Window) void {
         if (self.closed) return;
         self.closed = true;
+        // Nothing more of this window's focus reaches the app.
+        if (self.active_signal != 0) if (self.gtkwindow) |win| gtk.api.g_signal_handler_disconnect(win, self.active_signal);
+        self.active_signal = 0;
+        self.drag.detach();
+        window_widget.detach(self);
+        // GTK 4 has already let go of the buttons: `on_close` may still call
+        // `setResizable` or `setFullScreen`, which must not reach them.
+        if (self.controls) |*controls| controls.stop();
+        self.controls = null;
         @import("window_timer.zig").close(self);
         self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
@@ -307,11 +350,20 @@ pub const Window = struct {
     pub fn setResizable(self: *Window, on: bool) void {
         const win = self.gtkwindow orelse return;
         gtk.api.gtk_window_set_resizable(win, @intFromBool(on));
+        if (self.controls) |*controls| controls.update(self);
     }
 
+    /// Kept above other windows: GTK 3's keep-above, or on X11 under GTK 4
+    /// the EWMH state GTK 4 dropped (`window_widget.zig`). Wayland can't
+    /// ask, except as a layer surface, which is above already.
     pub fn setAlwaysOnTop(self: *Window, on: bool) void {
-        const win = self.gtkwindow orelse return;
-        if (!gtk.v4) gtk.v3.gtk_window_set_keep_above(win, @intFromBool(on));
+        window_widget.setAbove(self, on);
+    }
+
+    /// Clicks and the pointer pass through the window to what is behind
+    /// it (an empty input region), on X11 and Wayland alike.
+    pub fn setIgnoresMouse(self: *Window, on: bool) void {
+        window_widget.setClickThrough(self, on);
     }
 
     /// Windows 11's materials are the DWM's; GTK has no counterpart, so this
@@ -341,12 +393,13 @@ pub const Window = struct {
     pub fn setFullScreen(self: *Window, on: bool) void {
         self.full_screen = on;
         const win = self.gtkwindow orelse return;
+        if (self.controls) |*controls| controls.update(self);
         if (on) gtk.api.gtk_window_fullscreen(win) else gtk.api.gtk_window_unfullscreen(win);
     }
 
     pub fn show(self: *Window) void {
         const win = self.gtkwindow orelse return;
-        if (gtk.v4) gtk.v4api.gtk_widget_set_visible(win, 1) else gtk.v3.gtk_widget_show_all(win);
+        if (gtk.v4) gtk.api.gtk_widget_set_visible(win, 1) else gtk.v3.gtk_widget_show_all(win);
         gtk.api.gtk_window_present(win);
         if (self.surface) |s| gtk.api.gtk_widget_grab_focus(s.area);
         if (self.page) |p| gtk.api.gtk_widget_grab_focus(p.view);
@@ -354,7 +407,7 @@ pub const Window = struct {
 
     pub fn hide(self: *Window) void {
         const win = self.gtkwindow orelse return;
-        if (gtk.v4) gtk.v4api.gtk_widget_set_visible(win, 0) else gtk.v3.gtk_widget_hide(win);
+        gtk.api.gtk_widget_set_visible(win, 0);
     }
 
     /// Popovers are macOS's: none hides itself here.
@@ -399,6 +452,18 @@ pub const Window = struct {
     pub fn loadPageRequest(self: *Window, req: PageRequest) page_request.Error!void {
         const p = self.page orelse return error.NoPage;
         return p.loadRequest(req);
+    }
+
+    /// The current press of this window's opted-in page. UI thread only.
+    pub fn pageFileDragGesture(self: *const Window) ?window_types.PageFileDrag.Gesture {
+        const p = self.page orelse return null;
+        return p.fileDragGesture();
+    }
+
+    /// Starts a copy-only page file drag. UI thread only.
+    pub fn startPageFileDrag(self: *Window, offer: window_types.PageFileDrag) !void {
+        const p = self.page orelse return error.NoPage;
+        try p.startFileDrag(offer);
     }
 
     /// Shows entry `i` of `PageOptions.pages` (the bar's buttons).

@@ -14,6 +14,10 @@ pub const Class = struct {
     negate: bool,
     /// Membership for ASCII, after negation.
     ascii: [2]u64,
+    /// When `negate` is true and the positive set is a single ASCII unit (`[^c]`), that byte.
+    excluded_ascii: ?u8 = null,
+    /// When `negate` is true and the positive set is two ASCII units (`[^ab]`), those bytes.
+    excluded_pair: ?[2]u8 = null,
 };
 
 pub const Inst = union(enum) {
@@ -68,6 +72,10 @@ pub const Program = struct {
     must_consume: bool = false,
     /// When every match must begin at `.line_start` (`^`).
     anchored: bool = false,
+    /// Required ASCII substring literal along the spine (empty if none).
+    req_ascii: []const u8 = &.{},
+    /// Maximum prefix code units before `req_ascii` (null if unbounded).
+    req_max_prefix: ?u32 = null,
     arena: std.heap.ArenaAllocator,
     refs: u32 = 1,
 
@@ -162,12 +170,29 @@ const C = struct {
                 ascii[x >> 6] |= @as(u64, 1) << @intCast(x & 63);
             }
         }
+        var excluded_ascii: ?u8 = null;
+        var excluded_pair: ?[2]u8 = null;
         if (set.negate) {
             ascii[0] = ~ascii[0];
             ascii[1] = ~ascii[1];
+            if (merged.items.len == 1 and merged.items[0].hi < 128) {
+                if (merged.items[0].lo == merged.items[0].hi) {
+                    excluded_ascii = @intCast(merged.items[0].lo);
+                } else if (merged.items[0].hi == merged.items[0].lo + 1) {
+                    excluded_pair = .{ @intCast(merged.items[0].lo), @intCast(merged.items[0].hi) };
+                }
+            } else if (merged.items.len == 2 and merged.items[0].lo == merged.items[0].hi and merged.items[1].lo == merged.items[1].hi and merged.items[1].hi < 128) {
+                excluded_pair = .{ @intCast(merged.items[0].lo), @intCast(merged.items[1].lo) };
+            }
         }
         const i: u32 = @intCast(c.classes.items.len);
-        try c.classes.append(c.a, .{ .ranges = merged.items, .negate = set.negate, .ascii = ascii });
+        try c.classes.append(c.a, .{
+            .ranges = merged.items,
+            .negate = set.negate,
+            .ascii = ascii,
+            .excluded_ascii = excluded_ascii,
+            .excluded_pair = excluded_pair,
+        });
         return i;
     }
 
@@ -187,7 +212,13 @@ const C = struct {
             .any => _ = try c.emit(if (c.dot_all) .any_nl else .any),
             .class => |set| {
                 const i = try c.addClass(set);
-                _ = try c.emit(.{ .class = i });
+                const cl = &c.classes.items[i];
+                const max_cp: u32 = if (c.unicode_mode) 0x10FFFF else 0xFFFF;
+                if (!cl.negate and cl.ranges.len == 1 and cl.ranges[0].lo == 0 and cl.ranges[0].hi >= max_cp) {
+                    _ = try c.emit(.any_nl);
+                } else {
+                    _ = try c.emit(.{ .class = i });
+                }
             },
             .seq => |list| {
                 if (c.backward) {
@@ -342,6 +373,11 @@ fn singleInstLead(inst: Inst, classes: []const Class, out: *LeadSet) bool {
             out.ascii[1] = ~@as(u64, 0);
             out.non_ascii = true;
         },
+        .any_nl => {
+            out.ascii[0] = ~@as(u64, 0);
+            out.ascii[1] = ~@as(u64, 0);
+            out.non_ascii = true;
+        },
         else => return false,
     }
     return true;
@@ -362,7 +398,7 @@ fn instLeadSet(insts: []const Inst, classes: []const Class, pc: u32, depth: u8, 
                 i = t;
             },
             .look => |l| i = l.end,
-            .char, .char2, .class, .any => return singleInstLead(insts[i], classes, out),
+            .char, .char2, .class, .any, .any_nl => return singleInstLead(insts[i], classes, out),
             .single_loop => |l| {
                 if (i + 1 >= insts.len) return false;
                 if (l.min >= 1) return singleInstLead(insts[i + 1], classes, out);
@@ -505,6 +541,7 @@ pub fn compile(gpa: Allocator, pattern: []const u32, flags: rp.Flags) Allocator.
             lead_ascii = lead.ascii;
         }
     }
+    const req = try @import("regexp_lit.zig").extract(a, root, flags, umode);
     const prog = try gpa.create(Program);
     prog.* = .{
         .insts = c.insts.items,
@@ -520,6 +557,8 @@ pub fn compile(gpa: Allocator, pattern: []const u32, flags: rp.Flags) Allocator.
         .lead_non_ascii = lead.non_ascii,
         .must_consume = has_lead,
         .anchored = instAnchored(c.insts.items, 0, 0),
+        .req_ascii = req.ascii,
+        .req_max_prefix = req.max_prefix,
         .arena = arena,
     };
     return .{ .program = prog };

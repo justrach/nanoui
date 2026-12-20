@@ -40,7 +40,8 @@ const RecordedReq = struct {
     }
 };
 
-const LoopbackServer = struct {
+/// A web server on this machine. `/posted` is 204; `/slow` never answers.
+pub const LoopbackServer = struct {
     const Response = struct {
         redirect_to: ?[]const u8 = null,
         body: []const u8 = "<!doctype html><html><body>ok</body></html>",
@@ -58,7 +59,7 @@ const LoopbackServer = struct {
     workers: std.ArrayList(std.Thread) = .empty,
     thread: ?std.Thread = null,
 
-    fn init(gpa: std.mem.Allocator, io: std.Io, response: Response) !*LoopbackServer {
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, response: Response) !*LoopbackServer {
         const s = try gpa.create(LoopbackServer);
         errdefer gpa.destroy(s);
         var addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -74,7 +75,7 @@ const LoopbackServer = struct {
         return s;
     }
 
-    fn deinit(self: *LoopbackServer) void {
+    pub fn deinit(self: *LoopbackServer) void {
         self.stop.store(true, .release);
         var wake_addr: std.Io.net.IpAddress = .{ .ip4 = .loopback(self.port) };
         if (wake_addr.connect(self.io, .{ .mode = .stream })) |st| {
@@ -93,10 +94,19 @@ const LoopbackServer = struct {
         self.gpa.destroy(self);
     }
 
-    fn count(self: *LoopbackServer) usize {
+    pub fn count(self: *LoopbackServer) usize {
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
         return self.reqs.items.len;
+    }
+
+    pub fn hasPath(self: *LoopbackServer, suffix: []const u8) bool {
+        self.mu.lockUncancelable(self.io);
+        defer self.mu.unlock(self.io);
+        for (self.reqs.items) |r| {
+            if (std.mem.indexOf(u8, r.path(), suffix) != null) return true;
+        }
+        return false;
     }
 
     fn getCopy(self: *LoopbackServer, idx: usize) ?[]u8 {
@@ -163,8 +173,19 @@ const LoopbackServer = struct {
             self.mu.unlock(self.io);
         }
 
+        if (std.mem.eql(u8, req_path, "/slow")) {
+            // Until the page gives up, or `deinit` shuts the connection.
+            var vecs = [1][]u8{&buf};
+            while ((stream.readWithControl(self.io, &vecs, &.{}) catch return).data_len > 0) {}
+            return;
+        }
         var wbuf: [1024]u8 = undefined;
         var w = stream.writer(self.io, &wbuf);
+        if (std.mem.eql(u8, req_path, "/posted")) {
+            w.interface.writeAll("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
+            w.interface.flush() catch {};
+            return;
+        }
         if (std.mem.startsWith(u8, req_path, "/redir")) {
             if (self.response.redirect_to) |loc| {
                 w.interface.print("HTTP/1.1 302 Found\r\nLocation: {s}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{loc}) catch return;
@@ -186,7 +207,7 @@ fn pumpUntilCount(srv: *LoopbackServer, expected: usize, timeout_s: f64) !void {
     }
 }
 
-fn freeApp(app: *App) void {
+pub fn freeApp(app: *App) void {
     if (mac) {
         while (app.windows.items.len > 0) app.windows.items[app.windows.items.len - 1].close();
         platform.runFor(0.05);
@@ -200,7 +221,7 @@ fn freeApp(app: *App) void {
     }
 }
 
-fn makeHiddenApp(gpa: std.mem.Allocator) !*App {
+pub fn makeHiddenApp(gpa: std.mem.Allocator) !*App {
     if (mac) {
         const objc = @import("objc.zig");
         const app = try gpa.create(App);
@@ -457,4 +478,8 @@ test "WKWebView reports the sending URL for main frame and cross-origin iframe c
     const req = child.getCopy(0) orelse return error.MissingChildRequest;
     defer gpa.free(req);
     try testing.expectEqual(@as(?[]const u8, null), (RecordedReq{ .raw = req }).headerValue("x-test-scope"));
+}
+
+test {
+    _ = @import("tests_page_ipc.zig");
 }

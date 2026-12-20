@@ -1,6 +1,7 @@
 //! JSON.stringify (replacer, indent, toJSON, cycle errors) and string quoting.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vm_mod = @import("vm.zig");
 const Vm = vm_mod.Vm;
 const Error = vm_mod.Error;
@@ -17,18 +18,34 @@ const JSString = str.JSString;
 const calls = @import("interp_call.zig");
 const arr = @import("b_array.zig");
 
+inline fn jsonSpecialMask(w: u64) u64 {
+    const ones: u64 = 0x0101_0101_0101_0101;
+    const highs: u64 = 0x8080_8080_8080_8080;
+    const qx = w ^ (ones * '"');
+    const bx = w ^ (ones * '\\');
+    return ((w -% (ones * 0x20)) & ~w & highs) | ((qx -% ones) & ~qx & highs) | ((bx -% ones) & ~bx & highs);
+}
+
+inline fn isCleanAscii(bytes: []const u8) bool {
+    var i: usize = 0;
+    if (comptime builtin.cpu.arch.endian() == .little) {
+        while (i + 8 <= bytes.len) : (i += 8) {
+            const w = @as(*align(1) const u64, @ptrCast(bytes.ptr + i)).*;
+            if (jsonSpecialMask(w) != 0) return false;
+        }
+    }
+    while (i < bytes.len) : (i += 1) {
+        const c = bytes[i];
+        if (c < 0x20 or c == '"' or c == '\\') return false;
+    }
+    return true;
+}
+
 /// Appends s as a JSON string, escaped; lone surrogates become \uXXXX.
 pub fn quote(vm: *Vm, b: *str.Builder, s: *JSString) Error!void {
     if (s.is_ascii and !s.is_rope) {
         const fast = s.ptr[0..s.byte_len];
-        var clean = true;
-        for (fast) |c| {
-            if (c < 0x20 or c == '"' or c == '\\') {
-                clean = false;
-                break;
-            }
-        }
-        if (clean) {
+        if (isCleanAscii(fast)) {
             try b.byte('"');
             try b.bytes(fast);
             try b.byte('"');
@@ -40,6 +57,16 @@ pub fn quote(vm: *Vm, b: *str.Builder, s: *JSString) Error!void {
     var i: usize = 0;
     var run: usize = 0;
     while (i < t.len) {
+        if (comptime builtin.cpu.arch.endian() == .little) {
+            const highs: u64 = 0x8080_8080_8080_8080;
+            while (i + 8 <= t.len) {
+                const w = @as(*align(1) const u64, @ptrCast(t.ptr + i)).*;
+                if ((w & highs) == 0 and jsonSpecialMask(w) == 0) {
+                    i += 8;
+                } else break;
+            }
+            if (i >= t.len) break;
+        }
         const c = t[i];
         var esc: ?[]const u8 = null;
         var lone: ?u32 = null;
@@ -156,12 +183,12 @@ const Stringifier = struct {
             if (x == o) return s.vm.throwError(.TypeError, "Converting circular structure to JSON");
         }
         try s.stack.append(s.vm.gpa, o);
-        try s.indent.appendSlice(s.vm.gpa, s.gap);
+        if (s.gap.len != 0) try s.indent.appendSlice(s.vm.gpa, s.gap);
     }
 
     fn leave(s: *Stringifier) void {
         _ = s.stack.pop();
-        s.indent.items.len -= s.gap.len;
+        if (s.gap.len != 0) s.indent.items.len -= s.gap.len;
     }
 
     fn newline(s: *Stringifier) Error!void {
@@ -220,9 +247,15 @@ const Stringifier = struct {
                 const rollback = s.b.buf.items.len;
                 if (any) try s.b.byte(',');
                 try s.newline();
-                try quote(vm, &s.b, k.atom());
-                try s.b.byte(':');
-                if (s.gap.len != 0) try s.b.byte(' ');
+                const ks = k.atom();
+                if (ks.is_ascii and !ks.is_rope and isCleanAscii(ks.ptr[0..ks.byte_len])) {
+                    try s.b.byte('"');
+                    try s.b.bytes(ks.ptr[0..ks.byte_len]);
+                    try s.b.bytes(if (s.gap.len != 0) "\": " else "\":");
+                } else {
+                    try quote(vm, &s.b, ks);
+                    try s.b.bytes(if (s.gap.len != 0) ": " else ":");
+                }
                 if (try s.property(o, k, v)) {
                     any = true;
                 } else {

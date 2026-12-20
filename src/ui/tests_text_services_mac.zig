@@ -386,3 +386,49 @@ test "macOS Slice 3: NSWritingToolsCoordinator attaches, switches on password fo
     });
     try testing.expectEqual(@as(usize, 0), pw_cap.count);
 }
+
+test "macOS spelling: every misspelled word of a field that asks, after an emoji too, checked once for each text" {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var env: std.process.Environ.Map = .init(testing.allocator);
+    defer env.deinit();
+    const app = try hiddenApp(&arena, &env);
+    defer app.destroy();
+
+    const Field = struct {
+        buf: ui.TextBuffer = .{},
+        spelling: bool = false,
+        fn view(f: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &f.buf, .{ .spelling = f.spelling });
+        }
+    };
+    var field: Field = .{};
+    defer field.buf.deinit();
+    const text = "teh 👋 fox speling";
+    field.buf.set(text);
+    field.buf.focus();
+    const win = try app.newWindow(.{ .title = "SpellingTest", .width = 400, .height = 100, .visible = false, .content = .{ .view = .init(&field, Field.view) } });
+    const s = win.surface.?;
+    s.frame();
+
+    // Not asked: not checked.
+    try testing.expect(!s.ctx.spellings.set);
+    try testing.expectEqual(@as(usize, 0), s.ctx.focused_text.?.misspellings.len);
+
+    var found: [4]ts.ByteRange = undefined;
+    const n = services_mac.misspelled(s, s.ctx.focused_text.?, "en", &found);
+    try testing.expectEqual(@as(usize, 2), n);
+    try testing.expectEqualStrings("teh", text[found[0].start..found[0].end]);
+    try testing.expectEqualStrings("speling", text[found[1].start..found[1].end]);
+
+    // Asked: checked after the frame, in the person's own language.
+    field.spelling = true;
+    s.frame();
+    try testing.expect(s.ctx.spellings.has(s.ctx.focused_text.?.id, text));
+    const count = s.ctx.spellings.count;
+    if (count > 0) try testing.expectEqual(@as(?f32, 0), s.ctx.frame_in);
+    s.frame();
+    try testing.expectEqual(count, s.ctx.focused_text.?.misspellings.len);
+}

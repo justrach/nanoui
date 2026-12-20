@@ -211,7 +211,7 @@ pub const IC = struct {
 
     pub inline fn protoHashBase(sh: *const Shape) usize {
         const p = @intFromPtr(sh);
-        const x = p ^ (p >> 3);
+        const x = p ^ (p >> 6);
         return ((x >> 4) & 7) << 1;
     }
 
@@ -219,13 +219,16 @@ pub const IC = struct {
     shape: ?*Shape = null,
     holder: ?*Object = null,
     holder_shape: ?*Shape = null,
+    ns_env: ?*heap.Env = null,
     slot: u32 = 0,
     epoch: u32 = 0,
+    css_prop: u16 = 0xFFFF,
     is_accessor: bool = false,
     is_transition: bool = false,
     is_str_len: bool = false,
     fast_own_data: bool = false,
     fast_proto_data: bool = false,
+    is_mod_ns: bool = false,
     proto_idx: u8 = 0,
     own_idx: u8 = 0,
     own_slots: [own_poly_cap]u32 = @splat(0),
@@ -238,6 +241,9 @@ pub const CatchEntry = struct { bc_pc: u32, word_off: u32 };
 pub const JitCacheSlot = struct {
     jit_fn: ?*const anyopaque = null,
     catch_map: []CatchEntry = &.{},
+    resume_map: []CatchEntry = &.{},
+    hot_count: u16 = 0,
+    jit_disabled: bool = false,
 };
 
 pub const Source = struct {
@@ -313,11 +319,14 @@ pub const FuncProto = struct {
     is_method: bool,
     needs_args: bool = false,
     has_loop: bool = false,
+    is_once: bool = false,
     borrowed_code: bool = false,
     module: ?*module.Module = null,
     jit_fn: ?*const anyopaque = null,
     jit_fast_fn: ?*const anyopaque = null,
+    jit_ctor_fast_fn: ?*const anyopaque = null,
     catch_map: []CatchEntry = &.{},
+    resume_map: []CatchEntry = &.{},
     jit_cache_slot: ?*JitCacheSlot = null,
     hot_count: u16 = 0,
     jit_disabled: bool = false,
@@ -331,12 +340,21 @@ pub const FuncProto = struct {
         return null;
     }
 
+    pub inline fn findResumeWord(p: *const FuncProto, bc_pc: u32) ?u32 {
+        for (p.resume_map) |re| {
+            if (re.bc_pc == bc_pc) return re.word_off;
+        }
+        return null;
+    }
+
     pub inline fn setJitFn(p: *FuncProto, jfn: ?*const anyopaque) void {
         p.jit_fn = jfn;
-        p.jit_fast_fn = if (jfn != null and !p.is_class_ctor and p.nlocals <= 256)
+        const fast: ?*const anyopaque = if (jfn != null and !p.is_generator and !p.is_async)
             @ptrFromInt(@intFromPtr(jfn.?) + fast_entry_words * @sizeOf(u32))
         else
             null;
+        p.jit_ctor_fast_fn = fast;
+        p.jit_fast_fn = if (p.is_class_ctor) null else fast;
     }
 
     pub fn trace(p: *FuncProto, m: *heap.Marker) void {
@@ -355,16 +373,19 @@ pub const FuncProto = struct {
         for (p.ics) |*ic| {
             const dead = (if (ic.shape) |s| !s.cell.marked else false) or
                 (if (ic.holder) |h| !h.cell.marked else false) or
-                (if (ic.holder_shape) |hs| !hs.cell.marked else false);
+                (if (ic.holder_shape) |hs| !hs.cell.marked else false) or
+                (if (ic.ns_env) |ne| !ne.cell.marked else false);
             if (dead) {
                 ic.shape = null;
                 ic.holder = null;
                 ic.holder_shape = null;
+                ic.ns_env = null;
                 ic.epoch = 0;
                 ic.is_accessor = false;
                 ic.is_transition = false;
                 ic.fast_own_data = false;
                 ic.fast_proto_data = false;
+                ic.is_mod_ns = false;
                 ic.proto_idx = 0;
                 ic.proto_shapes = @splat(null);
             } else {
@@ -387,6 +408,7 @@ pub const FuncProto = struct {
             gpa.free(p.code);
             gpa.free(p.lines);
             if (p.catch_map.len > 0) gpa.free(p.catch_map);
+            if (p.resume_map.len > 0) gpa.free(p.resume_map);
         }
         gpa.free(p.constants);
         gpa.free(p.protos);

@@ -34,6 +34,7 @@ pub const Face = struct {
     asked_at_ms: i64 = 0,
     /// The later a rule, the earlier it is looked in among equals.
     order: u32 = 0,
+    content_hash: u64 = 0,
 
     pub const State = enum { idle, loading, here, failed };
 };
@@ -47,7 +48,13 @@ pub const Faces = struct {
     checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
     /// One came or went since text was last measured.
     changed: bool = false,
+    has_idle: bool = false,
+    has_idle_ascii: bool = false,
+    state_sig: u64 = 0x9e3779b97f4a7c15,
+    ascii_cache: [16]AsciiSlot = @splat(.{}),
     scope: []const u8 = "",
+
+    pub const AsciiSlot = struct { key: u64 = 0, bits: [2]u64 = .{ 0, 0 } };
 
     pub fn deinit(f: *Faces, gpa: Allocator) void {
         if (f.scope.len > 0) ui.unregisterFontFamilies(f.scope);
@@ -77,6 +84,7 @@ fn probe(ctx: *anyopaque, family: []const u8, size: f32, weight: u16, italic: bo
 /// Reads the `@font-face` rules of new sheets.
 pub fn sync(p: *Page, sheets: []const *const css.Sheet) void {
     const faces = &p.faces;
+    var added = false;
     for (sheets) |s| for (s.font_faces) |rule| {
         const gop = faces.seen.getOrPut(p.gpa, rule.decls) catch continue;
         if (gop.found_existing) continue;
@@ -84,6 +92,7 @@ pub fn sync(p: *Page, sheets: []const *const css.Sheet) void {
         const f = face orelse continue;
         f.order = @intCast(faces.list.items.len);
         faces.list.append(p.gpa, f) catch continue;
+        added = true;
         // Known before its file comes: CSS chooses among all a family's faces.
         ui.registerFontFace(p.gpa, .{
             .family = f.family,
@@ -95,6 +104,7 @@ pub fn sync(p: *Page, sheets: []const *const css.Sheet) void {
             .order = f.order,
         }) catch {};
     };
+    if (added) refreshHasIdle(faces);
 }
 
 fn parse(a: Allocator, d: *const css.Declarations, scope: []const u8) Allocator.Error!?*Face {
@@ -156,7 +166,7 @@ fn parseItalic(t: []const Token) bool {
 
 fn stretchWord(w: []const u8) ?u16 {
     const m = std.StaticStringMap(u16).initComptime(.{
-        .{ "ultra-condensed", 50 }, .{ "extra-condensed", 62 }, .{ "condensed", 75 },     .{ "semi-condensed", 87 }, .{ "normal", 100 },
+        .{ "ultra-condensed", 50 }, .{ "extra-condensed", 62 }, .{ "condensed", 75 },       .{ "semi-condensed", 87 },  .{ "normal", 100 },
         .{ "semi-expanded", 112 },  .{ "expanded", 125 },       .{ "extra-expanded", 150 }, .{ "ultra-expanded", 200 },
     });
     var buf: [16]u8 = undefined;
@@ -288,27 +298,87 @@ fn nowMs() i64 {
     return @intCast(@divTrunc(std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io()).nanoseconds, std.time.ns_per_ms));
 }
 
+fn recomputeStateSig(faces: *Faces) void {
+    if (faces.list.items.len == 0) {
+        faces.state_sig = 0x9e3779b97f4a7c15;
+        return;
+    }
+    var h = std.hash.Wyhash.init(0x5745_4246_4f4e_5453);
+    for (faces.list.items) |f| {
+        const fam = if (faces.scope.len > 0 and std.mem.startsWith(u8, f.family, faces.scope))
+            f.family[faces.scope.len..]
+        else
+            f.family;
+        for (fam) |ch| h.update(&.{std.ascii.toLower(ch)});
+        h.update(&.{0});
+        h.update(std.mem.asBytes(&f.weight));
+        h.update(&.{ @intFromBool(f.italic), @backingInt(f.state) });
+        h.update(std.mem.asBytes(&f.stretch));
+        h.update(std.mem.asBytes(&f.order));
+        h.update(std.mem.sliceAsBytes(f.ranges));
+        h.update(std.mem.asBytes(&f.content_hash));
+    }
+    const sig = h.final();
+    faces.state_sig = if (sig == 0) 1 else sig;
+}
+
+fn faceCoversAscii(f: *const Face) bool {
+    if (f.ranges.len == 0) return true;
+    for (f.ranges) |r| if (r[0] <= 0x7f) return true;
+    return false;
+}
+
+fn refreshHasIdle(faces: *Faces) void {
+    var idle = false;
+    var idle_ascii = false;
+    for (faces.list.items) |x| {
+        if (x.state == .idle) {
+            idle = true;
+            if (faceCoversAscii(x)) {
+                idle_ascii = true;
+                break;
+            }
+        }
+    }
+    faces.has_idle = idle;
+    faces.has_idle_ascii = idle_ascii;
+    recomputeStateSig(faces);
+}
+
 /// Asks for the faces `text` in `font` needs, and the one its line's metrics come
 /// from (whichever holds the space, as CSS's first available font).
 pub fn need(p: *Page, c: *ui.Context, font: box.Font, text: []const u8) void {
-    if (p.faces.list.items.len == 0 or !font.isScoped()) return;
-    needOne(p, c, font, ' ');
+    if (!p.faces.has_idle or p.faces.list.items.len == 0 or !font.isScoped()) return;
+    const fk = font.key();
+    const slot = &p.faces.ascii_cache[@as(usize, @truncate(fk)) & 15];
+    if (slot.key != fk) slot.* = .{ .key = fk, .bits = .{ 0, 0 } };
+    needAscii(p, c, font, fk, slot, ' ');
     var i: usize = 0;
     while (i < text.len) {
-        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        const b = text[i];
+        if (b < 0x80) {
+            i += 1;
+            if (b != ' ' and b != '\n' and b != '\t') needAscii(p, c, font, fk, slot, b);
+            continue;
+        }
+        const n = std.unicode.utf8ByteSequenceLength(b) catch 1;
         const cp: u21 = if (i + n <= text.len) std.unicode.utf8Decode(text[i .. i + n]) catch 0xfffd else 0xfffd;
         i += n;
-        if (cp != ' ' and cp != '\n' and cp != '\t') needOne(p, c, font, cp);
+        needOneKey(p, c, font, fk, cp);
     }
 }
 
-fn needOne(p: *Page, c: *ui.Context, font: box.Font, cp: u21) void {
-    var h = std.hash.Wyhash.init(cp);
-    h.update(font.family);
-    h.update(std.mem.asBytes(&font.weight));
-    h.update(std.mem.asBytes(&font.stretch));
-    h.update(&.{@intFromBool(font.italic)});
-    const gop = p.faces.checked.getOrPut(p.gpa, h.final()) catch return;
+inline fn needAscii(p: *Page, c: *ui.Context, font: box.Font, fk: u64, slot: *Faces.AsciiSlot, b: u8) void {
+    const word = b >> 6;
+    const mask = @as(u64, 1) << @intCast(b & 63);
+    if ((slot.bits[word] & mask) != 0) return;
+    slot.bits[word] |= mask;
+    needOneKey(p, c, font, fk, b);
+}
+
+fn needOneKey(p: *Page, c: *ui.Context, font: box.Font, fk: u64, cp: u21) void {
+    const h = fk ^ (@as(u64, cp) *% 0x9e3779b97f4a7c15);
+    const gop = p.faces.checked.getOrPut(p.gpa, h) catch return;
     if (gop.found_existing) return;
     var names = std.mem.splitScalar(u8, font.family, ',');
     while (names.next()) |name| {
@@ -345,6 +415,7 @@ fn declaredCovers(p: *Page, name: []const u8, font: box.Font, cp: u21) bool {
 
 /// Tries the face's next source.
 fn ask(p: *Page, f: *Face) void {
+    defer refreshHasIdle(&p.faces);
     while (f.next_source < f.sources.len) {
         const src = f.sources[f.next_source];
         f.next_source += 1;
@@ -370,7 +441,13 @@ fn ask(p: *Page, f: *Face) void {
 /// Gives nanoui the font and starts over from style. False if it can't be read.
 fn add(p: *Page, f: *Face, bytes: []const u8, local: []const u8) bool {
     ui.fillFontFace(f.family, f.order, bytes, if (local.len > 0) local else null) catch return false;
+    const ch = if (local.len > 0)
+        std.hash.Wyhash.hash(0x4c4f_4341_4c5f_464e, local)
+    else
+        std.hash.Wyhash.hash(0x4259_5445_535f_464e, bytes);
+    f.content_hash = if (ch == 0) 1 else ch;
     f.state = .here;
+    recomputeStateSig(&p.faces);
     fontsChanged(p);
     return true;
 }
@@ -391,7 +468,14 @@ pub fn catchUp(p: *Page, c: *ui.Context) void {
     p.widths.clearRetainingCapacity();
     p.font_metrics.clearRetainingCapacity();
     p.doc.font_epoch +%= 1;
-    p.doc.touchStyle();
+    if (p.engine.font_units_read) {
+        p.doc.touchStyle();
+    } else {
+        p.doc.touchLayout();
+    }
+    p.doc.svg_roots_generation +%= 1;
+    p.doc.svg_dirty = true;
+    p.list_dirty = true;
 }
 
 /// The answer to a font request.
@@ -402,6 +486,7 @@ pub fn arrived(p: *Page, f: *Face, status: u32, body: []const u8) void {
         const late = (f.display == .optional and waited > 100) or (f.display == .fallback and waited > 3000);
         if (late) {
             f.state = .failed;
+            recomputeStateSig(&p.faces);
             return;
         }
         if (add(p, f, body, "")) return;

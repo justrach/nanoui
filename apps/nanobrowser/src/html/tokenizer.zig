@@ -464,19 +464,20 @@ const Run = struct {
     }
 };
 
-/// The input stream's preprocessing: CRLF and CR become LF, into a copy.
+/// The input stream's preprocessing: CRLF and CR become LF, into a copy in `arena`.
 fn normalize(arena: Allocator, source: []const u8) Allocator.Error![]const u8 {
-    const copy = try arena.dupe(u8, source);
-    const first = std.mem.indexOfScalar(u8, copy, '\r') orelse return copy;
+    const first = std.mem.indexOfScalar(u8, source, '\r') orelse return arena.dupe(u8, source);
+    const copy = try arena.alloc(u8, source.len);
+    @memcpy(copy[0..first], source[0..first]);
     var w = first;
     var i = first;
-    while (i < copy.len) : (i += 1) {
-        if (copy[i] == '\r') {
+    while (i < source.len) : (i += 1) {
+        if (source[i] == '\r') {
             copy[w] = '\n';
             w += 1;
-            if (i + 1 < copy.len and copy[i + 1] == '\n') i += 1;
+            if (i + 1 < source.len and source[i + 1] == '\n') i += 1;
         } else {
-            copy[w] = copy[i];
+            copy[w] = source[i];
             w += 1;
         }
     }

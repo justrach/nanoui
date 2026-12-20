@@ -180,10 +180,14 @@ pub fn init(vm: *Vm) Error!void {
     try u.constant(vm, o, "SQRT1_2", Value.fromDouble(m.sqrt1_2));
     try u.constant(vm, o, "SQRT2", Value.fromDouble(m.sqrt2));
     try u.method(vm, o, "abs", 1, unary(fabs));
+    try vm.setPropIntrinsic(o, "abs", .math_abs);
     try u.method(vm, o, "floor", 1, unary(ffloor));
+    try vm.setPropIntrinsic(o, "floor", .math_floor);
     try u.method(vm, o, "ceil", 1, unary(fceil));
+    try vm.setPropIntrinsic(o, "ceil", .math_ceil);
     try u.method(vm, o, "round", 1, unary(jsRound));
     try u.method(vm, o, "trunc", 1, unary(ftrunc));
+    try vm.setPropIntrinsic(o, "trunc", .math_trunc);
     try u.method(vm, o, "sign", 1, unary(jsSign));
     try u.method(vm, o, "sqrt", 1, unary(fsqrt));
     try u.method(vm, o, "cbrt", 1, unary(fcbrt));
@@ -209,7 +213,9 @@ pub fn init(vm: *Vm) Error!void {
     try u.method(vm, o, "atan2", 2, atan2);
     try u.method(vm, o, "pow", 2, pow);
     try u.method(vm, o, "max", 2, maxFn);
+    try vm.setPropIntrinsic(o, "max", .math_max);
     try u.method(vm, o, "min", 2, minFn);
+    try vm.setPropIntrinsic(o, "min", .math_min);
     try u.method(vm, o, "hypot", 2, hypot);
     try u.method(vm, o, "imul", 2, imul);
     try u.method(vm, o, "clz32", 1, clz32);

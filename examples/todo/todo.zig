@@ -176,7 +176,7 @@ pub const Todo = struct {
         const mac = @import("builtin").os.tag == .macos;
         if (mac) c.title_bar_height = 38;
         const safe = c.safe_area;
-        const top = if (mac) @max(safe.top, 28) else safe.top;
+        const top = if (mac) @max(safe.top, 28) else @max(safe.top, c.title_bar_insets.top);
         const root = ui.div(c).sizeFull().clip().bg(canvas);
         defer root.end();
         if (!t.promo.on or t.promo.list) {
@@ -203,7 +203,7 @@ pub const Todo = struct {
     /// floats by the title, over the list as it scrolls under, and opens
     /// a menu of glass.
     fn moreButton(t: *Todo, c: *ui.Context) void {
-        const top = if (@import("builtin").os.tag == .macos) @max(c.safe_area.top, 28) else c.safe_area.top;
+        const top = if (@import("builtin").os.tag == .macos) @max(c.safe_area.top, 28) else @max(c.safe_area.top, c.title_bar_insets.top);
         const at = ui.div(c).absolute().offset(c.size.w - gutter - 44, top + 10).w(44).h(44).center();
         defer at.end();
         const m = kit.iconButton(c, "ellipsis", .{ .glass = true, .pill = true });

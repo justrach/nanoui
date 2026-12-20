@@ -34,7 +34,7 @@ pub fn init(vm: *Vm) Error!void {
     // The roots everything hangs from come first; Function.prototype is itself a function.
     p.object = try objmod.create(vm, null, .object);
     vm.object_root = try shape.rootFor(vm, p.object);
-    const fn_data = try vm.gpa.create(objmod.NativeData);
+    const fn_data = try vm.heap.allocAux(objmod.NativeData);
     fn_data.* = .{ .func = b_function.protoFunction, .name = vm.empty, .arity = 0 };
     p.function = try objmod.create(vm, p.object, .native);
     p.function.payload = .{ .native = fn_data };

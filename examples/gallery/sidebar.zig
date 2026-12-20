@@ -51,7 +51,7 @@ pub fn view(g: anytype, c: *ui.Context) void {
         const head = ui.div(c).row().wFull().h(c.title_bar_height).px(14).itemsCenter();
         defer head.end();
         ui.spacer(c);
-        ui.text(c, "nanoui", .{ .size = 18, .weight = .bold });
+        if (c.title_bar_insets.left + 96 <= width) ui.text(c, "nanoui", .{ .size = 18, .weight = .bold });
     }
     {
         // The rules run edge to edge, so the rest carries the side padding.

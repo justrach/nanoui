@@ -112,6 +112,13 @@ pub fn prepare() !void {
     try window();
 }
 
+/// An owner for main-thread operations that need a window even before
+/// the app opens one (e.g. writing the clipboard).
+pub fn messageWindow() ?w.HWND {
+    window() catch return null;
+    return hwnd;
+}
+
 /// From any thread: `func(ctx)` runs on the main thread soon. False if
 /// the window isn't made yet (`prepare`) or the post failed.
 pub fn post(ctx: ?*anyopaque, func: Handler) bool {

@@ -12,13 +12,18 @@ const http = nanoui.http;
 const Allocator = std.mem.Allocator;
 
 /// Pictures asked for at once: Linux and Windows give each its own thread.
-const max_pictures = 6;
+pub const max_pictures = 6;
 /// The most one response may hold; more is treated as failed by what it was for.
 const net = @import("web/net.zig");
 const web = @import("web/web.zig");
 const webfonts = @import("webfonts.zig");
 const frames = @import("frames.zig");
-const source_pick = @import("web/source_pick.zig");
+const images = @import("loader_images.zig");
+
+pub const sourceOf = images.sourceOf;
+pub const askImage = images.askImage;
+pub const imageComplete = images.imageComplete;
+pub const background = images.background;
 
 const headers = [_]http.Header{
     .{ .name = "User-Agent", .value = page_mod.user_agent },
@@ -142,7 +147,7 @@ const Req = struct {
     },
 };
 
-fn send(p: *Page, url_in: []const u8, method: []const u8, body: []const u8, kind: @FieldType(Req, "kind")) void {
+pub fn send(p: *Page, url_in: []const u8, method: []const u8, body: []const u8, kind: @FieldType(Req, "kind")) void {
     // A page from the web doesn't reach the disk: this asks for nothing, and
     // what it was for fails the usual way.
     const is_document = kind == .document;
@@ -198,7 +203,7 @@ fn answered(r: *Req, res: http.Response) void {
             // One that failed may have been all that was holding the others.
             sheetCame(p);
         },
-        .picture => |u| pictureArrived(p, u, res),
+        .picture => |u| images.pictureArrived(p, u, res),
         .icon => |k| iconArrived(p, k, res),
         .font => |f| webfonts.arrived(p, f, res.status, res.body),
     }
@@ -220,7 +225,7 @@ pub fn readFile(p: *Page, url: []const u8) void {
     p.documentArrived(200, body, url, kind, "");
 }
 
-fn resolve(p: *Page, ref: []const u8) ?[]const u8 {
+pub fn resolve(p: *Page, ref: []const u8) ?[]const u8 {
     return http.resolve(p.arena(), baseOf(p), ref) catch null;
 }
 
@@ -248,8 +253,8 @@ pub fn linkFrom(p: *Page, ref: []const u8) ?[]const u8 {
 
 /// Walks the document for sheets, pictures and the icon not yet asked for.
 pub fn scan(p: *Page) void {
-    const repick = pickChanged(p);
-    if (!p.doc.scan_dirty and !repick and (p.icon_asked or p.frame != null or p.worker != null)) return pump(p);
+    const repick = images.pickChanged(p);
+    if (!p.doc.scan_dirty and !repick and (p.icon_asked or p.frame != null or p.worker != null)) return images.pump(p);
     p.doc.scan_dirty = false;
     var changed = false;
     var at = p.doc.node.first_child;
@@ -265,8 +270,8 @@ pub fn scan(p: *Page) void {
         } else if (n.isTag("iframe")) {
             frames.note(p, n);
         } else if (n.isTag("img")) {
-            if (repick) repickImage(p, n);
-            if (!isLazy(n)) imageElement(p, n);
+            if (repick) images.repickImage(p, n);
+            if (!images.isLazy(n)) images.imageElement(p, n);
         }
         at = n.nextDeep(p.doc.node);
     }
@@ -277,7 +282,7 @@ pub fn scan(p: *Page) void {
         p.icon_asked = true;
         if (resolve(p, "/favicon.ico")) |u| send(p, u, "GET", "", .{ .icon = u });
     }
-    pump(p);
+    images.pump(p);
 }
 
 fn styleElement(p: *Page, n: *dom.Node) bool {
@@ -338,15 +343,24 @@ fn dropGone(p: *Page) bool {
     return any;
 }
 
-/// A `<link>`'s address or kind changed: look at it again.
+/// A `<link>`'s address or kind changed: look at it again without discarding
+/// unrelated element styles unless a stylesheet link is involved.
 pub fn forget(p: *Page, n: *dom.Node) void {
-    _ = p.sheets.seen.remove(n);
+    const was_seen = p.sheets.seen.remove(n);
+    var had_sheet = false;
     if (p.sheets.slot_of.get(n)) |i| {
+        had_sheet = p.sheets.slots.items[i].sheet != null;
         p.sheets.slots.items[i].sheet = null;
         p.sheets.slots.items[i].imports.clearRetainingCapacity();
     }
     p.doc.scan_dirty = true;
-    p.doc.touchStyle();
+    if (was_seen or had_sheet) {
+        p.doc.style_dirty = true;
+    } else if (n.attr("rel")) |rel| {
+        if (hasWord(rel, "stylesheet") and !hasWord(rel, "alternate")) {
+            p.doc.style_dirty = true;
+        }
+    }
 }
 
 fn linkElement(p: *Page, n: *dom.Node, changed: *bool) void {
@@ -435,153 +449,6 @@ fn askImports(p: *Page, parent: u32, sheet: *css.Sheet) void {
         p.sheets.slots.items[child].media = imp.media;
         send(p, imp.url, "GET", "", .{ .sheet = child });
     }
-}
-
-/// The address a picture element wants, and what it says of density.
-pub fn sourceOf(p: *Page, n: *const dom.Node) ?source_pick.Choice {
-    return source_pick.choose(n, envOf(p), p.arena());
-}
-
-fn envOf(p: *Page) source_pick.Env {
-    var w = p.viewport_w;
-    var h = p.viewport_h;
-    if (w <= 0) {
-        const v = p.host.viewport(p.host.ctx);
-        w = v[0];
-        h = v[1];
-    }
-    const scale: f32 = if (p.host.uiContext(p.host.ctx)) |c| c.scale else 1;
-    return .{ .scale = scale, .viewport = .{ .width = w, .height = h, .dark = p.dark } };
-}
-
-/// Whether the screen or the window have changed what `srcset` and `media` say.
-fn pickChanged(p: *Page) bool {
-    const e = envOf(p);
-    const sig = std.hash.Wyhash.hash(0, std.mem.asBytes(&[3]f32{ e.scale, e.viewport.width, e.viewport.height }));
-    if (sig == p.pick_signature) return false;
-    p.pick_signature = sig;
-    return true;
-}
-
-/// A picture already asked for, that the new screen or window would choose
-/// differently: the old one goes, and the new one is asked for.
-fn repickImage(p: *Page, n: *dom.Node) void {
-    if (n.image_key.len == 0 or !source_pick.mayChange(n)) return;
-    const choice = sourceOf(p, n) orelse return;
-    const u = resolve(p, choice.url) orelse return;
-    if (std.mem.eql(u8, u, n.image_key)) return;
-    n.image_key = "";
-    n.image = "";
-    n.image_density = 1;
-}
-
-fn isLazy(n: *const dom.Node) bool {
-    const v = n.attr("loading") orelse return false;
-    return std.ascii.eqlIgnoreCase(v, "lazy");
-}
-
-fn imageElement(p: *Page, n: *dom.Node) void {
-    if (n.image_key.len > 0) return;
-    const choice = sourceOf(p, n) orelse return;
-    const u = resolve(p, choice.url) orelse return;
-    n.image_key = u;
-    n.image_density = choice.density;
-    const pic = want(p, u) orelse return;
-    if (pic.state == .here) {
-        n.image = pic.bytes;
-        web.imageDone(p, n, true);
-        return;
-    }
-    if (pic.state == .failed) return web.imageDone(p, n, false);
-    pic.nodes.append(p.gpa, n) catch {};
-}
-
-/// Asks for an element's picture, wherever it is: `new Image()` isn't in the
-/// document for `scan` to find.
-pub fn askImage(p: *Page, n: *dom.Node) void {
-    imageElement(p, n);
-    pump(p);
-}
-
-/// `img.complete`: nothing to wait for, or it has come or failed.
-pub fn imageComplete(p: *Page, n: *const dom.Node) bool {
-    if (n.image.len > 0) return true;
-    if (sourceOf(p, n) == null) return true;
-    if (n.image_key.len == 0) return false;
-    const pic = p.pictures.map.get(n.image_key) orelse return false;
-    return pic.state == .here or pic.state == .failed;
-}
-
-fn want(p: *Page, u: []const u8) ?*Picture {
-    const gop = p.pictures.map.getOrPut(p.gpa, u) catch return null;
-    if (gop.found_existing) return gop.value_ptr.*;
-    const pic = p.gpa.create(Picture) catch {
-        _ = p.pictures.map.remove(u);
-        return null;
-    };
-    pic.* = .{};
-    gop.value_ptr.* = pic;
-    p.pictures.queue.append(p.gpa, u) catch {};
-    return pic;
-}
-
-/// A background's bytes, asking for them the first time.
-pub fn background(p: *Page, url_in: []const u8) ?[]const u8 {
-    const u = if (p.pictures.map.contains(url_in)) url_in else p.arena().dupe(u8, url_in) catch return null;
-    const pic = want(p, u) orelse return null;
-    if (pic.state == .here) return pic.bytes;
-    if (pic.state == .queued) pump(p);
-    return null;
-}
-
-fn pump(p: *Page) void {
-    var q = &p.pictures;
-    while (q.asked < max_pictures and q.queue.items.len > 0) {
-        const u = q.queue.orderedRemove(0);
-        const pic = q.map.get(u) orelse continue;
-        // In the address itself: no request, and no client to read it wrong.
-        if (std.ascii.startsWithIgnoreCase(u, "data:")) {
-            if (http.decodeData(p.arena(), u)) |bytes| {
-                pic.bytes = bytes;
-                pic.state = .here;
-                for (pic.nodes.items) |n| {
-                    n.image = bytes;
-                    web.imageDone(p, n, true);
-                }
-                pic.nodes.clearRetainingCapacity();
-                p.doc.touchLayout();
-            } else |_| {
-                pic.state = .failed;
-                for (pic.nodes.items) |n| web.imageDone(p, n, false);
-                pic.nodes.clearRetainingCapacity();
-            }
-            continue;
-        }
-        pic.state = .asked;
-        q.asked += 1;
-        send(p, u, "GET", "", .{ .picture = u });
-    }
-}
-
-fn pictureArrived(p: *Page, u: []const u8, res: http.Response) void {
-    p.pictures.asked -|= 1;
-    defer pump(p);
-    const pic = p.pictures.map.get(u) orelse return;
-    if (res.status < 200 or res.status >= 300 or res.body.len == 0) {
-        pic.state = .failed;
-        for (pic.nodes.items) |n| web.imageDone(p, n, false);
-        pic.nodes.clearRetainingCapacity();
-        return;
-    }
-    pic.bytes = p.arena().dupe(u8, res.body) catch "";
-    pic.state = .here;
-    for (pic.nodes.items) |n| {
-        n.image = pic.bytes;
-        web.imageDone(p, n, true);
-    }
-    pic.nodes.clearRetainingCapacity();
-    // An intrinsic size is now known.
-    p.doc.touchLayout();
 }
 
 fn iconArrived(p: *Page, key: []const u8, res: http.Response) void {

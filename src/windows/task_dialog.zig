@@ -1,8 +1,7 @@
 //! Message boxes as task dialogs (comctl32 6): the caller's own button
-//! labels, the first the default, and the checkbox. nanoui's apps carry no
-//! manifest, so their comctl32 is version 5, which has no task dialogs;
-//! version 6 is reached through shell32's activation context (its manifest,
-//! resource 124, names Common Controls 6) and loaded from system32 only.
+//! labels, the first the default, and the checkbox. Even if the app's manifest
+//! omits Common Controls 6, shell32's activation context (manifest resource
+//! 124) lets us load version 6 from system32.
 //! Where that fails, `dialog.message` falls back to `MessageBoxW`.
 const std = @import("std");
 const w = @import("win32.zig");
@@ -212,7 +211,7 @@ pub fn entry() ?Entry {
         ReleaseActCtx(context);
         return null;
     }
-    found = .{ .show = @ptrCast(proc.?), .context = context };
+    found = .{ .show = @ptrCast(@alignCast(proc.?)), .context = context };
     return found;
 }
 

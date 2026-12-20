@@ -4,7 +4,7 @@
 const std = @import("std");
 
 pub const HWND = *opaque {};
-/// A dropped-files list (`WM_DROPFILES.wParam`), freed with `DragFinish`.
+/// A file list. WM_DROPFILES transfers ownership; the clipboard only lends it.
 pub const HDROP = *opaque {};
 pub const HINSTANCE = *opaque {};
 pub const HDC = *opaque {};
@@ -166,6 +166,9 @@ pub const MINMAXINFO = extern struct {
     pt_max_track_size: POINT = .{},
 };
 pub extern "user32" fn MessageBoxW(hwnd: ?HWND, text: [*:0]const u16, caption: [*:0]const u16, kind: u32) callconv(.winapi) i32;
+pub extern "user32" fn GetClipboardSequenceNumber() callconv(.winapi) u32;
+pub extern "user32" fn IsClipboardFormatAvailable(format: u32) callconv(.winapi) BOOL;
+pub extern "user32" fn RegisterClipboardFormatW(name: [*:0]const u16) callconv(.winapi) u32;
 pub extern "user32" fn OpenClipboard(hwnd: ?HWND) callconv(.winapi) BOOL;
 pub extern "user32" fn CloseClipboard() callconv(.winapi) BOOL;
 pub extern "user32" fn EmptyClipboard() callconv(.winapi) BOOL;
@@ -173,6 +176,7 @@ pub extern "user32" fn SetClipboardData(format: u32, mem: ?*anyopaque) callconv(
 pub extern "user32" fn GetClipboardData(format: u32) callconv(.winapi) ?*anyopaque;
 pub extern "gdi32" fn SetDIBitsToDevice(hdc: HDC, x: i32, y: i32, w: u32, h: u32, sx: i32, sy: i32, start: u32, lines: u32, bits: *const anyopaque, info: *const BITMAPINFOHEADER, usage: u32) callconv(.winapi) i32;
 pub extern "kernel32" fn GetModuleHandleW(name: ?[*:0]const u16) callconv(.winapi) ?HINSTANCE;
+pub extern "kernel32" fn GetProcAddress(module: HINSTANCE, name: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
 pub extern "kernel32" fn GetCurrentThreadId() callconv(.winapi) u32;
 pub extern "user32" fn GetWindow(hwnd: HWND, cmd: u32) callconv(.winapi) ?HWND;
 pub extern "kernel32" fn CreateDirectoryW(path: [*:0]const u16, security: ?*anyopaque) callconv(.winapi) BOOL;
@@ -181,6 +185,8 @@ pub const ERROR_ALREADY_EXISTS = 183;
 pub extern "kernel32" fn GlobalAlloc(flags: u32, bytes: usize) callconv(.winapi) ?*anyopaque;
 /// `GMEM_MOVEABLE`: what `CreateStreamOnHGlobal` takes.
 pub const GMEM_MOVEABLE = 0x0002;
+pub const GMEM_ZEROINIT = 0x0040;
+pub extern "kernel32" fn GlobalSize(mem: *anyopaque) callconv(.winapi) usize;
 pub extern "kernel32" fn GlobalLock(mem: *anyopaque) callconv(.winapi) ?*anyopaque;
 pub extern "kernel32" fn GlobalUnlock(mem: *anyopaque) callconv(.winapi) BOOL;
 /// Frees a block `GlobalAlloc` made that the clipboard did not take.
@@ -229,6 +235,10 @@ pub const WM_GETOBJECT = 0x003D;
 pub const UiaRootObjectId: i32 = -25;
 pub extern "uiautomationcore" fn UiaReturnRawElementProvider(hwnd: HWND, wp: WPARAM, lp: LPARAM, el: ?*anyopaque) callconv(.winapi) LRESULT;
 pub extern "uiautomationcore" fn UiaHostProviderFromHwnd(hwnd: HWND, out: *?*anyopaque) callconv(.winapi) i32;
+/// UIA's object for an attribute a text range does not support.
+pub extern "uiautomationcore" fn UiaGetReservedNotSupportedValue(out: *?*anyopaque) callconv(.winapi) i32;
+/// UIA's object for an attribute that varies over a text range.
+pub extern "uiautomationcore" fn UiaGetReservedMixedAttributeValue(out: *?*anyopaque) callconv(.winapi) i32;
 pub extern "ole32" fn CoCreateInstance(clsid: *const Guid, outer: ?*anyopaque, ctx: u32, iid: *const Guid, out: *?*anyopaque) callconv(.winapi) i32;
 pub extern "oleaut32" fn SysAllocString(str: [*:0]const u16) callconv(.winapi) ?*anyopaque;
 pub extern "oleaut32" fn SysFreeString(str: ?*anyopaque) callconv(.winapi) void;

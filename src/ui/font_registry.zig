@@ -106,6 +106,69 @@ pub var unscoped_generation: u64 = 0;
 /// True while every registered `@font-face` family contains `'@'` (page-scoped web fonts).
 pub var only_scoped_at: bool = true;
 
+const DecodedEntry = struct {
+    h1: u64 = 0,
+    h2: u64 = 0,
+    raw_len: usize = 0,
+    sfnt: []u8 = &.{},
+    native: ?*anyopaque = null,
+    complex_ascii: bool = false,
+};
+
+var decoded_cache: [32]DecodedEntry = @splat(.{});
+var decoded_hand: usize = 0;
+
+const DecodedResult = struct {
+    bytes: []const u8,
+    native: ?*anyopaque,
+    complex_ascii: bool,
+};
+
+fn decodeCached(gpa: std.mem.Allocator, raw: []const u8) RegisterError!DecodedResult {
+    const h1 = std.hash.Wyhash.hash(0, raw);
+    const h2 = std.hash.Wyhash.hash(0x9e3779b97f4a7c15, raw);
+    for (decoded_cache) |e| {
+        if (e.raw_len == raw.len and e.h1 == h1 and e.h2 == h2 and e.sfnt.len > 0) {
+            const bytes = try gpa.dupe(u8, e.sfnt);
+            const native: ?*anyopaque = if (!portable) (if (e.native) |n| @import("text_stack_mac.zig").retain(n) else null) else null;
+            return .{ .bytes = bytes, .native = native, .complex_ascii = e.complex_ascii };
+        }
+    }
+    const bytes = try sfnt.decode(gpa, raw);
+    errdefer gpa.free(bytes);
+    var native: ?*anyopaque = null;
+    if (!portable) {
+        native = @import("text_stack_mac.zig").describe(bytes) orelse return error.Unsupported;
+    }
+    errdefer if (!portable) if (native) |n| @import("text_stack_mac.zig").forget(n);
+    const complex_ascii = sfnt.hasUnshieldedMultiLigature(bytes);
+    if (std.heap.page_allocator.dupe(u8, bytes)) |cached_bytes| {
+        const slot = &decoded_cache[decoded_hand];
+        decoded_hand = (decoded_hand + 1) & 31;
+        if (slot.sfnt.len > 0) std.heap.page_allocator.free(slot.sfnt);
+        if (!portable) if (slot.native) |n| @import("text_stack_mac.zig").forget(n);
+        slot.* = .{
+            .h1 = h1,
+            .h2 = h2,
+            .raw_len = raw.len,
+            .sfnt = cached_bytes,
+            .native = if (!portable) (if (native) |n| @import("text_stack_mac.zig").retain(n) else null) else null,
+            .complex_ascii = complex_ascii,
+        };
+    } else |_| {}
+    return .{ .bytes = bytes, .native = native, .complex_ascii = complex_ascii };
+}
+
+/// Frees any decoded web font bytes and native font descriptors retained in the cache.
+pub fn clearDecodedCache() void {
+    for (&decoded_cache) |*slot| {
+        if (slot.sfnt.len > 0) std.heap.page_allocator.free(slot.sfnt);
+        if (!portable) if (slot.native) |n| @import("text_stack_mac.zig").forget(n);
+        slot.* = .{};
+    }
+    decoded_hand = 0;
+}
+
 pub fn unscopedGeneration() u64 {
     return unscoped_generation;
 }
@@ -124,11 +187,20 @@ pub fn registerFace(gpa: std.mem.Allocator, o: FaceOptions) RegisterError!void {
     errdefer gpa.free(ranges);
     const local = if (o.local) |l| try gpa.dupe(u8, l) else null;
     errdefer if (local) |l| gpa.free(l);
-    const bytes: []const u8 = if (o.bytes.len > 0) try sfnt.decode(gpa, o.bytes) else if (local != null or o.pending) "" else return error.NotAFont;
-    errdefer if (bytes.len > 0) gpa.free(bytes);
+    var bytes: []const u8 = "";
     var native: ?*anyopaque = null;
-    if (!portable and bytes.len > 0) {
-        native = @import("text_stack_mac.zig").describe(bytes) orelse return error.Unsupported;
+    var complex_ascii = false;
+    if (o.bytes.len > 0) {
+        const res = try decodeCached(gpa, o.bytes);
+        bytes = res.bytes;
+        native = res.native;
+        complex_ascii = res.complex_ascii;
+    } else if (local == null and !o.pending) {
+        return error.NotAFont;
+    }
+    errdefer {
+        if (!portable) if (native) |n| @import("text_stack_mac.zig").forget(n);
+        if (bytes.len > 0) gpa.free(bytes);
     }
     serial += 1;
     f.* = .{
@@ -143,7 +215,7 @@ pub fn registerFace(gpa: std.mem.Allocator, o: FaceOptions) RegisterError!void {
         .serial = serial,
         .gpa = gpa,
         .native = native,
-        .complex_ascii = bytes.len > 0 and sfnt.hasUnshieldedMultiLigature(bytes),
+        .complex_ascii = complex_ascii,
     };
     const list_gpa = faces_gpa orelse gpa;
     faces_gpa = list_gpa;
@@ -163,11 +235,11 @@ pub fn fillFace(family: []const u8, order: u32, bytes: []const u8, local: ?[]con
         if (local) |l| {
             f.local = try f.gpa.dupe(u8, l);
         } else {
-            const decoded = try sfnt.decode(f.gpa, bytes);
-            errdefer f.gpa.free(decoded);
-            if (!portable) f.native = @import("text_stack_mac.zig").describe(decoded) orelse return error.Unsupported;
-            f.bytes = decoded;
-            f.complex_ascii = sfnt.hasUnshieldedMultiLigature(decoded);
+            if (bytes.len == 0) return error.NotAFont;
+            const res = try decodeCached(f.gpa, bytes);
+            f.bytes = res.bytes;
+            f.native = res.native;
+            f.complex_ascii = res.complex_ascii;
         }
         generation += 1;
         if (std.mem.indexOfScalar(u8, f.family, '@') == null) unscoped_generation += 1;

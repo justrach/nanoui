@@ -66,6 +66,7 @@ pub const Object = objmod.Object;
 pub const Shape = shape.Shape;
 pub const allocObjectWithShape = objmod.alloc;
 pub const NativeFn = objmod.NativeFn;
+pub const Intrinsic = objmod.Intrinsic;
 pub const Getter = NativeFn;
 pub const Setter = NativeFn;
 pub const HostHooks = objmod.HostHooks;

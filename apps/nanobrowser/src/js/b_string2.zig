@@ -227,7 +227,51 @@ fn searchFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn replaceOnce(vm: *Vm, s: *JSString, pat: *JSString, rv: Value, all: bool) Error!Value {
     const functional = rv.isCallable();
     const template = if (functional) vm.empty else try conv.toStr(vm, rv);
-    const has_dollar = if (functional) false else std.mem.indexOfScalar(u8, try template.flat(vm), '$') != null;
+    const tb = if (functional) @as([]const u8, "") else try template.flat(vm);
+    const has_dollar = if (functional) false else std.mem.indexOfScalar(u8, tb, '$') != null;
+    if (!functional and !has_dollar and s.is_ascii and pat.is_ascii and template.is_ascii) {
+        const sb = try s.flat(vm);
+        const pb = try pat.flat(vm);
+        if (!all) {
+            const pos = (if (pb.len == 0) @as(?usize, 0) else std.mem.indexOfPos(u8, sb, 0, pb)) orelse return Value.fromString(s);
+            const total = sb.len - pb.len + tb.len;
+            if (total == 0) return Value.fromString(vm.empty);
+            if (total > str.max_length) return vm.throwError(.RangeError, "Invalid string length");
+            if (total == 1) {
+                const ch = if (pos > 0) sb[0] else if (tb.len > 0) tb[0] else sb[pb.len];
+                return Value.fromString(vm.char_strs[ch]);
+            }
+            if (total <= str.inline_bytes) {
+                const out_s = try str.allocSlabOnly(vm, true, undefined, total, total);
+                @memcpy(out_s.inline_buf[0..pos], sb[0..pos]);
+                @memcpy(out_s.inline_buf[pos .. pos + tb.len], tb);
+                @memcpy(out_s.inline_buf[pos + tb.len .. total], sb[pos + pb.len ..]);
+                out_s.ptr = &out_s.inline_buf;
+                return Value.fromString(out_s);
+            }
+            const buf = try vm.gpa.alloc(u8, total);
+            errdefer vm.gpa.free(buf);
+            @memcpy(buf[0..pos], sb[0..pos]);
+            @memcpy(buf[pos .. pos + tb.len], tb);
+            @memcpy(buf[pos + tb.len .. total], sb[pos + pb.len ..]);
+            const out_s = try str.allocHeap(vm, true, buf.ptr, total, total);
+            out_s.owns = true;
+            return Value.fromString(out_s);
+        } else if (pb.len > 0) {
+            var pos = std.mem.indexOfPos(u8, sb, 0, pb) orelse return Value.fromString(s);
+            var b = str.Builder.init(vm);
+            defer b.deinit();
+            var from: usize = 0;
+            while (true) {
+                if (pos > from) try b.bytes(sb[from..pos]);
+                if (tb.len > 0) try b.bytes(tb);
+                from = pos + pb.len;
+                pos = std.mem.indexOfPos(u8, sb, from, pb) orelse break;
+            }
+            if (from < sb.len) try b.bytes(sb[from..]);
+            return Value.fromString(try b.finish());
+        }
+    }
     var b = str.Builder.init(vm);
     defer b.deinit();
     var next: usize = 0;

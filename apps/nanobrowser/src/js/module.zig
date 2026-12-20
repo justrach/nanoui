@@ -58,6 +58,7 @@ pub const Module = struct {
     meta: ?*Object = null,
     eval_promise: ?*Object = null,
     err: Value = Value.undefined,
+    ns_cache: std.AutoHashMapUnmanaged(*JSString, ?Target) = .empty,
 
     /// The i-th specifier the host must load, as UTF-8.
     pub fn requestName(mo: *Module, vm: *Vm, i: usize) Error![]const u8 {
@@ -91,6 +92,14 @@ pub const Module = struct {
         m.markObj(mo.meta);
         m.markObj(mo.eval_promise);
         m.mark(mo.err);
+        var it = mo.ns_cache.iterator();
+        while (it.next()) |e| {
+            m.markStr(e.key_ptr.*);
+            if (e.value_ptr.*) |t| switch (t) {
+                .binding => |b| m.markCell(&b.env.cell),
+                .namespace => |n| m.markCell(&n.cell),
+            };
+        }
     }
 
     pub fn finalize(mo: *Module, gpa: Allocator) void {
@@ -99,6 +108,7 @@ pub const Module = struct {
         gpa.free(mo.imports);
         gpa.free(mo.exports);
         gpa.free(mo.bindings);
+        mo.ns_cache.deinit(gpa);
     }
 };
 
@@ -200,9 +210,12 @@ fn resolveExport(vm: *Vm, m: *Module, name: *JSString, seen: *std.ArrayList(Visi
 }
 
 fn resolveName(vm: *Vm, m: *Module, name: *JSString) Error!?Target {
+    if (m.ns_cache.get(name)) |cached| return cached;
     var seen: std.ArrayList(Visit) = .empty;
     defer seen.deinit(vm.gpa);
-    return resolveExport(vm, m, name, &seen);
+    const t = try resolveExport(vm, m, name, &seen);
+    try m.ns_cache.put(vm.gpa, name, t);
+    return t;
 }
 
 /// Links a module and everything it requests.
@@ -269,11 +282,12 @@ fn targetValue(vm: *Vm, t: Target, name: *JSString) Error!Value {
     }
 }
 
-/// Runs a module's body; the value is a promise, already settled if it never awaited.
-fn runBody(vm: *Vm, m: *Module) Error!*Object {
-    const fnv = try interp_object.makeClosure(vm, m.main.?, m.env);
-    const p = try calls.call(vm, fnv.value(), Value.undefined, &.{});
-    return p.asObject();
+/// Runs a module's body; returns a promise when the module has top-level await.
+fn runBody(vm: *Vm, m: *Module) Error!?*Object {
+    const main = m.main.?;
+    const fnv = try interp_object.makeClosure(vm, main, m.env);
+    const v = try calls.call(vm, fnv.value(), Value.undefined, &.{});
+    return if (main.is_async) v.asObject() else null;
 }
 
 fn afterBody(vm: *Vm, m: *Module, p: *Object) Error!?*Object {
@@ -336,7 +350,9 @@ fn evalModule(vm: *Vm, m: *Module) Error!?*Object {
             }
             return e;
         };
-        return afterBody(vm, m, p);
+        if (p) |po| return afterBody(vm, m, po);
+        m.status = .evaluated;
+        return null;
     }
     // Some dependency awaits: run this body once they have all settled.
     const outer = try promise.newPromise(vm, vm.protos.promise);
@@ -369,7 +385,7 @@ fn depSettled(vm: *Vm, _: Value, _: []const Value) Error!Value {
         try promise.reject(vm, outer, ex);
         return Value.undefined;
     };
-    try promise.resolve(vm, outer, p.value());
+    try promise.resolve(vm, outer, if (p) |po| po.value() else Value.undefined);
     return Value.undefined;
 }
 
@@ -467,6 +483,10 @@ pub fn nsGet(vm: *Vm, o: *Object, key: PropKey, _: Value) Error!?Value {
     if (!key.isAtom()) return null;
     const t = try resolveName(vm, o.payload.module, key.atom()) orelse return Value.undefined;
     return try targetValue(vm, t, key.atom());
+}
+
+pub fn resolveExportTarget(vm: *Vm, o: *Object, atom: *JSString) Error!?Target {
+    return resolveName(vm, o.payload.module, atom);
 }
 
 pub fn nsHas(vm: *Vm, o: *Object, key: PropKey) Error!bool {

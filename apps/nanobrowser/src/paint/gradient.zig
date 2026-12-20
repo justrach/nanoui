@@ -41,7 +41,7 @@ pub const Cache = struct {
         const size = pixelSize(g, w, h, nx, ny, scale);
         var hasher = std.hash.Wyhash.init(g.stops.len);
         hasher.update(std.mem.asBytes(&g.angle));
-        hasher.update(&.{ @intFromEnum(g.shape), @intFromBool(g.repeating), @intFromEnum(g.extent), @intFromBool(g.circle) });
+        hasher.update(&.{ @backingInt(g.shape), @intFromBool(g.repeating), @backingInt(g.extent), @intFromBool(g.circle) });
         hasher.update(std.mem.asBytes(&g.to_x));
         hasher.update(std.mem.asBytes(&g.to_y));
         for ([_]f32{ g.cx, g.cy, g.cx_px, g.cy_px, g.rx, g.ry, w, h }) |v| hasher.update(std.mem.asBytes(&v));

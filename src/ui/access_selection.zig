@@ -115,6 +115,19 @@ pub fn formatAnnouncement(buf: []u8, change: Change) []const u8 {
         copyTruncated(buf, change.label, suffix);
 }
 
+/// What a host speaks after a frame, copied into `buf`: the view's own
+/// announcement (`access.announce`), taken so a redraw does not repeat it,
+/// else the picker's moved highlight. Empty when there is nothing to say.
+pub fn takeAnnouncement(a: *access.Access, change: ?Change, buf: []u8) []const u8 {
+    if (a.announcement_len > 0) {
+        const n = utf8Floor(a.announcement[0..a.announcement_len], buf.len);
+        @memcpy(buf[0..n], a.announcement[0..n]);
+        a.announcement_len = 0;
+        return buf[0..n];
+    }
+    return if (change) |sc| formatAnnouncement(buf, sc) else "";
+}
+
 fn copyTruncated(buf: []u8, label: []const u8, suffix: []const u8) []const u8 {
     if (suffix.len >= buf.len) {
         const n = @min(label.len, buf.len);
@@ -323,4 +336,20 @@ test "selection tracker announces each active move once without duplicates acros
     f.record(&t.ctx);
     try testing.expectEqual(f.trigger, t.ctx.focus);
     try testing.expectEqual(@as(usize, 0), f.tracker.len);
+}
+
+test "a frame's announcement is the view's own, said once, else the picker's move" {
+    var a: access.Access = .{};
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("", takeAnnouncement(&a, null, &buf));
+
+    const move: Change = .{ .container = 1, .option = 2, .label = "Beta", .position = 2, .set_size = 2, .enabled = true };
+    try testing.expectEqualStrings("Beta, 2 of 2", takeAnnouncement(&a, move, &buf));
+
+    // The view's own wins over a move in the same frame; a redraw repeats neither.
+    @memcpy(a.announcement[0..12], "Stop starred");
+    a.announcement_len = 12;
+    try testing.expectEqualStrings("Stop starred", takeAnnouncement(&a, move, &buf));
+    try testing.expectEqual(@as(usize, 0), a.announcement_len);
+    try testing.expectEqualStrings("", takeAnnouncement(&a, null, &buf));
 }

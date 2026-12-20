@@ -31,6 +31,13 @@ pub const Lights = struct {
     /// One final placement after AppKit finishes the current layout stack.
     pending: bool = false,
 
+    pub fn hide(window: objc.Object) void {
+        for (close_button..zoom_button + 1) |i| {
+            const b = button(window, i) orelse continue;
+            objc.msg(void, b, "setHidden:", .{objc.YES});
+        }
+    }
+
     pub fn init(window: objc.Object, x: f64, y: f64) Lights {
         var spacing: f64 = 20;
         var default_x: f64 = 20;

@@ -86,18 +86,110 @@ pub const Flags = packed struct(u16) {
     is_proto: bool = false,
     /// Set once any own property or prototype of an `is_proto` object is mutated after init.
     proto_dirty: bool = false,
-    _pad: u1 = 0,
+    has_ext_alloc: bool = false,
+};
+
+pub const Intrinsic = enum(u32) {
+    none = 0,
+    fn_call,
+    fn_apply,
+    array_is_array,
+    array_push,
+    array_pop,
+    object_is,
+    math_abs,
+    math_floor,
+    math_ceil,
+    math_trunc,
+    math_min,
+    math_max,
+    str_char_code_at,
+    dom_first_child,
+    dom_last_child,
+    dom_next_sibling,
+    dom_prev_sibling,
+    dom_parent_node,
+    dom_parent_element,
+    dom_node_type,
+    dom_owner_document,
+    dom_first_elem_child,
+    dom_next_elem_sibling,
+    dom_prev_elem_sibling,
+    dom_el_style,
+    dom_el_class_list,
+    dom_is_connected,
+    dom_last_elem_child,
+    dom_id,
+    dom_class_name,
+    reflect_get,
+    reflect_set,
+    dom_get_attribute,
+    dom_has_attribute,
+    dom_token_contains,
+    dom_get_element_by_id,
+    dom_set_attribute,
+    dom_remove_attribute,
+    dom_create_element,
+    dom_create_element_ns,
+    dom_create_text_node,
+    dom_append_child,
+    dom_insert_before,
+    dom_remove_child,
+    obj_has_own_prop,
+    regexp_test,
+    dom_tag_name,
+    dom_child_nodes,
+    dom_children,
+    dom_node_value,
+    dom_char_data,
+    dom_text_content,
+    dom_input_value,
+    dom_input_checked,
+    dom_set_id,
+    dom_set_class_name,
+    dom_set_text_content,
+    dom_set_node_value,
+    dom_set_char_data,
+    dom_set_inner_html,
+    dom_set_input_value,
+    dom_set_input_checked,
+    dom_token_add,
+    dom_token_remove,
+    dom_token_toggle,
+    dom_query_selector,
+    dom_query_selector_all,
+    dom_matches,
+    dom_closest,
+    dom_replace_child,
+    dom_clone_node,
+    dom_contains,
+    dom_has_child_nodes,
+    dom_create_comment,
+    dom_create_fragment,
+    int_mark_target,
+    int_push_path,
+    int_pop_path,
+    int_is_node,
+    map_size,
+    set_size,
+    map_get,
+    map_set,
+    map_has,
+    set_has,
+    set_add,
+    dom_get_bounding_client_rect,
 };
 
 pub const NativeData = struct {
     func: NativeFn,
     name: *JSString,
     arity: u32,
+    intrinsic: Intrinsic = .none,
     captures: []Value = &.{},
 };
 
 pub const BoundData = struct { target: *Object, this: Value, args: []Value };
-pub const ProxyData = struct { target: ?*Object, handler: ?*Object };
+pub const ProxyData = struct { target: ?*Object, handler: ?*Object, remote_peer: u32 = 0, remote_id: u32 = 0 };
 /// A built-in iterator's state: what it walks, where it is, what it yields.
 pub const IterData = struct { target: Value, aux: Value = Value.undefined, index: usize = 0, kind: u8 = 0, done: bool = false };
 /// Extra state of closures that need it: methods with `super`, class and ES5 constructors.
@@ -115,6 +207,14 @@ pub const HostHooks = struct {
     /// True when `get_named == null` (i.e. returning null for `name`) is a pure function of `name`,
     /// independent of instance state, allowing prototype properties to cache in `IC` / `mega_ic`.
     named_null_deterministic: bool = false,
+    /// True when `get_named("length")` always returns null so `length_index` answers `.length` fast.
+    length_shadows_named: bool = false,
+    /// True when own and prototype properties win over `get_named` (`WindowProperties`),
+    /// allowing prototype properties higher up the chain to cache in `IC` / `mega_ic`.
+    proto_wins_over_named: bool = false,
+    /// Optional pure predicate returning true when `get_named(name)` deterministically returns null
+    /// regardless of instance state (e.g., prototype method names on `Storage` / `HTMLCollection`).
+    is_proto_only_name: ?*const fn (name: []const u8) bool = null,
     /// Appends the names own-key enumeration should show (strings the host owns).
     own_names: ?*const fn (vm: *Vm, obj: *Object, out: *std.ArrayList(Value)) Error!void = null,
     /// Marks whatever this object's host data keeps alive in JS.
@@ -208,11 +308,34 @@ pub const Object = struct {
     pub fn defineData(o: *Object, vm: *Vm, name: []const u8, v: Value, flags: shape_mod.PropFlags) Error!void {
         return vm.defineDataOn(o, name, v, flags);
     }
+    pub fn setIntrinsic(o: *Object, vm: *Vm, name: []const u8, intr: Intrinsic) Error!void {
+        return vm.setPropIntrinsic(o, name, intr);
+    }
 };
+
+inline fn inlineObjectClass(class: Class) bool {
+    return switch (class) {
+        .object, .array, .closure, .arguments, .@"error", .boolean, .number, .string, .symbol, .bigint, .date, .generator, .module_ns, .intl, .host_exotic, .proxy, .native, .bound, .array_iter, .map_iter, .set_iter, .string_iter, .regexp_string_iter, .async_from_sync, .wrap_iter => true,
+        else => false,
+    };
+}
+
+pub inline fn ensureExtCap(vm: *Vm, o: *const Object) std.mem.Allocator.Error!void {
+    if (o.cell.slab_only and !o.flags.has_ext_alloc) {
+        try vm.heap.ext_objs.ensureUnusedCapacity(vm.raw_gpa, 1);
+    }
+}
+
+pub inline fn noteExtAssumeCap(vm: *Vm, o: *Object) void {
+    if (o.cell.slab_only and !o.flags.has_ext_alloc) {
+        o.flags.has_ext_alloc = true;
+        vm.heap.ext_objs.appendAssumeCapacity(o);
+    }
+}
 
 /// Allocates an object with the given shape; every other field starts empty.
 pub fn alloc(vm: *Vm, shape: *Shape, class: Class) Error!*Object {
-    const o = try vm.heap.create(Object, .object);
+    const o = if (inlineObjectClass(class)) try vm.heap.createSlabOnly(Object, .object) else try vm.heap.create(Object, .object);
     o.class = class;
     o.flags = .{};
     o.host_tag = 0;
@@ -255,18 +378,21 @@ pub fn newPlain(vm: *Vm) Error!*Object {
 /// Grows named-property storage to at least n slots.
 pub fn growSlots(vm: *Vm, o: *Object, n: u32) Error!void {
     if (n <= o.slot_cap) return;
+    try ensureExtCap(vm, o);
     const cap = @max(n, @max(@as(u32, 12), o.slot_cap * 2));
     const mem = try vm.gpa.alloc(Value, cap);
     if (o.slot_cap != 0) @memcpy(mem[0..o.slot_cap], o.slots[0..o.slot_cap]);
     if (o.slot_cap != 0 and o.slots != @as([*]Value, &o.inline_store)) vm.gpa.free(o.slots[0..o.slot_cap]);
     o.slots = mem.ptr;
     o.slot_cap = cap;
+    noteExtAssumeCap(vm, o);
 }
 
 /// Grows dense storage to hold at least n elements. Does not change elems_len.
 pub fn growElems(vm: *Vm, o: *Object, n: usize) Error!void {
     if (n <= o.elems_cap) return;
     if (n > 0x7FFF_FFFF) return vm.throwError(.RangeError, "Invalid array length");
+    try ensureExtCap(vm, o);
     const cap: usize = @max(n, @as(usize, o.elems_cap) + @as(usize, o.elems_cap) / 2 + 4);
     if (o.elems_cap == 0) {
         const mem = try vm.gpa.alloc(Value, cap);
@@ -280,6 +406,7 @@ pub fn growElems(vm: *Vm, o: *Object, n: usize) Error!void {
         o.elems = mem.ptr;
     }
     o.elems_cap = @intCast(cap);
+    noteExtAssumeCap(vm, o);
 }
 
 pub fn newArray(vm: *Vm, values: []const Value) Error!*Object {
@@ -317,21 +444,25 @@ pub fn trace(m: *heap.Marker, o: *Object) void {
             }
         },
         .native => {
+            heap.auxCellOf(o.payload.native).cell.marked = true;
             m.markStr(o.payload.native.name);
             m.markValues(o.payload.native.captures);
         },
         .bound => {
             const b = o.payload.bound;
+            heap.auxCellOf(b).cell.marked = true;
             m.markObj(b.target);
             m.mark(b.this);
             m.markValues(b.args);
         },
         .proxy => {
+            heap.auxCellOf(o.payload.proxy).cell.marked = true;
             m.markObj(o.payload.proxy.target);
             m.markObj(o.payload.proxy.handler);
         },
         .boolean, .number, .string, .symbol, .bigint => m.mark(o.payload.value),
         .array_iter, .map_iter, .set_iter, .string_iter, .regexp_string_iter, .async_from_sync, .wrap_iter => {
+            heap.auxCellOf(o.payload.iter).cell.marked = true;
             m.mark(o.payload.iter.target);
             m.mark(o.payload.iter.aux);
         },
@@ -376,15 +507,12 @@ pub fn finalize(vm: *Vm, o: *Object) void {
             return;
         },
         .native => {
-            gpa.free(o.payload.native.captures);
-            gpa.destroy(o.payload.native);
+            if (o.payload.native.captures.len > 0) gpa.free(o.payload.native.captures);
         },
         .bound => {
-            gpa.free(o.payload.bound.args);
-            gpa.destroy(o.payload.bound);
+            if (o.payload.bound.args.len > 0) gpa.free(o.payload.bound.args);
         },
-        .proxy => gpa.destroy(o.payload.proxy),
-        .array_iter, .map_iter, .set_iter, .string_iter, .regexp_string_iter, .async_from_sync, .wrap_iter => gpa.destroy(o.payload.iter),
+        .proxy, .array_iter, .map_iter, .set_iter, .string_iter, .regexp_string_iter, .async_from_sync, .wrap_iter => {},
         .map, .set => o.payload.map.destroy(gpa),
         .weakmap, .weakset, .weakref, .finreg => o.payload.weak.destroy(gpa),
         .promise => o.payload.promise.destroy(gpa),

@@ -53,14 +53,12 @@ fn press(self: *Surface, h: w.HWND, button: input.Button, double: bool, wp: w.WP
     self.ctx.updateHot();
     // A borderless window's drag handle (`window_drag`): the press
     // belongs to the system's move loop, the way macOS hands the
-    // event to `performWindowDragWithEvent`. A double click zooms.
+    // event to `performWindowDragWithEvent`. A double click is the box's
+    // own. A title bar the app draws never gets here: `chrome.zig` answers
+    // HTCAPTION for it, and the system moves and zooms the window.
     if (button == .left and self.ctx.startsWindowDrag()) {
-        if (double) {
-            self.window.zoom();
-        } else {
-            _ = w.ReleaseCapture();
-            _ = w.SendMessageW(h, w.WM_NCLBUTTONDOWN, w.HTCAPTION, 0);
-        }
+        _ = w.ReleaseCapture();
+        _ = w.SendMessageW(h, w.WM_NCLBUTTONDOWN, w.HTCAPTION, 0);
         return;
     }
     // A right press ends with the frame it opens a menu in

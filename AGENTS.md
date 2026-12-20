@@ -22,6 +22,10 @@ lib fixed (`tools/ios/zig-lib.sh`), Android the Android SDK and NDK.
   adding to it. `zig build lines` checks it and must pass. The one
   exception: upstream license texts kept verbatim in `third_party/licenses/`,
   which must not be split or edited.
+  Count physical lines after the applicable formatter has run, including
+  comments and blank lines. Format Zig with `zig fmt` before checking the
+  limit. Do not compress statements or remove useful comments and spacing
+  to fit: split a coherent responsibility into another file instead.
 - **Zig 0.17.0.** Use its APIs (`std.process.Init`, `std.Io`, `@Fn`,
   `std.lang.Type`'s `field_names`/`field_types`/`decl_names`), not older idioms.
 - **No C shims.** Native code is called directly: the Objective-C runtime
@@ -85,12 +89,14 @@ src/page_webview2_profile.zig  WebView2's profile folder
 src/windows/webview2.zig  WebView2's COM interfaces, by vtable slot
 src/tests_page.zig    the page's platform-free parts, tested
 src/ipc.zig           bound services, calls, typed events, page messages
+src/page_ipc.zig      who in a page may call the app's services (PageOptions.ipc_policy)
 src/tsgen.zig         comptime TypeScript declarations and JS client
 src/bridge.js         the page runtime (window.nanoui)
 src/menu.zig          menus from templates: roles, accelerators, checkboxes
 src/tray.zig          status bar icons (Windows: windows/tray.zig, the notification area;
                       windows/tray_model.zig, its menu model, tested everywhere)
-src/dialog.zig        open/save panels, message boxes
+src/dialog.zig        open/save panels, message boxes; dialog_sheet.zig: a Mac window's sheets
+                      (open, save, prompt, messageSheet)
 src/desktop.zig       clipboard, shell (open, reveal, trash), paths, appearance
 src/update.zig        updates from GitHub releases: check, verify, swap the bundle
 src/ui/ui.zig         native UI's public API and View
@@ -104,6 +110,8 @@ src/ui/div.zig        GPUI-style elements: ui.div(c).row().gap(8)…
 src/ui/list.zig       virtualized list (GPUI's uniform_list)
 src/ui/textfield.zig  the text field: selection, composition, clipboard
 src/ui/textinput.zig  NSTextInputClient: IME, key bindings → text ops
+src/ui/undo_offer.zig the Edit menu's Undo and Redo for a view's own steps (offerUndo);
+                      undo_menu_mac.zig: the Mac's items, validated as the menu opens
 src/ui/text.zig       fonts, shaping, cached layouts, wrapping
 src/ui/shaper.zig     the exact fast path for printable ASCII
 src/ui/atlas.zig      the glyph and SF Symbol atlas, growing
@@ -123,7 +131,7 @@ src/ui/tt/            TrueType: font files, the installed fonts, outlines to cov
                       web fonts back to sfnt (`sfnt.zig`, `woff2*.zig`, `brotli*.zig`)
 src/ui/font_registry.zig  fonts an app brings, by family, weight, style and range
 src/ui/text_stack_*.zig   a text's fonts when it names families (`TextStyle.family`)
-src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons
+src/ui/atlas_tt.zig   the glyph atlas in memory; icons.zig: line icons; icon_set.zig: the app's icons
 src/ui/raster.zig     the CPU renderer (same pixels as shader.metal); raster_glyph.zig: its text quads
 src/ui/canvas.zig     a CPU-drawn window's pixels: only what a frame changed is drawn
 src/ui/opengl.zig     the OpenGL 3.3 renderer (Linux), and OpenGL ES 3's (Android); shader.glsl: both Metal shaders in GLSL
@@ -136,12 +144,19 @@ src/ui/images.zig     pictures (ui.image): decoded once, packed in a BGRA atlas;
                       images_decode: from their sources; images_room: shelves, room made in place
 src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portable)
 src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
+src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
-src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches;
+src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
+                      global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
+                      global_shortcuts_model: tested everywhere), window_widget
+                      (widget-style windows; widget_model: what each session is asked),
+                      drop_files (files dropped on native views);
                       webkit: WebKitGTK, loaded with dlopen
 src/windows/          Win32 backend: app, window, surface (events, frames) +
                       surface_gpu (paint, D3D11 present), d3d (swap chain),
                       ime (IMM32), win32 (the extern layer), desktop, dialog,
+                      automation (UI Automation: the tree, text ranges, attributes,
+                      annotations), drop_files (WM_DROPFILES),
                       vblank (the display's beat: WaitForVBlank on a thread),
                       surface_pace (frames on it, gathered moves, the frame log),
                       surface_win_keys, surface_win_mouse (the left and
@@ -149,7 +164,8 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
                       NCCALCSIZE, NCHITTEST, snap layouts), window_place
                       (geometry, frame_autosave), cursor (makeCursor),
                       fdwatch, loop, tests_*
-src/ios/              UIKit backend: app and scenes, windows as stacked screens,
+src/ios/              UIKit backend: app and scenes, windows as stacked screens
+                      (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
                       pencil (Apple Pencil: force, tilt, samples, hover, double-tap, squeeze),
                       keys (hardware keys, software keyboard), desktop, dialogs
@@ -176,6 +192,8 @@ apps/nanocua/         computer use for agents: MCP over a socket, the accessibil
                       there (VENDORED.md), not here
 site/                 the website (its own repo): Next.js on Cloudflare Workers, a gallery
 tools/lines.zig       the 600-line check
+tools/platform_matrix.zig  the platform matrix: each feature's cells and evidence (`zig build platform`;
+                      docs/platform-matrix.md)
 tools/version.sh      set or check the version (build.zig.zon) for a release
 .agents/skills/nanoui-app/  how to build, test and ship a full app on nanoui (from Harness)
 .github/workflows/    CI (tests on macOS and Linux) and releases from v* tags
@@ -189,6 +207,9 @@ zig build test            # unit and widget tests (renders offscreen with Metal)
 zig build test -Dportable=true   # the same with nanoui's own text and CPU renderer
 zig build test-bin -Dtarget=aarch64-linux-gnu --prefix zig-out/linux   # Linux tests, run in the container
 zig build lines           # enforce the 600-line limit
+zig build platform        # feature matrix, App/Options parity, stub files, GetProcAddress @alignCast
+zig build new-feature -- --name foo --kind app-fn   # scaffold a cross-host App feature (add --write)
+sh tools/check-cross.sh   # compile test-bin for android (skips, saying so, without an SDK; fails in CI)
 zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets

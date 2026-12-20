@@ -189,8 +189,12 @@ fn resumeRun(vm: *Vm, co: *Coroutine, v: Value, mode: i32) Error!Value {
         .is_construct = false,
         .co = co,
     };
+    const f = &vm.frames[vm.frame_top];
     vm.frame_top += 1;
     vm.sp = sp;
+    if (comptime @import("jit.zig").enabled) {
+        if (try @import("jit_arm64_coro.zig").tryResumeJit(vm, f, co, base, sp)) |r| return r;
+    }
     const r = interp.run(vm);
     vm.sp = base;
     return r;
@@ -356,12 +360,9 @@ pub fn agenReturnSettled(vm: *Vm, gen: *Object, v: Value, is_reject: bool) Error
 
 /// Wraps a sync iterator for for-await and yield* in an async generator.
 pub fn asyncFromSync(vm: *Vm, sync: iter.Iter) Error!iter.Iter {
-    const data = try vm.gpa.create(objmod.IterData);
+    const data = try vm.heap.allocAux(objmod.IterData);
     data.* = .{ .target = sync.iter, .aux = sync.next };
-    const o = objmod.create(vm, vm.protos.async_from_sync, .async_from_sync) catch |e| {
-        vm.gpa.destroy(data);
-        return e;
-    };
+    const o = try objmod.create(vm, vm.protos.async_from_sync, .async_from_sync);
     o.payload = .{ .iter = data };
     return .{ .iter = o.value(), .next = try props.get(vm, o, vm.k.next) };
 }

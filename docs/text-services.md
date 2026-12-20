@@ -21,7 +21,7 @@ snapshot on `c.focused_text`:
   - `revision`: monotonically incremented on every buffer mutation so late async
     edits against an older snapshot are rejected cleanly.
   - `capabilities`: `ui.text_services.Capabilities` (`editable`, `password`,
-    `spelling`, `autocorrect`, `lookup`, `services`, `writing_tools`).
+    `spelling`, `mark_spelling`, `autocorrect`, `lookup`, `services`, `writing_tools`).
 
 Consume `c.input.opsFor(id)` every frame, including `TextOp.replace_range`. Use
 `ui.text_services.applyToList` (or `validateReplacement`) to enforce revision,
@@ -32,6 +32,20 @@ range/UTF-8 boundary, and `expected_text` checks.
 1. **Spelling, autocorrect & ranged replacements (`NSSpellChecker`, `TextOp.replace_range`)**:
    - `NSSpellChecker` identifies misspellings and offers guesses in the native
      context menu (`applySpellingSuggestion:`).
+   - A `textField` or `textArea` with `.spelling = true` (off by default) has
+     its misspelled words underlined while it has the keyboard. After a frame
+     that changed the text, macOS checks it and fills `Context.spellings`;
+     the field publishes those ranges on `FocusedText.misspellings` and draws
+     squiggles from the same list, so sighted users and screen readers see
+     the same words. Words an edit left alone keep theirs until the check.
+   - At most 32 words are marked, and of a text over 16 KB, those near the
+     caret when it last changed.
+   - A custom editor calls `ui.text_spell.attach(c, &c.focused_text.?)` for the
+     same (it sets `capabilities.mark_spelling`, without which its text isn't
+     checked), or sets `FocusedText.misspellings` itself. A test hook, `Context.spell_check` (`ui.text_spell.wordList`), marks listed
+     words without platform I/O.
+   - `text_spell.presence` classifies a range as none/all/mixed for UI
+     Automation's spelling annotation (wired once #519's access-range lands).
    - Accepted suggestions carry `.expected_revision` and `.expected_text` so
      stale actions do nothing.
 2. **Context menu, Look Up & Services (`NSServicesMenuRequestor`)**:
@@ -54,6 +68,8 @@ range/UTF-8 boundary, and `expected_text` checks.
   `attributedSubstringForProposedRange:`, `characterIndexForPoint:`, spell
   checking, Look Up, Cut/Copy, `NSServicesMenuRequestor`, and sets
   `preferredBehavior = .none` (`-1`) on `NSWritingToolsCoordinator`.
+  Password fields also publish no `FocusedText.misspellings` and draw no
+  squiggles.
 - All contract types, `Capabilities`, `ByteRange`, `validateReplacement`,
   `applyToList`, `contextMenuSpec`, and `WritingToolsSession` live in
   platform-free `src/ui/text_services.zig` and are tested on every target.

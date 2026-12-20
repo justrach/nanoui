@@ -184,7 +184,21 @@ and adjustable steps (`.increment`, `.decrement`), focused `.text_field`
 elements expose `snapshot.selection` in UTF-16 offsets (omitted when
 `element.password` is set) and support `.set_selection`, `.paste`, `.select_all`,
 and—for non-password fields—`.copy` and `.cut`, cancelling active IME
-composition cleanly so edits and selection are never overwritten. For picker
+composition cleanly so edits and selection are never overwritten.
+
+A custom editor that draws a long document publishes it with
+`ui.access.document`. `snapshot.documents` lists each published document
+(paragraph ids, UTF-8 text, view-point rects, a selection that may span
+paragraphs). Map paragraphs to virtual nodes and implement traversal in
+the app's provider; nanoui ships no Java. `Action.set_selection` may set
+`paragraph` to a published paragraph id (UTF-16 offsets inside that
+paragraph). The action becomes `Input.a11y_select` on the next frame so
+the editor applies it through its own text operations. `paragraph` 0 keeps
+the existing focused-field buffer path. Password editors publish no
+paragraph text. `snapshot.misspellings` is the focused field's UTF-8
+misspelled ranges (`FocusedText.misspellings`), empty for passwords.
+
+For picker
 listboxes, `snapshot.announcement` and `snapshot.selected_option` publish at
 most one deduplicated announcement when the active `.option` changes across
 frames (without duplicating across filter revisions that preserve the same

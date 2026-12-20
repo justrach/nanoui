@@ -17,4 +17,19 @@ test {
     _ = @import("tests_frame_events.zig");
     _ = @import("tests_worker.zig");
     _ = @import("tests_gaps.zig");
+    _ = @import("tests_w15.zig");
+    _ = @import("tests_w16.zig");
+    _ = @import("tests_w17.zig");
+    _ = @import("tests_w18.zig");
+    _ = @import("tests_w19.zig");
+    _ = @import("tests_w20.zig");
+    _ = @import("tests_w21.zig");
+    _ = @import("tests_w22.zig");
+    _ = @import("tests_w23.zig");
+    _ = @import("tests_w24.zig");
+    _ = @import("tests_w25.zig");
+    _ = @import("tests_w26.zig");
+    _ = @import("tests_w27.zig");
+    _ = @import("tests_w28.zig");
+    _ = @import("tests_w29.zig");
 }

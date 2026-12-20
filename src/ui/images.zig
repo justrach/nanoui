@@ -15,6 +15,7 @@ const build_options = @import("build_options");
 const gpu = @import("gpu.zig");
 const decode = @import("images_decode.zig");
 const room = @import("images_room.zig");
+const svg_cache = @import("images_svg.zig");
 
 const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
 const AppleGlyph = if (portable) void else @import("color_glyph_mac.zig").Raster;
@@ -31,15 +32,26 @@ pub const Entry = struct {
     height: u32,
 };
 
-/// A picture decoded or copied and scaled down, kept so packing it again is a copy.
+/// A picture decoded or copied and scaled down, kept so packing it again is a
+/// copy (`ui.decodeImage` gives an app one). BGRA8, premultiplied, top row
+/// first, `w * 4` bytes a row.
 pub const Decoded = struct {
-    /// Its own size in pixels.
+    /// Its own size in pixels, upright.
     width: u32,
     height: u32,
     /// The scaled pixels, `w` × `h`.
     w: u32,
     h: u32,
     bgra: []u8,
+
+    /// The scaled pixels as `ui.image` takes them (`.source = .{ .pixels = ... }`).
+    pub fn pixels(d: Decoded) Source.Pixels {
+        return .{ .bgra = d.bgra, .width = d.w, .height = d.h };
+    }
+
+    pub fn deinit(d: Decoded, gpa: std.mem.Allocator) void {
+        gpa.free(d.bgra);
+    }
 };
 
 /// Where a picture comes from: encoded bytes, or pixels the app already has.
@@ -114,12 +126,7 @@ const Drawn = struct { index: u32, sk: SizedKey, part: [4]f32, shown: bool };
 /// A picture this paint draws that the atlas lacks.
 const Pending = struct { sk: SizedKey, src: Source, shown: bool };
 
-pub const SvgSpec = struct {
-    width: u32,
-    height: u32,
-    /// `currentColor`, straight RGBA.
-    current: [4]f32,
-};
+pub const SvgSpec = svg_cache.SvgSpec;
 
 pub const Images = struct {
     gpa: std.mem.Allocator,
@@ -143,6 +150,10 @@ pub const Images = struct {
     /// Pictures drawn from SVG (`ui.svg`), by key: the size and color they
     /// are drawn at, so they are drawn again the same if they're let go.
     svgs: std.AutoHashMapUnmanaged(u64, SvgSpec) = .empty,
+    /// A document's key (`SvgSpec.base_hash`) to the one picture drawn
+    /// from it, or 0 when several sizes or colors are.
+    svg_by_base: std.AutoHashMapUnmanaged(u64, u64) = .empty,
+    svg_scratch: @import("svg.zig").Scratch = .{},
     shelves: std.ArrayList(room.Shelf) = .empty,
     drawn: std.ArrayList(Drawn) = .empty,
     pending: std.ArrayList(Pending) = .empty,
@@ -178,6 +189,8 @@ pub const Images = struct {
         im.drawn.deinit(im.gpa);
         im.pending.deinit(im.gpa);
         im.svgs.deinit(im.gpa);
+        im.svg_by_base.deinit(im.gpa);
+        im.svg_scratch.deinit(im.gpa);
         im.trimDecoded();
         im.decoded.deinit(im.gpa);
     }
@@ -218,7 +231,7 @@ pub const Images = struct {
         }
     }
 
-    fn getDecoded(im: *Images, sk: SizedKey, src: Source) ?Decoded {
+    pub fn getDecoded(im: *Images, sk: SizedKey, src: Source) ?Decoded {
         if (im.decoded.get(sk)) |d| return d;
         const d: ?Decoded = switch (src) {
             .apple_glyph => |r| if (!portable) blk: {
@@ -226,7 +239,7 @@ pub const Images = struct {
                 const bgra = r.draw(im.gpa) catch break :blk null;
                 break :blk .{ .width = r.width, .height = r.height, .w = r.width, .h = r.height, .bgra = bgra };
             } else null,
-            .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| decode.drawSvg(im.gpa, bytes, spec) catch null else decode.load(im.gpa, bytes, sk.side) catch null,
+            .encoded => |bytes| if (im.svgs.get(sk.key)) |spec| svg_cache.drawSvg(im.gpa, &im.svg_scratch, bytes, spec) catch null else decode.load(im.gpa, bytes, sk.side) catch null,
             .pixels => |p| if (decode.pixelsOk(p)) decode.loadPixels(im.gpa, p, sk.side) catch null else null,
         };
         if (d) |x| im.kept_bytes += x.bgra.len;
@@ -252,16 +265,14 @@ pub const Images = struct {
     /// The SVG document `bytes` drawn at `spec`'s size and color, as
     /// picture `k`: decoded once, then packed when drawn like any other.
     pub fn infoSvg(im: *Images, k: u64, bytes: []const u8, spec: SvgSpec) ?Decoded {
-        // A document is drawn at the size asked, not one fitted to the side a
-        // box wants: its key alone finds it.
-        const longest = @max(spec.width, spec.height);
-        var at = spec;
-        if (longest > im.pictureLimit()) {
-            at.width = @max(1, @as(u32, @intCast(@as(u64, spec.width) * im.pictureLimit() / longest)));
-            at.height = @max(1, @as(u32, @intCast(@as(u64, spec.height) * im.pictureLimit() / longest)));
-        }
-        im.svgs.put(im.gpa, k, at) catch return null;
-        return im.getDecoded(.{ .key = k, .side = 0 }, .{ .encoded = bytes });
+        return svg_cache.infoSvg(im, k, bytes, spec);
+    }
+
+    /// Lets go of the pictures drawn from the document `key_bytes` names
+    /// (`ui.svg`'s key) when it is replaced: their room in the atlas is
+    /// free for others, their pixels no longer kept.
+    pub fn evictSvgKey(im: *Images, key_bytes: []const u8) void {
+        svg_cache.evictSvgKey(im, key_bytes);
     }
 
     /// The atlas as the CPU renderer reads it.
@@ -400,7 +411,7 @@ pub const Images = struct {
         return e;
     }
 
-    fn pictureLimit(im: *const Images) u32 {
+    pub fn pictureLimit(im: *const Images) u32 {
         return @min(im.limits.picture_side, im.atlasLimit());
     }
 
