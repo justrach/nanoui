@@ -77,7 +77,9 @@ export function createSemantics(canvas, send, pickFile) {
         composing = false;
         node.style.opacity = "0";
         node.style.minWidth = "";
-        if (focused?.id === id) sendText(id, e.data);
+        // A password takes no input method's text. Browsers mostly keep input
+        // methods out of password fields; one that composes anyway types nothing.
+        if (!password && focused?.id === id) sendText(id, e.data);
         node.value = "";
       });
       node.addEventListener("blur", () => {

@@ -82,6 +82,9 @@ pub fn releaseKeys(s: *Surface) void {
 /// while it wasn't), or stopped being key: its keys go to another
 /// window, app, sheet or modal panel, and the view lets them go.
 pub fn keyWindowChanged(s: *Surface, key: bool) void {
+    // Secure input ends with the keys, not a frame later; the next frame
+    // turns it on again when the window has them back.
+    if (!key) textinput.secureEvents(&s.secure, false);
     if (!key) return releaseKeys(s);
     setMods(&s.ctx.input, objc.msg(objc.NSUInteger, objc.class("NSEvent"), "modifierFlags", .{}));
 }

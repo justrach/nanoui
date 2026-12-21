@@ -154,3 +154,47 @@ test "recognized AppKit editing commands and IME composition still return handle
     try testing.expect(!textinput.composing(surface));
     try testing.expectEqual(@as(usize, 0), state.raw_fallthrough);
 }
+
+test "a focused password allows only Roman input sources and takes no drafts" {
+    const View = struct {
+        text: ui.TextBuffer = .{},
+        password: bool = true,
+
+        fn render(v: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &v.text, .{ .password = v.password });
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: View = .{};
+    defer state.text.deinit();
+    state.text.set("ab");
+    state.text.focus();
+    state.text.want_caret = 2;
+    const w = try app.newWindow(.{ .title = "password", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
+    const surface = w.surface.?;
+    surface.frame();
+    const ic = objc.msg(?objc.Object, surface.nsview, "inputContext", .{}).?;
+    const locales = objc.msg(?objc.Object, ic, "allowedInputSourceLocales", .{}).?;
+    try testing.expectEqual(@as(objc.NSUInteger, 1), objc.msg(objc.NSUInteger, locales, "count", .{}));
+    try testing.expect(objc.msg(objc.BOOL, locales, "containsObject:", .{textinput.NSAllRomanInputSourcesLocaleIdentifier}));
+    // A hidden window has no keys, so secure input stays off.
+    try testing.expect(!surface.secure.events);
+
+    objc.msg(void, surface.nsview, "setMarkedText:selectedRange:replacementRange:", .{
+        objc.nsString("ni"),
+        NSRange{ .location = 2, .length = 0 },
+        NSRange{ .location = std.math.maxInt(objc.NSUInteger), .length = 0 },
+    });
+    try testing.expect(!textinput.composing(surface));
+    try testing.expectEqualStrings("ab", state.text.text());
+    // Keys still go through the input system: accents, key bindings.
+    try testing.expect(textinput.interpret(surface, keyEventOf(10, 7, 0, "x", "x", objc.NO)));
+    try testing.expectEqualStrings("abx", state.text.text());
+
+    state.password = false;
+    surface.frame();
+    try testing.expect(objc.msg(?objc.Object, ic, "allowedInputSourceLocales", .{}) == null);
+}

@@ -99,6 +99,7 @@ pub const Api = struct {
     gtk_widget_remove_tick_callback: *const fn (w: *Widget, id: c_uint) callconv(.c) void,
     gtk_drawing_area_new: *const fn () callconv(.c) *Widget,
     gtk_im_multicontext_new: *const fn () callconv(.c) *anyopaque,
+    gtk_im_multicontext_set_context_id: *const fn (im: *anyopaque, id: ?[*:0]const u8) callconv(.c) void,
     gtk_im_context_reset: *const fn (im: *anyopaque) callconv(.c) void,
     gtk_im_context_focus_in: *const fn (im: *anyopaque) callconv(.c) void,
     gtk_im_context_focus_out: *const fn (im: *anyopaque) callconv(.c) void,

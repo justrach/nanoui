@@ -241,6 +241,38 @@ const FakeSurface = struct {
     }
 };
 
+test "password focus detaches the window IME and returns to the default context" {
+    const w = @import("win32.zig");
+    const gpa = std.testing.allocator;
+    var fs: FakeSurface = .{ .ts = undefined, .ctx = undefined, .gpa = gpa };
+    fs.ts = .init(gpa);
+    fs.ctx = .init(gpa, &fs.ts);
+    defer {
+        fs.ctx.deinit();
+        fs.ts.deinit();
+    }
+    fs.ime.composing = true;
+    fs.ime.marked = true;
+    const class = std.unicode.utf8ToUtf16LeStringLiteral("STATIC");
+    const hwnd = w.CreateWindowExW(0, class, class, 0, 0, 0, 8, 8, null, null, null, null) orelse return error.SkipZigTest;
+    defer _ = w.DestroyWindow(hwnd);
+    const original = ime.ImmGetContext(hwnd);
+    if (original) |im| _ = ime.ImmReleaseContext(hwnd, im);
+    fs.ctx.focused_password = true;
+    ime.afterFrame(hwnd, &fs.ctx, 1, &fs.ime);
+    // The composition the field showed is cancelled with the context.
+    try std.testing.expect(!fs.ime.composing and !fs.ime.marked);
+    try std.testing.expect(ime.ImmGetContext(hwnd) == null);
+
+    fs.ctx.focused_password = false;
+    ime.afterFrame(hwnd, &fs.ctx, 1, &fs.ime);
+    const restored = ime.ImmGetContext(hwnd);
+    if (restored) |im| _ = ime.ImmReleaseContext(hwnd, im);
+    try std.testing.expectEqual(original, restored);
+    _ = ime.handle(&fs, hwnd, w.WM_IME_STARTCOMPOSITION, 0, 0);
+    try std.testing.expect(fs.ime.composing);
+}
+
 test "losing the keyboard (WM_IME_SETCONTEXT, wParam 0) ends a marked composition" {
     const w = @import("win32.zig");
     const gpa = std.testing.allocator;

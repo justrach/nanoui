@@ -8,6 +8,8 @@
 //!    On Wayland a reset alone can leave the old candidate active at the new caret.
 //! 4. GTK 4 wants widget coordinates. GTK 3 wants GdkWindow coordinates, so a
 //!    windowless widget such as GtkGLArea adds its allocation in the parent's window.
+//! 5. A password field types through GTK's simple context, as GtkEntry's would:
+//!    dead keys and Compose still work, no input method composes into it.
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const gtk = @import("gtk.zig");
@@ -16,6 +18,8 @@ const Rect = @import("../ui/types.zig").Rect;
 const byteOfCodepoint = @import("../ui/textfield_lines.zig").byteOfCodepoint;
 
 pub const State = struct {
+    /// The context types through GTK's simple module for a password field.
+    password: bool = false,
     /// Committed UTF-8 text queued for the next build.
     pending_text: std.ArrayList(u8) = .empty,
     /// The preedit notification the next build will apply.
@@ -215,6 +219,15 @@ fn endDraft(s: *Surface) void {
         gtk.api.gtk_im_context_focus_out(s.im);
         gtk.api.gtk_im_context_focus_in(s.im);
     }
+    if (s.ime_state.password != c.focused_password) usePasswordContext(s, c.focused_password);
+}
+
+// Switching modules resets the context; the field has already dropped its draft.
+fn usePasswordContext(s: *Surface, password: bool) void {
+    const was = mute(&s.ime_state);
+    defer s.ime_state.ignoring_callbacks = was;
+    s.ime_state.password = password;
+    gtk.api.gtk_im_multicontext_set_context_id(s.im, if (password) "gtk-im-context-simple" else null);
 }
 
 const Offset = struct { x: c_int = 0, y: c_int = 0 };

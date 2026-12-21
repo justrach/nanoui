@@ -167,7 +167,7 @@ test "GTK chrome keeps an already matching fixed choice across an embedder updat
     try testing.expectEqual(next, actual);
 }
 
-fn emit(obj: *anyopaque, signal: [*:0]const u8, args: anytype) void {
+pub fn emit(obj: *anyopaque, signal: [*:0]const u8, args: anytype) void {
     const emit_signal: *const fn (*anyopaque, [*:0]const u8, ...) callconv(.c) void =
         @ptrCast(@alignCast(std.c.dlsym(null, "g_signal_emit_by_name").?));
     @call(.auto, emit_signal, .{ obj, signal } ++ args);
