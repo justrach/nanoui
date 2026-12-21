@@ -14,6 +14,29 @@ export async function checkSemantics(browser, url, errors) {
     assert.equal(await password.count(), 1, 'an unfocused password field has native password semantics');
     await password.focus();
     await page.waitForFunction(() => document.activeElement?.type === 'password');
+    const entries = await page.evaluate(async () => {
+      const { createSemantics } = await import('./semantics.js');
+      const canvas = document.createElement('canvas');
+      document.body.append(canvas);
+      const texts = [];
+      const layer = createSemantics(canvas, ([kind, , data]) => {
+        if (kind === 'text') texts.push(new TextDecoder().decode(data));
+      });
+      for (const password of [true, false]) {
+        const rect = { x: 0, y: 0, w: 80, h: 20 };
+        const field = { id: '1', role: 'text_field', enabled: true, password, rect };
+        layer.publish(JSON.stringify({ items: [field], focus: field }));
+        const node = layer.editorAt(1, 1);
+        node.dispatchEvent(new CompositionEvent('compositionstart'));
+        node.dispatchEvent(new CompositionEvent('compositionend', { data: '你' }));
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertFromComposition', data: '你' }));
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'x' }));
+      }
+      layer.destroy();
+      canvas.remove();
+      return texts;
+    });
+    assert.deepEqual(entries, ['x', '你', 'x'], 'only ordinary fields accept IME commits');
     await page.keyboard.type('s3cr3t');
     const copied = await page.evaluate(() => {
       document.activeElement.select();

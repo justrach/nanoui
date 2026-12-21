@@ -24,6 +24,9 @@ pub const State = struct {
     input: ?objc.Object = null,
     /// The text field the keyboard was brought up for (0: none).
     keyboard_for: u64 = 0,
+    /// Whether that field was a password: a change brings up the keyboard's
+    /// secure traits again, as a field showing or hiding its password does.
+    keyboard_password: bool = false,
     /// The keyboard's height when the caret was last scrolled above it.
     revealed_over: f32 = 0,
     ops: std.ArrayList(ctx_mod.TextOp) = .empty,
@@ -117,7 +120,8 @@ pub fn syncFocus(s: *Surface) void {
     textinput.afterFrame(s);
     reveal(s);
     const want: u64 = if (s.ctx.focused_text) |f| f.id else 0;
-    if (want == s.keys.keyboard_for) return;
+    if (want == s.keys.keyboard_for and s.keys.keyboard_password == s.ctx.focused_password) return;
+    s.keys.keyboard_password = s.ctx.focused_password;
     const was = s.keys.keyboard_for;
     s.keys.keyboard_for = want;
     const v = s.keys.input orelse return;

@@ -87,7 +87,7 @@ pub const Queue = struct {
             false;
         if (!visual) {
             if (f.area != null) textarea.resetForOp(&q.edit, op);
-            textfield.apply(&q.text, &q.edit, op, .{ .multiline = c.focused_multiline }, .{ .write = ignoreCopy }, &r);
+            textfield.apply(&q.text, &q.edit, op, .{ .multiline = c.focused_multiline, .password = c.focused_password }, .{ .write = ignoreCopy }, &r);
         }
         q.pending = .{
             .id = f.id,
@@ -135,6 +135,37 @@ pub fn pushReplacement(s: *Surface, rep: text_services.Replacement) void {
 
 pub fn pushSelect(s: *Surface, anchor: usize, caret: usize) void {
     push(s, .{ .select = .{ .anchor = anchor, .caret = caret } });
+}
+
+/// What a focused password asks of the input system, as NSSecureTextField
+/// does: Roman input sources only, so no input method composes into it, and
+/// secure event input while its window has the keys, so no other process
+/// reads them.
+pub const Secure = struct { password: bool = false, events: bool = false };
+
+pub extern "c" var NSAllRomanInputSourcesLocaleIdentifier: objc.Object;
+extern "c" fn EnableSecureEventInput() i32;
+extern "c" fn DisableSecureEventInput() i32;
+
+/// After a frame: `was_composing`, whether the field held a draft before it.
+pub fn securePassword(s: *Surface, was_composing: bool) void {
+    const pw = s.ctx.focused_password;
+    const st = &s.secure;
+    if (pw != st.password) if (objc.msg(?objc.Object, s.nsview, "inputContext", .{})) |ic| {
+        st.password = pw;
+        // The field dropped the draft; the input method drops it too.
+        if (pw and was_composing) objc.msg(void, ic, "discardMarkedText", .{});
+        const roman: ?objc.Object = if (pw) objc.msg(objc.Object, objc.class("NSArray"), "arrayWithObject:", .{NSAllRomanInputSourcesLocaleIdentifier}) else null;
+        objc.msg(void, ic, "setAllowedInputSourceLocales:", .{roman});
+    };
+    secureEvents(st, pw and s.ctx.input.window_active);
+}
+
+/// Balanced: each enable is undone once, also when the surface goes.
+pub fn secureEvents(st: *Secure, on: bool) void {
+    if (on == st.events) return;
+    st.events = on;
+    _ = if (on) EnableSecureEventInput() else DisableSecureEventInput();
 }
 
 fn focusedOf(s: *Surface) ?ctx_mod.FocusedText {
