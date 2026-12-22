@@ -146,7 +146,10 @@ pub const Window = struct {
         };
 
         switch (options.content) {
-            .page => |p| self.page = try Page.create(self, p),
+            .page => |p| {
+                if (options.theme != null) self.setTheme(options.theme);
+                self.page = try Page.create(self, p);
+            },
             .view => |v| self.surface = try Surface.create(self, v, options.theme),
         }
         if (self.surface) |s| s.setRenderScale(options.render_scale);
@@ -326,6 +329,14 @@ pub const Window = struct {
     /// The window's opacity, 0 to 1 (NSWindow's alpha value).
     pub fn setOpacity(self: *Window, opacity: f64) void {
         objc.msg(void, self.nswindow, "setAlphaValue:", .{std.math.clamp(opacity, 0, 1)});
+    }
+
+    /// Changes the window's theme. Null restores the view or system choice.
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        const s = self.surface orelse return @import("ui/surface_theme.zig").applyWindow(self.nswindow, theme);
+        if (@import("ui/theme.zig").sameChoice(s.theme_override, theme)) return;
+        s.theme_override = theme;
+        self.redraw();
     }
 
     /// Windows 11's materials are the DWM's; AppKit has no counterpart, so

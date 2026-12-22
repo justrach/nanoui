@@ -447,6 +447,15 @@ pub const Window = struct {
         return gtk.api.gtk_window_is_active(win) != 0;
     }
 
+    /// GTK 3/4 share a chrome preference. Only force it when all windows agree.
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        if (@import("../ui/theme.zig").sameChoice(self.theme, theme)) return;
+        self.theme = theme;
+        if (self.surface) |s| s.theme_override = theme;
+        self.app.updateChrome();
+        self.redraw();
+    }
+
     pub fn redraw(self: *Window) void {
         if (self.surface) |s| s.requestFrame();
     }

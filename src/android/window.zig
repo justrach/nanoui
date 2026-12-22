@@ -186,6 +186,13 @@ pub const Window = struct {
         return self.shown and self.app.focused();
     }
 
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        if (@import("../ui/theme.zig").sameChoice(self.theme, theme)) return;
+        self.theme = theme;
+        if (self.surface) |s| s.theme_override = theme;
+        self.redraw();
+    }
+
     pub fn redraw(self: *Window) void {
         if (self.surface) |s| s.requestFrame();
     }

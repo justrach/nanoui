@@ -265,6 +265,20 @@ pub const Window = struct {
         if (self.surface) |s| s.requestFrame();
     }
 
+    /// Native frames update the title bar as they draw. A page has no surface.
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        if (@import("../ui/theme.zig").sameChoice(self.theme, theme)) return;
+        self.theme = theme;
+        if (self.surface) |s| {
+            s.theme_override = theme;
+            // WM_SETTINGCHANGE was ignored while the window forced a theme.
+            if (theme == null) s.system_theme_dark = @import("desktop.zig").isDark();
+            self.redraw();
+        } else if (self.hwnd != null) {
+            self.setTitleBarDark(if (theme) |t| t.dark else @import("desktop.zig").isDark());
+        }
+    }
+
     /// A dark title bar for a dark theme, as the system draws its own windows
     /// in dark mode. Versions of Windows without it keep a light one.
     pub fn setTitleBarDark(self: *Window, dark: bool) void {

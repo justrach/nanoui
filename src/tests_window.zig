@@ -438,6 +438,15 @@ test "the view's theme choice draws that theme and sets the window's appearance"
     try testing.expect(p.seen.?.dark);
     try testing.expectEqualStrings("NSAppearanceNameDarkAqua", appearanceName(w));
 
+    w.setTheme(ui.Theme.light);
+    w.surface.?.frame();
+    try testing.expect(!p.seen.?.dark);
+    try testing.expectEqualStrings("NSAppearanceNameAqua", appearanceName(w));
+    w.setTheme(null);
+    w.surface.?.frame();
+    try testing.expect(p.seen.?.dark);
+    try testing.expectEqualStrings("NSAppearanceNameDarkAqua", appearanceName(w));
+
     p.chosen = ui.Theme.light;
     w.surface.?.frame();
     try testing.expect(!p.seen.?.dark);

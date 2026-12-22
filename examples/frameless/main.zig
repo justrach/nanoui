@@ -134,9 +134,6 @@ const Demo = struct {
 
     fn updateWeb(self: *Demo) void {
         const child = self.web orelse return;
-        if (os == .linux or os == .windows) child.theme = if (self.dark) ui.Theme.dark_theme else ui.Theme.light;
-        if (os == .linux) self.app.updateChrome();
-        if (os == .windows) child.setTitleBarDark(self.dark);
         // The event waits for the page's DOM, including on the first load.
         Preview.emit(child, .{
             .theme = if (self.dark) "dark" else "light",
@@ -234,6 +231,7 @@ const Demo = struct {
             var choice: usize = @backingInt(self.appearance);
             if (ui.segmented(c, &.{ "Light", "Dark", "System" }, &choice)) {
                 self.appearance = @fromBackingInt(@intCast(choice));
+                if (self.web) |child| child.setTheme(self.theme());
                 c.changed = true;
             }
         }

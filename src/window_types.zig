@@ -500,7 +500,9 @@ pub fn Options(comptime Window: type) type {
         /// the display itself. `Window.setRenderScale` changes it later;
         /// other systems draw every pixel.
         render_scale: f32 = 1,
-        /// Native UI's colors, fixed; the system's light or dark when null.
+        /// Window appearance and native UI colors. A fixed theme takes precedence
+        /// over the view's theme_chosen. Null lets the view or system choose.
+        /// Window.setTheme changes this later. Pages keep their own CSS.
         theme: ?ui.Theme = null,
         /// Where the window opens, in screen points from the primary screen's
         /// top left; centered when null.
