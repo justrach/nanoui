@@ -280,6 +280,8 @@ pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;
 pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
+/// Focus moved by arrows between boxes (a TV remote's, a gamepad's): `focus_move.move`.
+pub const focus_move = @import("focus_move.zig");
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
 pub const TesterShared = @import("tester.zig").Shared;
@@ -323,6 +325,12 @@ pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
 /// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).
 pub const Pen = @import("pen.zig").Pen;
+/// A pen's samples between frames, its predicted points and an Apple
+/// Pencil's gestures (`Input.pen_samples`, `pen_samples.zig`).
+pub const PenSample = @import("pen_samples.zig").Sample;
+pub const PenGesture = @import("pen_samples.zig").Gesture;
+pub const PenAction = @import("pen_samples.zig").Action;
+pub const penDraws = @import("pen_samples.zig").draws;
 /// Offscreen pixels a CPU window reuses (`canvas.zig`).
 pub const PixelCanvas = @import("canvas.zig").Canvas;
 /// CPU raster (Linux/Windows). `raster.shapes.shadow_samples` is 8 to match Metal.
@@ -344,6 +352,9 @@ pub const View = struct {
     /// Fallback families when the active theme supplies no family. Keep these
     /// strings valid for the lifetime of the mounted view.
     font_defaults: FontDefaults = .{},
+    /// The function `build` calls, as `init` was given it: hot reloading
+    /// finds its newest version by its name (`nanoui.hot`).
+    target: ?*const anyopaque = null,
 
     pub fn withFontDefaults(self: View, defaults: FontDefaults) View {
         var view = self;
@@ -361,6 +372,7 @@ pub const View = struct {
                     build_fn(@as(P, @ptrCast(@alignCast(p))), c);
                 }
             }.call,
+            .target = if (@typeInfo(P) == .pointer and @typeInfo(P).pointer.size == .one) @ptrCast(&build_fn) else null,
         };
     }
 };
@@ -368,6 +380,7 @@ pub const View = struct {
 test {
     _ = @import("tests_shader_sync.zig");
     _ = @import("tests_ruler.zig");
+    _ = @import("focus_move.zig");
     // The one press in flight: a second button ignored, a stale press replaced.
     _ = @import("pointer_press.zig");
     _ = @import("pen.zig");
@@ -448,6 +461,7 @@ test {
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");
     _ = @import("tests_canvas.zig");
+    _ = @import("tests_pen.zig");
     _ = @import("triangulate.zig");
     _ = @import("tests_motion_more.zig");
     _ = @import("tests_roll.zig");
@@ -547,6 +561,7 @@ test {
 
 test {
     _ = @import("swipe.zig");
+    _ = @import("pen_samples.zig");
     _ = @import("scroll_x.zig");
     _ = @import("tests_widget_a11y.zig");
     _ = @import("tests_public_api.zig");

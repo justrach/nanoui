@@ -342,7 +342,7 @@ flags still hide it.
 
 `--nanoui-wait=SECONDS` runs the event loop first, drawing the view as it
 goes, so what an app loads as it draws (pictures, a map's tiles, replies)
-is there in the snapshot.
+is there in the snapshot. `--nanoui-hot=OBJECT` reloads an app's code as it runs ([docs/hot-reload.md](docs/hot-reload.md)).
 
 ## Platforms
 
@@ -444,7 +444,7 @@ folder again out of links to it, with that one line fixed, and prints the
 first after `zig build`.
 
 Devices, signing, app icons, extensions and iOS versions are in
-[docs/ios.md](docs/ios.md).
+[docs/ios.md](docs/ios.md); Apple TV is [docs/tvos.md](docs/tvos.md).
 
 Windows show pages too, in WKWebView, with the same typed IPC as the Mac's.
 WebKit loads with the first page, so an app without one doesn't pay for it.

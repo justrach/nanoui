@@ -11,7 +11,7 @@ const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 
 /// nanoui's own text and CPU renderer, not CoreText and Metal.
-pub const portable = options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
+pub const portable = options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos);
 const impl = if (portable) @import("text_tt.zig") else @import("text_mac.zig");
 
 pub const TextSystem = impl.TextSystem;

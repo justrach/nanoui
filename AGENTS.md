@@ -76,7 +76,11 @@ src/nanoui.zig        the public API
 src/objc.zig          Objective-C runtime, runtime classes, blocks, libdispatch
 src/app.zig           lifecycle, activation (regular, or accessory: a menu bar app), menu bar, trays, services, client generation
 src/app_launch.zig    AppKit's launch, finished once: by App.run, or first by a dialog shown before it
-src/dev.zig           --nanoui-* flags: generate, snapshot, script, eval, hidden
+src/dev.zig           --nanoui-* flags: generate, snapshot, script, eval, hidden, hot
+src/hot.zig           hot reloading (macOS arm64): watches the app's object, re-points views (docs/hot-reload.md)
+src/hot/              its linker: Mach-O objects (object), the program's symbols (host), memory near
+                      the program (mem), arm64 fixups, link and relocate, generations (reloader), a fixture
+tools/hot/build.zig   nanoui.hot.object for an app's build.zig, and the fixture's build (zig build test-hot)
 src/app_extras.zig    the About panel's options, recent documents, presentation options
 src/screens.zig       the Mac's screens: ids, frames, scales, names (App.screens)
 src/window.zig        NSWindow showing a page or native UI, window controls, level, placement
@@ -169,6 +173,7 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
 src/ios/              UIKit backend: app and scenes, windows as stacked screens
                       (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
+                      pencil (Apple Pencil: force, tilt, samples, hover, double-tap, squeeze),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,
                       main, launch, calls), JNI, windows as stacked screens, surface
@@ -208,6 +213,9 @@ zig build test            # unit and widget tests (renders offscreen with Metal)
 zig build test -Dportable=true   # the same with nanoui's own text and CPU renderer
 zig build test-bin -Dtarget=aarch64-linux-gnu --prefix zig-out/linux   # Linux tests, run in the container
 zig build lines           # enforce the 600-line limit
+zig build hot --watch     # the counter example's code as an object, rebuilt on every save:
+zig-out/bin/counter --nanoui-hot=zig-out/hot/counter.o   # ... which the running counter reloads
+zig build hot-gallery --watch   # the same for any example (hot-<example>): zig-out/hot/gallery.o
 zig build platform        # feature matrix, App/Options parity, stub files, GetProcAddress @alignCast
 zig build new-feature -- --name foo --kind app-fn   # scaffold a cross-host App feature (add --write)
 sh tools/check-cross.sh   # compile test-bin for android (skips, saying so, without an SDK; fails in CI)
