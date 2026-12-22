@@ -167,7 +167,7 @@ test "without on_active nothing waits on the windows" {
 }
 
 /// Turns GLib's loop for about `ms` milliseconds, or until `done` says so.
-fn pumpUntil(ms: usize, ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) bool {
+pub fn pumpUntil(ms: usize, ctx: anytype, comptime done: fn (@TypeOf(ctx)) bool) bool {
     var spins: usize = 0;
     while (spins < ms / 10) : (spins += 1) {
         var n: usize = 0;
