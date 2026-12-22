@@ -33,6 +33,8 @@ pub const Shortcut = struct {
     pub const end: u21 = 0xF72B;
     pub const page_up: u21 = 0xF72C;
     pub const page_down: u21 = 0xF72D;
+    /// A remote's Play/Pause (the Siri Remote's), offered as a shortcut.
+    pub const play_pause: u21 = 0xF8F0;
 
     /// Function key `n` (F1 is 1), as AppKit's code points have them.
     pub fn f(n: u8) u21 {

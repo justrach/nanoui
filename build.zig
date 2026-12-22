@@ -9,9 +9,13 @@ const helpers = @import("tools/build_helpers.zig");
 /// The object hot reloading loads: `@import("nanoui").hot.object(b, exe)`.
 pub const hot = @import("tools/hot/build.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "document-input", "custom-editor" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "document-input", "custom-editor", "tv" };
 const frameworks = [_][]const u8{ "AppKit", "Carbon", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
+/// tvOS: UIKit without the map and the location, which nanoui has on iOS alone.
+const tvos_frameworks = [_][]const u8{ "UIKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
+/// The examples an Apple TV builds (`-Dtarget=aarch64-tvos-simulator`): native UI the remote moves through.
+const tvos_examples = [_][]const u8{ "tv", "counter", "access" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -77,14 +81,14 @@ pub fn build(b: *std.Build) void {
         }
         for (frameworks) |f| nanoui.linkFramework(f, .{});
         nanoui.linkSystemLibrary("objc", .{});
-    } else if (os == .ios) {
+    } else if (os == .ios or os == .tvos) {
         // Never this machine: the SDK is Xcode's, the device's or the
-        // Simulator's (`-Dtarget=aarch64-ios`, `aarch64-ios-simulator`).
+        // Simulator's (`-Dtarget=aarch64-ios`, `aarch64-ios-simulator`, `aarch64-tvos-simulator`).
         if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
             nanoui.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
             nanoui.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
         }
-        for (ios_frameworks) |f| nanoui.linkFramework(f, .{});
+        for (if (os == .tvos) &tvos_frameworks else &ios_frameworks) |f| nanoui.linkFramework(f, .{});
         nanoui.linkSystemLibrary("objc", .{});
     }
     if (target.result.abi.isAndroid()) {
@@ -141,7 +145,7 @@ pub fn build(b: *std.Build) void {
     }
     // Elsewhere GTK is loaded when the app starts (dlopen): nothing to link.
     // HTTP there is http-zig's (nanoui.http), fetched only for those targets.
-    if (os != .macos and os != .ios and os != .wasi) {
+    if (os != .macos and os != .ios and os != .tvos and os != .wasi) {
         if (b.lazyDependency("http_zig", .{ .target = target, .optimize = optimize })) |d| nanoui.addImport("http_zig", d.module("http_zig"));
     }
 
@@ -155,14 +159,16 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "build_options", .module = nui_options.createModule() }},
     }) });
     // A command for desktops: not part of a phone's build.
-    if (os != .ios and !target.result.abi.isAndroid()) b.installArtifact(nui);
+    if (os != .ios and os != .tvos and !target.result.abi.isAndroid()) b.installArtifact(nui);
     b.step("nui", "Build zig-out/bin/nui").dependOn(&b.addInstallArtifact(nui, .{}).step);
     const nui_tests = b.addTest(.{ .root_module = nui.root_module });
     b.step("test-nui", "Test nui").dependOn(&b.addRunArtifact(nui_tests).step);
 
     if (os == .ios) addIosExample(b, "mobile-activity", target, optimize, nanoui);
+    // An Apple TV's apps are bundled as iOS's are (`tools/ios/bundle.zig` writes tvOS's plist).
+    if (os == .tvos) for (tvos_examples) |name| addIosExample(b, name, target, optimize, nanoui);
     if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
-    for (examples ++ .{"presentation-probe"}) |name| {
+    if (os != .tvos) for (examples ++ .{"presentation-probe"}) |name| {
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
         if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
@@ -211,7 +217,7 @@ pub fn build(b: *std.Build) void {
             gen.addArg("--nanoui-generate=examples/hello/frontend");
             b.step("gen", "Write the hello example's generated client").dependOn(&gen.step);
         }
-    }
+    };
 
     if (os == .ios) addIosExample(b, "ios-share-acceptance", target, optimize, nanoui);
 
@@ -346,8 +352,8 @@ pub fn build(b: *std.Build) void {
     } else if (os == .macos) {
         for (frameworks) |f| font_bench.root_module.linkFramework(f, .{});
         font_bench.root_module.linkSystemLibrary("objc", .{});
-    } else if (os == .ios) {
-        for (ios_frameworks) |f| font_bench.root_module.linkFramework(f, .{});
+    } else if (os == .ios or os == .tvos) {
+        for (if (os == .tvos) &tvos_frameworks else &ios_frameworks) |f| font_bench.root_module.linkFramework(f, .{});
         font_bench.root_module.linkSystemLibrary("objc", .{});
     }
     const run_font_bench = b.addRunArtifact(font_bench);

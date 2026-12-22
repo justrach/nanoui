@@ -15,6 +15,7 @@ const Surface = @import("surface.zig").Surface;
 const Key = @import("../ui/input.zig").Key;
 const textinput = @import("textinput.zig");
 const key_repeat = @import("key_repeat.zig");
+const tv = @import("tv_remote.zig");
 
 extern "c" const UIKeyboardWillChangeFrameNotification: objc.Object;
 extern "c" const UIKeyboardFrameEndUserInfoKey: objc.Object;
@@ -57,6 +58,8 @@ pub const view_methods = [_]objc.Method{
     .{ .name = "pressesBegan:withEvent:", .imp = &pressesBegan, .types = "v@:@@" },
     .{ .name = "pressesEnded:withEvent:", .imp = &pressesEnded, .types = "v@:@@" },
     .{ .name = "pressesCancelled:withEvent:", .imp = &pressesCancelled, .types = "v@:@@" },
+} ++ if (tv.enabled) [_]objc.Method{} else [_]objc.Method{
+    // tvOS has no keyboard over the view: its keyboard is a screen of its own.
     .{ .name = "keyboardChanged:", .imp = &keyboardChanged, .types = "v@:@" },
 };
 
@@ -88,6 +91,7 @@ pub fn attach(s: *Surface) void {
     objc.msg(void, v, "setUserInteractionEnabled:", .{objc.NO});
     objc.msg(void, s.uiview, "addSubview:", .{v});
     s.keys.input = v;
+    if (tv.enabled) return;
     const center = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
     objc.msg(void, center, "addObserver:selector:name:object:", .{ s.uiview, objc.sel("keyboardChanged:"), UIKeyboardWillChangeFrameNotification, @as(?objc.Object, null) });
 }
@@ -243,7 +247,12 @@ fn pressesBegan(obj: objc.Object, _: objc.SEL, presses: objc.Object, event: ?obj
             var taken = false;
             for (0..objc.msg(objc.NSUInteger, all, "count", .{})) |i| {
                 const press = objc.msg(objc.Object, all, "objectAtIndex:", .{i});
-                const key = objc.msg(?objc.Object, press, "key", .{}) orelse continue;
+                const key = objc.msg(?objc.Object, press, "key", .{}) orelse {
+                    // The Siri Remote's buttons have no key.
+                    if (tv.enabled and tv.pressBegan(s, press)) taken = true;
+                    if (s.dead) return;
+                    continue;
+                };
                 if (handle(s, key)) {
                     taken = true;
                     if (!s.dead) startRepeat(s, key);
@@ -260,26 +269,32 @@ fn pressesBegan(obj: objc.Object, _: objc.SEL, presses: objc.Object, event: ?obj
 // The system sees the end of every press, taken or not, as it sees their
 // beginning when nanoui doesn't take them.
 fn pressesEnded(obj: objc.Object, _: objc.SEL, presses: objc.Object, event: ?objc.Object) callconv(.c) void {
-    released(obj, presses, event);
+    if (released(obj, presses, event)) return;
     objc.msgSuper(void, obj, objc.class("UIView"), "pressesEnded:withEvent:", .{ presses, event });
 }
 
 fn pressesCancelled(obj: objc.Object, _: objc.SEL, presses: objc.Object, event: ?objc.Object) callconv(.c) void {
-    released(obj, presses, event);
+    if (released(obj, presses, event)) return;
     objc.msgSuper(void, obj, objc.class("UIView"), "pressesCancelled:withEvent:", .{ presses, event });
 }
 
 /// Keys let go: the modifiers held are the event's, less the modifier
-/// keys let go now (the event may count them still).
-fn released(obj: objc.Object, presses: objc.Object, event: ?objc.Object) void {
-    const s = objc.getZig(Surface, obj) orelse return;
-    if (s.dead) return;
+/// keys let go now (the event may count them still). True when they were
+/// a remote's presses nanoui took: the system sees no end either (a Menu
+/// it saw end would leave the app).
+fn released(obj: objc.Object, presses: objc.Object, event: ?objc.Object) bool {
+    const s = objc.getZig(Surface, obj) orelse return false;
+    if (s.dead) return false;
+    var remote = false;
     setModifiers(s, if (event) |e| objc.msg(objc.NSInteger, e, "modifierFlags", .{}) else 0);
     const in = &s.ctx.input;
     const all = objc.msg(objc.Object, presses, "allObjects", .{});
     for (0..objc.msg(objc.NSUInteger, all, "count", .{})) |i| {
         const press = objc.msg(objc.Object, all, "objectAtIndex:", .{i});
-        const key = objc.msg(?objc.Object, press, "key", .{}) orelse continue;
+        const key = objc.msg(?objc.Object, press, "key", .{}) orelse {
+            if (tv.enabled and tv.pressEnded(s, press)) remote = true;
+            continue;
+        };
         const code = objc.msg(objc.NSInteger, key, "keyCode", .{});
         if (s.keys.repeat.release(code)) releaseHeld(&s.keys);
         // The left and right Control, Shift, Option and Command keys.
@@ -291,6 +306,7 @@ fn released(obj: objc.Object, presses: objc.Object, event: ?objc.Object) void {
             else => {},
         }
     }
+    return remote;
 }
 
 fn startRepeat(s: *Surface, key: objc.Object) void {

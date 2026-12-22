@@ -46,7 +46,7 @@ fn defaultFonts() []const u8 {
     return switch (builtin.os.tag) {
         .windows => "C:\\Windows\\Fonts",
         .macos => "/System/Library/Fonts",
-        .ios => "/System/Library/Fonts",
+        .ios, .tvos => "/System/Library/Fonts",
         .linux => if (builtin.abi.isAndroid()) "/system/fonts" else "/usr/share/fonts",
         else => unreachable,
     };

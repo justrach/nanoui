@@ -331,7 +331,7 @@ fn sent(job: *const Job, i: usize, hop: Hop) bool {
 }
 
 /// Linux, Windows and Android: Apple's systems come here only in this file's tests.
-const has_tls = builtin.os.tag != .macos and builtin.os.tag != .ios;
+const has_tls = builtin.os.tag != .macos and builtin.os.tag != .ios and builtin.os.tag != .tvos;
 
 fn sendTls(io: Io, job: *Job, hop: Hop) anyerror!void {
     if (!has_tls) return error.UnsupportedScheme;

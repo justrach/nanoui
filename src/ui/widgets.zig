@@ -280,7 +280,9 @@ pub const ButtonOptions = struct {
     icon: []const u8 = "",
     /// Enabled buttons can take Tab focus and activate with Return or Space.
     /// Visible keyboard focus uses the configured `Context.focus_ring`.
-    focusable: bool = false,
+    /// On tvOS they do unless told not to: the remote reaches only what
+    /// takes the focus.
+    focusable: bool = @import("builtin").os.tag == .tvos,
 };
 
 pub fn button(c: *Context, title: []const u8, opts: ButtonOptions) Interaction {

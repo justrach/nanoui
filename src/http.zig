@@ -15,7 +15,7 @@
 //! `Response.headers` what the server said.
 const std = @import("std");
 const builtin = @import("builtin");
-const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
+const apple = builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos;
 const objc = if (apple) @import("objc.zig") else struct {};
 const portable = @import("http_portable.zig");
 

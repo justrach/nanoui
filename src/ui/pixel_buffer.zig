@@ -5,7 +5,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const gpu = @import("gpu.zig");
 
-pub const enabled = builtin.os.tag == .macos or builtin.os.tag == .ios;
+pub const enabled = builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos;
 
 extern "c" fn CVPixelBufferGetPixelFormatType(pb: *anyopaque) u32;
 extern "c" fn CVPixelBufferGetWidth(pb: *anyopaque) usize;

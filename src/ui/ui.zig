@@ -259,6 +259,8 @@ pub const tooltipWith = @import("tooltip.zig").tooltipWith;
 pub const list = @import("list.zig").list;
 pub const ListOptions = @import("list.zig").Options;
 pub const ListRows = @import("list.zig").Rows;
+/// Focus moved by arrows between boxes (a TV remote's, a gamepad's): `focus_move.move`.
+pub const focus_move = @import("focus_move.zig");
 pub const Tester = @import("tester.zig").Tester;
 pub const TesterOptions = @import("tester.zig").Options;
 pub const TesterShared = @import("tester.zig").Shared;
@@ -345,6 +347,7 @@ pub const View = struct {
 test {
     _ = @import("tests_shader_sync.zig");
     _ = @import("tests_ruler.zig");
+    _ = @import("focus_move.zig");
     // The one press in flight: a second button ignored, a stale press replaced.
     _ = @import("pointer_press.zig");
     _ = @import("pen.zig");

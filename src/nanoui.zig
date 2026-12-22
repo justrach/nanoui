@@ -13,8 +13,8 @@ const builtin = @import("builtin");
 
 // Zig 0.17.0 and 0.17.1's std can't build for iOS as they ship (`tools/ios/zig-lib.sh`).
 comptime {
-    if (builtin.os.tag == .ios and std.process.can_replace) @compileError(
-        \\Zig 0.17.0 and 0.17.1's std can't build programs for iOS (std.process.can_replace).
+    if ((builtin.os.tag == .ios or builtin.os.tag == .tvos) and std.process.can_replace) @compileError(
+        \\Zig 0.17.0 and 0.17.1's std can't build programs for iOS or tvOS (std.process.can_replace).
         \\Build with the fixed copy tools/ios/zig-lib.sh makes:
         \\  zig build $(sh tools/ios/zig-lib.sh) -Dtarget=aarch64-ios-simulator
     );
@@ -51,7 +51,8 @@ const plat = switch (builtin.os.tag) {
         pub const desktop = @import("linux/desktop.zig");
         pub const fdwatch = @import("linux/fdwatch.zig");
     },
-    .ios => struct {
+    // tvOS is UIKit too: the iOS backend, with the remote's focus (`ios/tv_remote.zig`).
+    .ios, .tvos => struct {
         pub const app = @import("ios/app.zig");
         pub const window = @import("ios/window.zig");
         pub const menu = @import("menu_accel.zig");
@@ -69,7 +70,7 @@ const plat = switch (builtin.os.tag) {
         pub const desktop = @import("windows/desktop.zig");
         pub const fdwatch = @import("windows/fdwatch.zig");
     },
-    else => @compileError("nanoui runs on macOS, iOS, Android, Linux and Windows"),
+    else => @compileError("nanoui runs on macOS, iOS, tvOS, Android, Linux and Windows"),
 };
 
 /// Android's entry and panic handler, for an app's library's root
@@ -78,7 +79,7 @@ pub const web = if (builtin.os.tag == .wasi) @import("web/web.zig") else struct 
 pub const android = if (is_android) @import("android/main.zig") else struct {};
 
 /// The Objective-C runtime (macOS and iOS).
-pub const objc = if (mac or builtin.os.tag == .ios) @import("objc.zig") else struct {};
+pub const objc = if (mac or builtin.os.tag == .ios or builtin.os.tag == .tvos) @import("objc.zig") else struct {};
 pub const ui = @import("ui/ui.zig");
 /// HTTP requests answered on the main thread (http.zig).
 pub const http = @import("http.zig");
@@ -272,7 +273,7 @@ test {
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
-    if (builtin.os.tag == .ios) {
+    if (builtin.os.tag == .ios or builtin.os.tag == .tvos) {
         inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("ios/surface.zig"), @import("ios/surface_display.zig"), @import("ios/keys.zig"), @import("ios/touch.zig"), @import("ios/access.zig") }) |m| std.testing.refAllDecls(m);
         _ = @import("ios/access.zig");
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("ios/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
