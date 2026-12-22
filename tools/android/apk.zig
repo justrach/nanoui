@@ -306,10 +306,10 @@ pub fn apk(b: *std.Build, lib: *std.Build.Step.Compile, opts: Options) std.Build
     // The manifest and the theme, compiled and linked by aapt2.
     const files = b.addWriteFiles();
     const manifest = files.add("AndroidManifest.xml", manifestXml(b, lib.name, target, opts));
-    _ = files.add("res/values/themes.xml", if (opts.launch_background != null) theme.themeXml(true) else theme.themeXml(false));
+    _ = files.add("res/values/themes.xml", theme.themeXml(opts.launch_background != null));
     if (opts.launch_background) |colors| {
-        _ = files.add("res/values/launch_colors.xml", theme.launchColorXml(b.allocator, colors.light));
-        _ = files.add("res/values-night/launch_colors.xml", theme.launchColorXml(b.allocator, colors.dark));
+        _ = files.add("res/values/launch_background.xml", theme.launchBackgroundXml(b.allocator, colors.light));
+        _ = files.add("res/values-night/launch_background.xml", theme.launchBackgroundXml(b.allocator, colors.dark));
     }
     if (opts.icon) |icon| _ = files.addCopyFile(icon, "res/mipmap/icon.png");
     if (opts.adaptive_icon) |icon| {

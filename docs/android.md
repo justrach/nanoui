@@ -37,8 +37,6 @@ Android selects the adaptive layers from API 26. The optional monochrome
 PNG supplies the alpha mask for themed launchers from API 33. Supply the
 bitmap fallback when the minimum SDK is below 26. Center artwork within
 Android's [adaptive icon safe area](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive).
-Android 12's splash screen shows the adaptive icon in the launcher's mask;
-a bitmap `icon` alone is shrunk inside a plain shape of Android's.
 
 Apps run on Android 10 (API 29) and later; `-Dtarget=x86_64-linux-android`
 builds for x86 emulators and Chromebooks. A release build of the gallery
@@ -53,12 +51,13 @@ fits Android: nanoui translates the one and asks Android's resolver instead.
 
 Not yet: pages, TalkBack accessibility, more than three buttons in a message, and predictive Back's animation. See the [Android roadmap](roadmap.md#android) and [benchmarks](benchmarks.md#android).
 
-## Launch color
+## Launch background
 
 From Android 12, a cold launch shows a splash screen: the launcher icon on
 the window's background, then that background until the app's first frame.
-It is the system theme's (near black in dark mode, near white in light)
-unless the app gives its own, light and dark, as `ui.Color.hex` takes them:
+Without one of the app's, the color is the system theme's (near black in
+dark mode, near white in light). An app gives its own, light and dark, as
+`ui.Color.hex` takes them:
 
 ```zig
 const apk = android.apk(b, lib, .{
@@ -70,7 +69,9 @@ const apk = android.apk(b, lib, .{
 
 Those are nanoui's own theme's backgrounds. The window keeps the color the
 app launched with when dark mode changes while it runs (the app handles
-`uiMode` itself); nanoui's surface covers it.
+`uiMode` itself); nanoui's surface covers it. The splash screen shows the
+adaptive icon in the launcher's mask; a bitmap `icon` alone is shrunk
+inside a plain shape of Android's.
 
 ## App activity
 

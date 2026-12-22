@@ -178,7 +178,7 @@ src/kit/              nanoui.kit: components after GPUI Kit (buttons, overlays, 
                       menu.zig: submenus; safe_triangle.zig: aim prediction (on by default)
 tools/*.Dockerfile    Linux (GTK, Xvfb) and Windows (Wine) test images
 tools/ios/            app bundles (bundle.zig, finish.sh, check-bundle.sh), the Simulator (sim.sh), Zig's lib fixed (zig-lib.sh)
-tools/android/        APKs (apk.zig: the SDK, the manifest, aapt2, pack.zig, apksigner; theme.zig), run.sh, emulator.sh
+tools/android/        APKs (apk.zig: the SDK, the manifest and theme.zig's theme, aapt2, pack.zig, apksigner), run.sh, emulator.sh
 examples/             hello (webview), counter and gallery (native UI), menu (safe triangle), browser (local and remote pages)
 hillclimb/            headless benchmarks against mygo (its own package)
 apps/nanoterm/        the first app: a Warp-like terminal with ACP agents
