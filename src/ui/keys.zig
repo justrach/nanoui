@@ -98,10 +98,29 @@ pub fn ansiChar(code: u16) u21 {
     };
 }
 
+/// The digit printed on Mac virtual key `code`, where its layout types
+/// something else there (`key`, unshifted): AZERTY's `&` on the 1 key,
+/// Czech's `+`. 0 off the digit row and where the layout types the digit.
+pub fn printedDigit(code: u16, key: u21) u21 {
+    const ansi = ansiChar(code);
+    return if (ansi >= '0' and ansi <= '9' and key != ansi) ansi else 0;
+}
+
 test "shifted punctuation names its key" {
     try std.testing.expectEqual(@as(?u21, '1'), unshiftedUs('!'));
     try std.testing.expectEqual(@as(?u21, null), unshiftedUs('a'));
     try std.testing.expectEqual(@as(u21, '1'), ansiChar(18));
+}
+
+test "a digit-row key names the digit printed on it where its layout types something else" {
+    // AZERTY's 1 key types `&`, Czech's 1 key `+` and its 2 key `ě`.
+    try std.testing.expectEqual(@as(u21, '1'), printedDigit(18, '&'));
+    try std.testing.expectEqual(@as(u21, '1'), printedDigit(18, '+'));
+    try std.testing.expectEqual(@as(u21, '2'), printedDigit(19, 0x11B));
+    // A layout with digits there, and keys off the digit row, have none.
+    try std.testing.expectEqual(@as(u21, 0), printedDigit(19, '2'));
+    try std.testing.expectEqual(@as(u21, 0), printedDigit(0, 'q'));
+    try std.testing.expectEqual(@as(u21, 0), printedDigit(27, '-'));
 }
 
 test "labels" {

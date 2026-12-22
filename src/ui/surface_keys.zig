@@ -114,7 +114,7 @@ fn keyUp(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void {
     if (ign.len == 0) return;
     const cp = std.unicode.utf8Decode(ign[0..@min(ign.len, cf.seqLen(ign[0]))]) catch return;
     const key = shortcutKey(event, code, cp, in.shift);
-    in.queueKeyUp(s.gpa, .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift });
+    in.queueKeyUp(s.gpa, .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift, .digit = keys.printedDigit(code, key) });
     if (s.in_frame) s.requestFrame() else s.frame();
 }
 
@@ -183,7 +183,7 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
         // Option too: a text field with Emacs's keys takes ⌥B, ⌥F, ⌥D.
         if (in.cmd or (!composing and (in.ctrl or in.alt or special or no_field))) {
             s.ctx.shortcut_taken = false;
-            in.shortcut = .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift };
+            in.shortcut = .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift, .digit = keys.printedDigit(code, key) };
             s.frame();
             if (!Surface.alive(tok)) return;
             in.shortcut = null;
