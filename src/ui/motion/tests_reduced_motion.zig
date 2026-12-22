@@ -83,3 +83,41 @@ test "reduced motion settles drawer position and opacity mid-flight" {
     try testing.expectEqual(@as(f32, 1), drawer.last.opacity);
     try testing.expect(!drawer.last.animating);
 }
+
+const Fade = struct {
+    on: bool = false,
+    reduce: bool = false,
+    legacy_flag: bool = false,
+    value: f32 = 0,
+    fn view(s: *Fade, c: *ui.Context) void {
+        c.reduced_motion = s.reduce and !s.legacy_flag;
+        c.reduce_motion = s.reduce and s.legacy_flag;
+        s.value = c.animate(1, 0, if (s.on) 1 else 0, 12);
+    }
+};
+
+test "either reduced motion flag makes Context.animate its target at once" {
+    var eased: Fade = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&eased, Fade.view), .{});
+    eased.on = true;
+    t.advance(0.05);
+    const moving = eased.value > 0 and eased.value < 1 and t.ctx.animating;
+    t.deinit();
+    try testing.expect(moving);
+
+    for ([_]bool{ false, true }) |legacy| {
+        var s: Fade = .{ .reduce = true, .legacy_flag = legacy };
+        try t.init(testing.allocator, .init(&s, Fade.view), .{});
+        defer t.deinit();
+        s.on = true;
+        t.advance(0.05);
+        try testing.expectEqual(@as(f32, 1), s.value);
+        try testing.expect(!t.ctx.animating);
+        // Turned off again, the value starts from where it was shown.
+        s.reduce = false;
+        t.advance(0.05);
+        try testing.expectEqual(@as(f32, 1), s.value);
+        try testing.expect(!t.ctx.animating);
+    }
+}

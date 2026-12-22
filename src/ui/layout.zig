@@ -8,7 +8,7 @@ const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 const text = @import("text.zig");
 const wrap = @import("layout_wrap.zig");
-const rich = text.rich;
+const measure_text = @import("measure_text.zig");
 
 fn main(d: types.Direction, s: types.Size) f32 {
     return if (d == .row) s.w else s.h;
@@ -101,33 +101,18 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
     var escape = st.layer > 0 or st.absolute or st.fixed or st.transform != null or st.offset.x != 0 or st.offset.y != 0 or st.scale != 1 or st.rotation != 0 or st.turn != 0 or st.shadow != null or st.shadows.len > 0 or st.layout_motion != 0 or st.settle_y != null or st.spin != 0 or st.pulse != null or st.scroll or st.scroll_x or st.wheel or st.occlude or st.group or st.selectable or st.gap < 0 or st.padding.top < 0 or st.padding.right < 0 or st.padding.bottom < 0 or st.padding.left < 0;
     switch (n.content) {
         .text => |*t| {
-            if (!c.text_warmed) {
-                text.warmCaches(c.text);
-                c.text_warmed = true;
-            }
-            const lh = c.text.lineHeight(t.style);
+            const m = measure_text.laid(c, t.str, t.style, t.spans, inner_w);
+            content = m.size;
             if (t.style.wrap) {
                 flexible = true;
-                t.lines = c.text.wrapAttributed(t.str, t.style, t.spans, inner_w);
-                // At most `max_lines`; `arrange` ends the last in "…" (`text.fitLines`).
-                if (t.style.max_lines > 0 and t.lines.len > t.style.max_lines) t.lines = t.lines[0..t.style.max_lines];
-                for (t.lines) |l| content.w = @max(content.w, l.width);
-                content.h = lh * @as(f32, @floatFromInt(t.lines.len));
-                if (c.pixel_snap and c.pixel_snap_text) content = .{ .w = ceilDevice(content.w, c.scale), .h = ceilDevice(content.h, c.scale) };
+                t.lines = m.lines;
             } else {
-                const w = if (rich.styled(t.spans)) rich.layout(c.text, t.str, t.style, t.spans, 0).width else c.text.width(t.str, t.style);
-                content.w = if (c.pixel_snap and c.pixel_snap_text) ceilDevice(w, c.scale) else @ceil(w);
-                content.h = if (c.pixel_snap and c.pixel_snap_text) ceilDevice(lh, c.scale) else lh;
                 // Cut (`text.fit`) or faded to fit: a row may shrink it.
                 flexible = t.style.truncate != .none;
                 if (t.style.truncate != .none) content.w = @min(content.w, inner_w);
             }
         },
-        .icon => |ic| {
-            if (c.text.atlas.symbol(ic.name, ic.size, @backingInt(ic.weight))) |sp| {
-                content = .{ .w = sp.w + 2 * sp.x, .h = sp.h + 2 * sp.y };
-            } else content = .{ .w = ic.size, .h = ic.size };
-        },
+        .icon => |ic| content = measure_text.icon(c, ic.name, ic.size, ic.weight),
         // Sized by its style (the widget gives the size).
         .image, .texture, .hole => {},
         .canvas => escape = true,
@@ -196,9 +181,7 @@ fn measureAt(c: *Context, index: u32, avail_w: f32, assigned: bool) types.Size {
 }
 
 /// Points rounded up to a device pixel, tolerating floating-point noise.
-fn ceilDevice(v: f32, scale: f32) f32 {
-    return @ceil(@max(v, 0) * scale - 0.001) / scale;
-}
+const ceilDevice = measure_text.ceilDevice;
 
 /// Snap absolute edges, not widths: adjacent boxes keep a common edge.
 pub fn snapToPixels(c: *Context) void {

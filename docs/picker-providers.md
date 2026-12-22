@@ -1,5 +1,17 @@
 # Use a provider with kit.picker
 
+`kit.picker.draw` is the drawn overlay: the app holds a `Session` and a
+provider whose `poll(revision, query)` returns an `Offer` (stable ids,
+groups, match spans, enabled flags). The view owns the query field (with
+IME), keyboard motion, empty / loading / error states, Escape and focus
+return, and listbox / option roles. Ranking, search and running the
+chosen action stay in `poll` and the `Event.activate` handler. A reply
+whose revision is not the session's current request is dropped.
+
+Call `draw` before overlays that also bind Escape (`kit.dialog`): the
+card sits on a higher layer. Give each picker on screen its own
+`Options.id` and layer. Widget tests live in `src/kit/picker_view_tests.zig`.
+
 Use [Collection Picker](../examples/collection-picker/main.zig) for the
 query field, focus return and result roles, and [Async Picker](../examples/picker-async/main.zig)
 (`zig build run-picker-async`, `zig build test-picker-async`) for a runnable

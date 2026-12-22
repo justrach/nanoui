@@ -109,3 +109,99 @@ test "assigning to style sets its text" {
     try r.expectJs("b.style = 'fill: blue'; b.style.fill", "blue");
     try r.expectJs("a.style = ''; a.hasAttribute('style')", "false");
 }
+
+test "wave 12 regexp and arm64 jit get_field/put_field fusions" {
+    var r: util.Run = undefined;
+    try r.start();
+    defer r.stop();
+    try r.html("<!doctype html><div></div>");
+    try r.expectJs("/[^<>]+/.exec('<div class=\"a\">hi</div>')[0]", "div class=\"a\"");
+    try r.expectJs("/[\\s\\S]+z/.exec('ab\\ncd\\nezxy')[0]", "ab\ncd\nez");
+    try r.expectJs("/.*(?:b|d)x/.exec('aaaaaabccdeeeedx')[0]", "aaaaaabccdeeeedx");
+    try r.expectJs(
+        \\(function(){
+        \\  class Box { constructor(v) { this.x = v; this.flag = (v & 1) === 0; }
+        \\    step(n) { var sum = 0; for (var i = 0; i < n; i++) {
+        \\      if (this.flag) { var v = this.x; this.x = v + 2; } else { this.x = this.x + 1; }
+        \\      var cur = this.x; sum += cur; } return sum; } }
+        \\  var b = new Box(2), out = 0; for (var k = 0; k < 25; k++) out = b.step(4); return out + ',' + b.x;
+        \\})()
+    , "796,202");
+    try r.expectJs(
+        \\(function(){
+        \\  var o = { get boom() { throw new Error('ok'); }, get val() { return this.k + 1; }, k: 40 };
+        \\  function readLoc(x) { var v = x.val; if (!x.missing) return v; return 0; }
+        \\  function hitBoom(x) { try { return x.boom; } catch (e) { return e.message; } }
+        \\  var res = 0, h = ''; for (var i = 0; i < 25; i++) { res = readLoc(o); h = hitBoom(o); } return res + ',' + h;
+        \\})()
+    , "41,ok");
+    try r.expectJs(
+        \\(function(){
+        \\  function kindOf(x) {
+        \\    if (typeof x === 'undefined') return 1;
+        \\    if ('string' === typeof x) return 2;
+        \\    if (typeof x === 'function') return 3;
+        \\    if (typeof x === 'number') return 4;
+        \\    if (typeof x === 'boolean') return 5;
+        \\    if (typeof x === 'object' && x !== null) return 6;
+        \\    return 0;
+        \\  }
+        \\  function lenSum(a, s, c) {
+        \\    var total = 0;
+        \\    for (var i = 0; i < 30; i++) {
+        \\      a[i & 3] = i;
+        \\      if (a.length && s.length) total += a.length + s.length + c.length;
+        \\    }
+        \\    return total + kindOf(undefined) + kindOf('hi') + kindOf(kindOf) + kindOf(7) + kindOf(true) + kindOf({}) + kindOf(null);
+        \\  }
+        \\  var d = document.querySelector('div');
+        \\  d.innerHTML = '<span class="a b" data-foo="ok" style="color: red; --x: &quot;a;b&quot;; color: blue !important">x</span><em class="b"></em>';
+        \\  var byTag = d.getElementsByTagName('SPAN');
+        \\  var byCls = d.getElementsByClassName('a');
+        \\  var pre = byTag.length + ':' + byCls.length;
+        \\  var sp = byTag[0];
+        \\  sp.setAttribute('data-bar', '1');
+        \\  d.lastChild.className = 'a b';
+        \\  var f = document.createDocumentFragment();
+        \\  f.appendChild(document.createElement('span'));
+        \\  d.appendChild(f);
+        \\  var post = byTag.length + ':' + byCls.length + ':' + sp.dataset.foo + ':' + sp.attributes.length + ':' + sp.style.color + ':' + sp.style.getPropertyValue('color');
+        \\  return pre + '|' + post + '|' + lenSum([1, 2, 3, 4], 'abc', d.children);
+        \\})()
+    , "1:1|2:2:ok:4:blue:blue|321");
+    try r.expectJs(
+        \\(function(){
+        \\  var host = document.querySelector('div');
+        \\  host.innerHTML = '<div id="p"><span id="c1" class="length alpha" style="color: red">a</span><span id="c2">b</span></div>';
+        \\  var p = document.getElementById('p');
+        \\  var c1 = document.getElementById('c1');
+        \\  var c2 = document.getElementById('c2');
+        \\  function walk(node, other) {
+        \\    return node.nodeType +
+        \\      (node.parentNode === other.parentElement ? 1 : 0) +
+        \\      (other.firstChild && other.lastChild ? 1 : 0) +
+        \\      (node.nextSibling === other ? 1 : 0) +
+        \\      (other.previousSibling === node ? 1 : 0) +
+        \\      (node.ownerDocument === document ? 1 : 0) +
+        \\      (other.parentNode.firstElementChild === node ? 1 : 0) +
+        \\      (node.nextElementSibling === other && other.previousElementSibling === node ? 1 : 0) +
+        \\      node.classList.length +
+        \\      (node.style.color === 'red' ? 1 : 0);
+        \\  }
+        \\  var sum = 0;
+        \\  for (var i = 0; i < 150; i++) sum += walk(c1, c2);
+        \\  var disc = document.createElement('div');
+        \\  var hid = document.createElement('div');
+        \\  hid.style.display = 'none';
+        \\  hid.style.width = '40px';
+        \\  host.appendChild(hid);
+        \\  var dr = disc.getBoundingClientRect();
+        \\  var hr = hid.getBoundingClientRect();
+        \\  var geomOk = (dr.width === 0 && disc.getClientRects().length === 0 && disc.offsetParent === null &&
+        \\    hr.width === 0 && hid.getClientRects().length === 0 && hid.offsetParent === null &&
+        \\    getComputedStyle(hid).display === 'none');
+        \\  return sum + ':' + c1.classList[0] + ':' + geomOk;
+        \\})()
+    , "1650:length:true");
+    try r.expectNoErrors();
+}

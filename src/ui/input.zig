@@ -5,6 +5,7 @@
 //! pointer and keys of this event.
 const std = @import("std");
 pub const Pen = @import("pen.zig").Pen;
+const pen_samples = @import("pen_samples.zig");
 const types = @import("types.zig");
 
 pub const Key = enum { backspace, delete, insert, left, right, up, down, home, end, enter, tab, escape, page_up, page_down, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12 };
@@ -104,6 +105,15 @@ pub const Replacement = struct {
     source: Source = .edit,
 };
 
+/// A screen reader set the selection in a published document.
+pub const A11ySelect = struct {
+    id: u64,
+    anchor_paragraph: u64,
+    anchor: usize,
+    caret_paragraph: u64,
+    caret: usize,
+};
+
 /// What text input does to the focused text, in AppKit's terms: typed or
 /// pasted text, an input method's composition, and editing commands.
 pub const TextOp = union(enum) {
@@ -194,11 +204,41 @@ pub const FocusedText = struct {
     carry_selection: bool = false,
     /// Platform text services contract (range geometry, hit testing, revision, capabilities).
     services: @import("text_services.zig").Callbacks = .{},
+    /// The style the text is drawn in (its color set), and the built-in
+    /// field's visual lines in it: for range geometry and text attributes
+    /// (`access_range`). A password field and a custom editor may publish a
+    /// style without lines.
+    style: ?types.TextStyle = null,
+    lines: ?TextLines = null,
+    /// Misspelled UTF-8 ranges in `text`, sorted and bounded. Empty for passwords.
+    misspellings: []const @import("text_services.zig").ByteRange = &.{},
 
     /// Whether this hit belongs to the field or its separate selection surface.
     pub fn ownsHit(f: FocusedText, hit: u64) bool {
         return hit != 0 and (hit == f.id or hit == f.selection_hit);
     }
+};
+
+/// Bytes `range` of box `id`'s text, to scroll into its text view at the
+/// view's `edge` (UI Automation's ScrollIntoView). A range already in view
+/// stays where it is; one taller than the view keeps its start in view.
+pub const TextReveal = struct {
+    id: u64,
+    range: @import("text_services.zig").ByteRange,
+    edge: enum { top, bottom } = .top,
+};
+
+/// A field's visual lines as the frame laid them out: each line's bytes,
+/// drawn `line_height` below the one before, from `origin` (in view points,
+/// the field's scroll taken off). `lines` is the frame's memory: it lasts
+/// until the next frame.
+pub const TextLines = struct {
+    lines: []const @import("textfield_lines.zig").Line,
+    origin: types.Point,
+    line_height: f32,
+    /// The line the caret is drawn on: where two lines share its byte, the
+    /// first after End (a text area's `wrap_end`), else the second.
+    caret_line: usize = 0,
 };
 
 /// Where copied text goes: the system's clipboard, or the Tester's own.
@@ -306,6 +346,23 @@ pub const Input = struct {
     /// Host state: the pen in proximity is its eraser end (macOS reports
     /// it once, as the pen comes near).
     pen_eraser_near: bool = false,
+    /// Every point the pen passed since the last frame, oldest first, the
+    /// latest at `mouse`: on iOS each touch's coalesced samples (an Apple
+    /// Pencil's 240 a second), on macOS and Windows a sample per event.
+    /// Stroke through them rather than from frame to frame. An edge.
+    pen_samples: pen_samples.Trail = .{},
+    /// Where the system expects the pen next (iOS's predicted touches):
+    /// draw them ahead of the stroke to hide latency, and drop them when
+    /// the next frame comes. An edge.
+    pen_predicted: pen_samples.Predicted = .{},
+    /// Samples already reported whose estimated force or angles came in
+    /// (iOS), matched by `Sample.estimate`. An edge.
+    pen_revised: pen_samples.Revised = .{},
+    /// An Apple Pencil's double-tap or squeeze in this event.
+    pen_gesture: ?pen_samples.Gesture = null,
+    /// The user's "Only Draw with Apple Pencil" (iOS): a canvas then leaves
+    /// fingers to scroll and select. State.
+    pen_only_drawing: bool = false,
     /// The secondary button went down in this event: the right one, or a
     /// Control-click on the Mac. It isn't a press (`pressed` stays false):
     /// it asks for a box's context menu (`Div.secondaryClicked`).
@@ -326,6 +383,10 @@ pub const Input = struct {
     /// VoiceOver activated box `id` (a double tap): its `interact` reports
     /// a click wherever the pointer is.
     a11y_press: u64 = 0,
+    /// An assistive client asked to show a range of a text (`TextReveal`).
+    a11y_reveal: ?TextReveal = null,
+    /// A screen reader set the selection in a published document (`access.document`).
+    a11y_select: ?A11ySelect = null,
     /// A pinch in this event (two fingers on a touch screen, a trackpad's
     /// magnify): how much it scaled by (1: none), about `mouse`.
     zoom: f32 = 1,
@@ -415,12 +476,18 @@ pub const Input = struct {
         i.released = false;
         i.pointer_cancelled = false;
         i.secondary = false;
+        i.pen_samples.clear();
+        i.pen_predicted.clear();
+        i.pen_revised.clear();
+        i.pen_gesture = null;
         i.scroll = .{};
         i.scroll_phase = .none;
         i.mods_changed = false;
         i.drop = null;
         i.a11y_step = null;
         i.a11y_press = 0;
+        i.a11y_reveal = null;
+        i.a11y_select = null;
         i.zoom = 1;
         i.pan = .{};
         i.swipe = null;

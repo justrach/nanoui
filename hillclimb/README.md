@@ -54,6 +54,9 @@ last`) and with its best (`Δ best`). Changes within ±5% are noise.
 - **dashboard**: 12 cards of text, a large number and a progress bar.
 - **springs**: 2 000 boxes whose targets move every frame, through `ui.motion`.
 - **letters**: staggered animated text that restarts every 45 frames.
+- **tree**: 5 000 rows of a label and a button in a plain column, not
+  virtualized and the same every frame: a large window drawn again when
+  nothing changed. nanoui's only (mygo's twin and Clay have none).
 
 On Linux (and elsewhere without Metal) the same scenes run through
 `ui.Tester` and the CPU raster, offscreen. No window opens.

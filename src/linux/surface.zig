@@ -7,6 +7,8 @@
 //! `surface_keys.zig`.
 const std = @import("std");
 const gtk = @import("gtk.zig");
+const titlebar = @import("titlebar.zig");
+const drop_files = @import("drop_files.zig");
 const ime = @import("ime.zig");
 const ui = @import("../ui/ui.zig");
 const types = @import("../ui/types.zig");
@@ -21,6 +23,7 @@ const keys_side = @import("surface_keys.zig");
 const theme_side = @import("surface_theme.zig");
 const ctx_mod = @import("../ui/context.zig");
 const clock = @import("../ui/clock.zig");
+const next_frame = @import("../ui/next_frame.zig");
 const Theme = @import("../ui/theme.zig").Theme;
 const Context = ctx_mod.Context;
 const Window = @import("window.zig").Window;
@@ -43,9 +46,12 @@ pub const Surface = struct {
     last_frame_time: f64 = 0,
     start_time: f64,
     tick: c_uint = 0,
+    /// The tick callback is wanted after this frame (`next_frame.after`).
+    ticking: bool = false,
     idle: c_uint = 0,
     close_idle: c_uint = 0,
-    /// A frame asked for later (`frameIn`).
+    close_pending: bool = false,
+    /// A frame asked for later (`frameIn`, or a pulse's next).
     later: c_uint = 0,
     theme_override: ?Theme = null,
     /// The theme the view last picked (`c.theme_chosen`); null: the system's.
@@ -53,14 +59,16 @@ pub const Surface = struct {
     /// Follows the system's appearance (`appearance.zig`).
     watches: appearance.Watch = .{},
     cursor: ctx_mod.Cursor = .arrow,
+    drops: drop_files.State = .{},
     ime_state: ime.State = .{},
-    /// The press that started a double or triple click was already sent.
-    pressed: bool = false,
+    caption: bool = false,
     /// A frame is being built, and another was asked for meanwhile.
     in_frame: bool = false,
     pending: bool = false,
     first_drawn: bool = false,
     active_signal: c_ulong = 0,
+    /// A clipboard read can dispatch the close event in a nested loop.
+    paste_waiter: ?*bool = null,
     pub fn create(window: *Window, view: ui.View, theme_override: ?Theme) !*Surface {
         const gpa = window.app.gpa;
         const self = try gpa.create(Surface);
@@ -94,12 +102,12 @@ pub const Surface = struct {
         self.ctx.transparent_root = window.transparent != .none;
         self.watches.start(self, &appearanceChanged);
         ime.connect(self);
+        drop_files.connect(self);
         if (gtk.v4) {
             @import("surface_gtk4.zig").attachArea(self);
             return self;
         }
         self.attach(area);
-        gtk.v3.gtk_container_add(window.gtkwindow.?, area);
         return self;
     }
 
@@ -124,6 +132,7 @@ pub const Surface = struct {
     }
 
     pub fn destroy(self: *Surface) void {
+        if (self.paste_waiter) |live| live.* = false;
         const g = &gtk.api;
         if (self.active_signal != 0) g.g_signal_handler_disconnect(self.window.gtkwindow.?, self.active_signal);
         self.watches.stop();
@@ -133,6 +142,7 @@ pub const Surface = struct {
         if (self.later != 0) _ = g.g_source_remove(self.later);
         self.renderer = null;
         ime.disconnect(self);
+        drop_files.disconnect(self);
         g.g_object_unref(self.area);
         g.g_object_unref(self.im);
         self.instances.deinit(self.gpa);
@@ -159,10 +169,17 @@ pub const Surface = struct {
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;
         self.last_frame_time = now;
         self.in_frame = true;
+        const drop = drop_files.beforeBuild(self);
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
+        if (self.window.controls) |*controls| controls.center(c.title_bar_height);
         ime.afterBuild(self);
+        if (drop) |item| item.finish(true);
         self.in_frame = false;
+        if (self.close_pending) {
+            self.close_pending = false;
+            self.queueClose();
+        }
         if (self.gl) {
             glarea.api.gtk_gl_area_queue_render(self.area);
         } else if (self.pixels.damage(self.shown())) |d| {
@@ -175,17 +192,22 @@ pub const Surface = struct {
             if (gtk.v4) gtk.api.gtk_widget_queue_draw(self.area) else gtk.v3.gtk_widget_queue_draw_area(self.area, @intFromFloat(x0), @intFromFloat(y0), @intFromFloat(x1 - x0), @intFromFloat(y1 - y0));
         }
         self.updateCursor();
-        const more = c.animating or r.hot_changed;
+        // A hidden window's spin or pulse waits on the tick callback, which
+        // GTK first runs as the window shows again: nothing runs meanwhile.
+        const seen = gtk.api.gtk_widget_is_visible(self.area) != 0;
+        const next = next_frame.after(c.animating or r.hot_changed, c.frame_in, c.time_driven, seen);
+        self.ticking = next == .beat or next_frame.owed(c.time_driven, seen);
         if (self.later != 0) _ = gtk.api.g_source_remove(self.later);
         self.later = 0;
-        if (more and self.tick == 0) {
-            self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
-        } else if (!more and self.later == 0) if (c.frame_in) |s| {
-            // Something changes now and then: one frame, that much later.
-            self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, s * 1000)), onLater, self);
-        };
+        if (self.ticking and self.tick == 0) self.tick = gtk.api.gtk_widget_add_tick_callback(self.area, onTick, self, null);
+        // Something changes now and then: one frame, that much later.
+        if (next == .later) self.later = gtk.api.g_timeout_add(@intFromFloat(@max(1, next.later * 1000)), onLater, self);
         if (self.pending) self.requestFrame();
         if (!c.animating) self.last_frame_time = 0;
+    }
+
+    fn queueClose(self: *Surface) void {
+        if (self.close_idle == 0) self.close_idle = gtk.api.g_idle_add(closeWindow, self);
     }
 
     /// A frame soon, for changes from outside the view (a process's output).
@@ -216,13 +238,13 @@ pub const Surface = struct {
     fn onTick(_: *gtk.Widget, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int {
         const self: *Surface = @ptrCast(@alignCast(data));
         self.frame();
-        if (self.ctx.animating) return 1;
+        if (self.ticking) return 1;
         self.tick = 0;
         return 0;
     }
 
     pub fn shown(self: *Surface) canvas.Frame {
-        return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items };
+        return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items, .time = self.ctx.time };
     }
 
     /// What the frame is drawn over: nothing, in a transparent window.
@@ -250,13 +272,14 @@ pub const Surface = struct {
         gtk.v3.gdk_window_set_cursor(win, gtk.v3.gdk_cursor_new_from_name(gtk.api.gdk_display_get_default(), name));
     }
 
-    fn setMouse(self: *Surface, e: *gtk.Event) void {
+    fn setMouse(self: *Surface, e: *gtk.Event) c_uint {
         var x: f64 = 0;
         var y: f64 = 0;
         _ = gtk.v3.gdk_event_get_coords(e, &x, &y);
         var state: c_uint = 0;
         _ = gtk.v3.gdk_event_get_state(e, &state);
         self.pointerAt(x, y, state);
+        return state;
     }
 
     /// Where the pointer is, and the modifiers held.
@@ -284,7 +307,7 @@ pub fn glStart(s: *Surface) void {
     if (!s.gl) return;
     s.renderer = glarea.start(s.area) catch {
         // Not from inside the area's own signal: closing destroys the surface.
-        if (s.close_idle == 0) s.close_idle = gtk.api.g_idle_add(closeWindow, s);
+        s.queueClose();
         return;
     };
     const name = if (s.renderer.?.es) "OpenGL ES" else "OpenGL";
@@ -368,18 +391,19 @@ fn onPress(w: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int 
     var button: c_uint = 0;
     _ = gtk.v3.gdk_event_get_button(e, &button);
     if (button == 3) {
-        s.setMouse(e);
+        _ = s.setMouse(e);
         s.ctx.updateHot();
         s.ctx.secondaryDown();
         s.frame();
         return 1;
     }
     if (button != 1) return 0;
-    s.setMouse(e);
+    _ = s.setMouse(e);
     var count: c_uint = 1;
     _ = gtk.v3.gdk_event_get_click_count(e, &count);
-    const kind = gtk.v3.gdk_event_get_event_type(e);
+    const kind = gtk.api.gdk_event_get_event_type(e);
     s.ctx.input.click_count = count;
+    if (titlebar.press(s, kind == gtk.double_press)) return 1;
     // GTK sends a press for each click and then one more for a double
     // or triple click: that one only tells the count.
     if (kind == gtk.double_press or kind == gtk.triple_press) {
@@ -397,12 +421,16 @@ fn onRelease(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_in
     var button: c_uint = 0;
     _ = gtk.v3.gdk_event_get_button(e, &button);
     if (button != 1) return 0;
-    s.setMouse(e);
+    _ = s.setMouse(e);
     released(s);
     return 1;
 }
 
 pub fn released(s: *Surface) void {
+    if (s.caption) {
+        s.caption = false;
+        return;
+    }
     s.ctx.updateHot();
     s.ctx.pointerUp();
     s.frame();
@@ -410,12 +438,13 @@ pub fn released(s: *Surface) void {
 
 fn onMotion(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
     const s = of(data);
-    s.setMouse(e);
-    moved(s);
+    moved(s, s.setMouse(e));
     return 1;
 }
 
-pub fn moved(s: *Surface) void {
+pub fn moved(s: *Surface, state: c_uint) void {
+    if (state & gtk.button1_mask == 0) s.caption = false;
+    if (s.caption) return;
     const before = s.ctx.hot;
     s.ctx.updateHot();
     if (s.ctx.input.down or s.ctx.hot != before or s.ctx.wants_moves) {
@@ -442,7 +471,7 @@ pub fn left(s: *Surface) void {
 
 fn onScroll(_: *gtk.Widget, e: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
     const s = of(data);
-    s.setMouse(e);
+    _ = s.setMouse(e);
     var dx: f64 = 0;
     var dy: f64 = 0;
     var delta: f32 = 0;

@@ -256,12 +256,9 @@ fn substr(vm: *Vm, this: Value, args: []const Value) Error!Value {
 
 fn stringIterator(vm: *Vm, this: Value, _: []const Value) Error!Value {
     const s = try thisStr(vm, this);
-    const data = try vm.gpa.create(objmod.IterData);
+    const data = try vm.heap.allocAux(objmod.IterData);
     data.* = .{ .target = Value.fromString(s) };
-    const o = objmod.create(vm, vm.protos.string_iter, .string_iter) catch |e| {
-        vm.gpa.destroy(data);
-        return e;
-    };
+    const o = try objmod.create(vm, vm.protos.string_iter, .string_iter);
     o.payload = .{ .iter = data };
     return o.value();
 }
@@ -293,6 +290,7 @@ pub fn init(vm: *Vm) Error!void {
     try u.method(vm, p, "at", 1, atFn);
     try u.method(vm, p, "charAt", 1, charAt);
     try u.method(vm, p, "charCodeAt", 1, charCodeAt);
+    try vm.setPropIntrinsic(p, "charCodeAt", .str_char_code_at);
     try u.method(vm, p, "codePointAt", 1, codePointAt);
     try u.method(vm, p, "concat", 1, concat);
     try u.method(vm, p, "indexOf", 1, indexOf);

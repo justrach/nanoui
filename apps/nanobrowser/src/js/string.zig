@@ -11,6 +11,16 @@ const Value = @import("value.zig").Value;
 const PropKey = @import("value.zig").PropKey;
 const Vm = @import("vm.zig").Vm;
 const Error = @import("vm.zig").Error;
+const immortal = @import("string_immortal.zig");
+
+pub const Units = immortal.Units;
+pub const toUnits = immortal.toUnits;
+pub const Builder = immortal.Builder;
+pub const PrehashedStr = immortal.PrehashedStr;
+pub const prepareImmortal = immortal.prepareImmortal;
+pub const internImmortal = immortal.internImmortal;
+pub const fromImmortal = immortal.fromImmortal;
+pub const internAscii = immortal.internAscii;
 
 pub const max_length: usize = 512 * 1024 * 1024;
 
@@ -21,7 +31,7 @@ pub const Symbol = struct {
     is_registered: bool = false,
 };
 
-pub const inline_bytes = 24;
+pub const inline_bytes = 56;
 
 pub const JSString = struct {
     cell: Cell,
@@ -43,7 +53,7 @@ pub const JSString = struct {
 
     pub fn finalize(s: *JSString, gpa: Allocator) void {
         if (s.owns) gpa.free(@constCast(s.ptr[0..s.byte_len]));
-        if (s.u16s) |u| gpa.free(u[0..s.len16]);
+        if (!s.cell.slab_only) if (s.u16s) |u| gpa.free(u[0..s.len16]);
     }
 
     /// The string's bytes; flattens a rope first.
@@ -79,6 +89,12 @@ pub const JSString = struct {
                 out[n] = @intCast(d.cp);
                 n += 1;
             }
+        }
+        if (s.cell.slab_only) {
+            vm.heap.extra_u16s.append(vm.raw_gpa, .{ .str = s, .slice = out }) catch {
+                vm.gpa.free(out);
+                return error.OutOfMemory;
+            };
         }
         s.u16s = out.ptr;
         return out;
@@ -136,9 +152,13 @@ pub fn encode(cp: u32, out: []u8) usize {
 }
 
 /// Theorem 60 (`NanoUI.Speedometer3Climb.ascii_string_scan_and_char_keyword_atom_equiv`):
-/// Scans 8 bytes at a time for high bits (`0x8080808080808080`) and short-circuits `scan`.
-fn isAscii(b: []const u8) bool {
+/// Scans 16 bytes at a time via SIMD (`@Vector(16, u8)`) for high bits and short-circuits `scan`.
+pub fn isAscii(b: []const u8) bool {
     var i: usize = 0;
+    while (i + 16 <= b.len) : (i += 16) {
+        const v: @Vector(16, u8) = @as(*align(1) const [16]u8, @ptrCast(b.ptr + i)).*;
+        if ((@reduce(.Or, v) & 0x80) != 0) return false;
+    }
     while (i + 8 <= b.len) : (i += 8) {
         const w = @as(*align(1) const u64, @ptrCast(b.ptr + i)).*;
         if ((w & 0x8080808080808080) != 0) return false;
@@ -149,24 +169,32 @@ fn isAscii(b: []const u8) bool {
     return true;
 }
 
-const Scan = struct { len16: usize, has_lone: bool, valid: bool };
+pub const Scan = struct { len16: usize, has_lone: bool, valid: bool };
 
-fn scan(b: []const u8) Scan {
+pub fn scanBytes(b: []const u8) Scan {
     if (isAscii(b)) return .{ .len16 = b.len, .has_lone = false, .valid = true };
-    var r = Scan{ .len16 = 0, .has_lone = false, .valid = true };
-    var i: usize = 0;
-    while (i < b.len) {
-        const d = decode(b, i);
-        if (d.cp == 0xFFFD and d.len == 1) r.valid = false;
-        if (d.cp >= 0xD800 and d.cp < 0xE000) r.has_lone = true;
-        r.len16 += if (d.cp >= 0x10000) 2 else 1;
-        i += d.len;
-    }
-    return r;
+    return immortal.scanBytesSlow(b);
 }
 
-fn alloc(vm: *Vm, is_ascii: bool, ptr: [*]const u8, byte_len: usize, len16: usize) Error!*JSString {
+pub fn allocHeap(vm: *Vm, is_ascii: bool, ptr: [*]const u8, byte_len: usize, len16: usize) Error!*JSString {
     const s = try vm.heap.create(JSString, .string);
+    s.is_ascii = is_ascii;
+    s.is_atom = false;
+    s.is_rope = false;
+    s.has_lone = false;
+    s.owns = false;
+    s.byte_len = @intCast(byte_len);
+    s.len16 = @intCast(len16);
+    s.ptr = ptr;
+    s.left = null;
+    s.right = null;
+    s.u16s = null;
+    s.key = PropKey.none;
+    return s;
+}
+
+pub fn allocSlabOnly(vm: *Vm, is_ascii: bool, ptr: [*]const u8, byte_len: usize, len16: usize) Error!*JSString {
+    const s = try vm.heap.createSlabOnly(JSString, .string);
     s.is_ascii = is_ascii;
     s.is_atom = false;
     s.is_rope = false;
@@ -184,21 +212,30 @@ fn alloc(vm: *Vm, is_ascii: bool, ptr: [*]const u8, byte_len: usize, len16: usiz
 
 /// Takes ownership of `bytes`, which must be `gpa`-allocated WTF-8.
 pub fn adopt(vm: *Vm, bytes: []const u8) Error!*JSString {
+    if (bytes.len == 0) {
+        vm.gpa.free(bytes);
+        return vm.empty;
+    }
+    if (bytes.len == 1 and bytes[0] < 0x80) {
+        const ch = bytes[0];
+        vm.gpa.free(bytes);
+        return vm.char_strs[ch];
+    }
     if (bytes.len > max_length) {
         vm.gpa.free(bytes);
         return vm.throwError(.RangeError, "Invalid string length");
     }
     if (isAscii(bytes)) {
-        const s = try alloc(vm, true, bytes.ptr, bytes.len, bytes.len);
-        s.owns = bytes.len != 0;
+        const s = try allocHeap(vm, true, bytes.ptr, bytes.len, bytes.len);
+        s.owns = true;
         return s;
     }
-    const r = scan(bytes);
+    const r = immortal.scanBytesSlow(bytes);
     if (!r.valid) {
         defer vm.gpa.free(bytes);
         return fromUtf8(vm, bytes);
     }
-    const s = try alloc(vm, false, bytes.ptr, bytes.len, r.len16);
+    const s = try allocHeap(vm, false, bytes.ptr, bytes.len, r.len16);
     s.owns = true;
     s.has_lone = r.has_lone;
     return s;
@@ -209,18 +246,19 @@ pub fn fromUtf8(vm: *Vm, bytes: []const u8) Error!*JSString {
     if (bytes.len == 0) return vm.empty;
     if (bytes.len > max_length) return vm.throwError(.RangeError, "Invalid string length");
     if (bytes.len == 1 and bytes[0] < 0x80) return vm.char_strs[bytes[0]];
-    const r = scan(bytes);
+    const r = scanBytes(bytes);
     if (r.valid) {
         const ascii = r.len16 == bytes.len;
         if (bytes.len <= inline_bytes) {
-            const s = try alloc(vm, ascii, undefined, bytes.len, r.len16);
+            const s = try allocSlabOnly(vm, ascii, undefined, bytes.len, r.len16);
             @memcpy(s.inline_buf[0..bytes.len], bytes);
             s.ptr = &s.inline_buf;
             s.has_lone = r.has_lone;
             return s;
         }
         const copy = try vm.gpa.dupe(u8, bytes);
-        const s = try alloc(vm, ascii, copy.ptr, copy.len, r.len16);
+        errdefer vm.gpa.free(copy);
+        const s = try allocHeap(vm, ascii, copy.ptr, copy.len, r.len16);
         s.owns = true;
         s.has_lone = r.has_lone;
         return s;
@@ -256,14 +294,15 @@ pub fn fromUtf16(vm: *Vm, u: []const u16) Error!*JSString {
     if (u.len == 1 and u[0] < 0x80) return vm.char_strs[u[0]];
     if (isAscii16(u)) {
         if (u.len <= inline_bytes) {
-            const s = try alloc(vm, true, undefined, u.len, u.len);
+            const s = try allocSlabOnly(vm, true, undefined, u.len, u.len);
             for (u, 0..) |c, k| s.inline_buf[k] = @intCast(c);
             s.ptr = &s.inline_buf;
             return s;
         }
         const buf = try vm.gpa.alloc(u8, u.len);
+        errdefer vm.gpa.free(buf);
         for (u, buf) |c, *dst| dst.* = @intCast(c);
-        const s = try alloc(vm, true, buf.ptr, u.len, u.len);
+        const s = try allocHeap(vm, true, buf.ptr, u.len, u.len);
         s.owns = true;
         return s;
     }
@@ -285,7 +324,7 @@ pub fn fromUtf16(vm: *Vm, u: []const u16) Error!*JSString {
         }
     }
     if (size <= inline_bytes) {
-        const s = try alloc(vm, size == u.len, undefined, size, u.len);
+        const s = try allocSlabOnly(vm, size == u.len, undefined, size, u.len);
         var n: usize = 0;
         i = 0;
         while (i < u.len) : (i += 1) {
@@ -301,6 +340,7 @@ pub fn fromUtf16(vm: *Vm, u: []const u16) Error!*JSString {
         return s;
     }
     const buf = try vm.gpa.alloc(u8, size);
+    errdefer vm.gpa.free(buf);
     var n: usize = 0;
     i = 0;
     while (i < u.len) : (i += 1) {
@@ -311,7 +351,7 @@ pub fn fromUtf16(vm: *Vm, u: []const u16) Error!*JSString {
         }
         n += encode(cp, buf[n..]);
     }
-    const s = try alloc(vm, size == u.len, buf.ptr, size, u.len);
+    const s = try allocHeap(vm, size == u.len, buf.ptr, size, u.len);
     s.owns = true;
     s.has_lone = lone;
     return s;
@@ -321,29 +361,44 @@ pub fn fromUtf16(vm: *Vm, u: []const u16) Error!*JSString {
 pub fn intern(vm: *Vm, bytes: []const u8) Error!*JSString {
     if (bytes.len == 0) return vm.empty;
     if (bytes.len == 1 and bytes[0] < 0x80) return vm.char_strs[bytes[0]];
-    if (vm.atoms.get(bytes)) |a| return a;
-    const r = scan(bytes);
+    const h = std.hash_map.hashString(bytes);
+    const probe = PrehashedStr{
+        .bytes = bytes,
+        .hash = h,
+        .len16 = 0,
+        .idx_key = immortal.no_index_key,
+        .is_ascii = false,
+        .has_lone = false,
+    };
+    if (vm.atoms.getAdapted(probe, immortal.PrehashedAdapter{})) |a| return a;
+    const r = scanBytes(bytes);
     if (!r.valid) {
         const s = try fromUtf8(vm, bytes);
         return internString(vm, s);
     }
+    try vm.atoms.ensureUnusedCapacity(vm.gpa, 1);
     if (bytes.len <= inline_bytes) {
-        const s = try alloc(vm, r.len16 == bytes.len, undefined, bytes.len, r.len16);
+        const s = try allocSlabOnly(vm, r.len16 == bytes.len, undefined, bytes.len, r.len16);
         @memcpy(s.inline_buf[0..bytes.len], bytes);
         s.ptr = &s.inline_buf;
         s.has_lone = r.has_lone;
         s.is_atom = true;
         s.key = if (parseIndex(bytes)) |idx| PropKey.fromIndex(idx) else PropKey.fromAtom(s);
-        try vm.atoms.put(vm.gpa, s.inline_buf[0..bytes.len], s);
+        const gop = vm.atoms.getOrPutAssumeCapacityAdapted(probe, immortal.PrehashedAdapter{});
+        gop.key_ptr.* = s.inline_buf[0..bytes.len];
+        gop.value_ptr.* = s;
         return s;
     }
     const copy = try vm.gpa.dupe(u8, bytes);
-    const s = try alloc(vm, r.len16 == bytes.len, copy.ptr, copy.len, r.len16);
+    errdefer vm.gpa.free(copy);
+    const s = try allocHeap(vm, r.len16 == bytes.len, copy.ptr, copy.len, r.len16);
     s.owns = copy.len != 0;
     s.has_lone = r.has_lone;
     s.is_atom = true;
     s.key = if (parseIndex(copy)) |idx| PropKey.fromIndex(idx) else PropKey.fromAtom(s);
-    try vm.atoms.put(vm.gpa, copy, s);
+    const gop = vm.atoms.getOrPutAssumeCapacityAdapted(probe, immortal.PrehashedAdapter{});
+    gop.key_ptr.* = copy;
+    gop.value_ptr.* = s;
     return s;
 }
 
@@ -362,8 +417,14 @@ pub fn internString(vm: *Vm, s: *JSString) Error!*JSString {
 pub fn findExistingKey(vm: *Vm, s: *JSString) Error!?PropKey {
     if (s.key.bits != 0) return s.key;
     const b = try s.flat(vm);
-    if (b.len == 0) return vm.empty.key;
-    if (b.len == 1 and b[0] < 0x80) return vm.char_strs[b[0]].key;
+    if (b.len == 0) {
+        s.key = vm.empty.key;
+        return s.key;
+    }
+    if (b.len == 1 and b[0] < 0x80) {
+        s.key = vm.char_strs[b[0]].key;
+        return s.key;
+    }
     if (parseIndex(b)) |i| {
         s.key = PropKey.fromIndex(i);
         return s.key;
@@ -425,14 +486,14 @@ pub fn concat(vm: *Vm, a: *JSString, b: *JSString) Error!*JSString {
     const ascii = a.is_ascii and b.is_ascii;
     const len16: usize = @as(usize, a.len16) + b.len16;
     if (total <= inline_bytes and !a.is_rope and !b.is_rope) {
-        const s = try alloc(vm, ascii, undefined, total, len16);
+        const s = try allocSlabOnly(vm, ascii, undefined, total, len16);
         @memcpy(s.inline_buf[0..a.byte_len], a.ptr[0..a.byte_len]);
         @memcpy(s.inline_buf[a.byte_len..][0..b.byte_len], b.ptr[0..b.byte_len]);
         s.ptr = &s.inline_buf;
         s.has_lone = a.has_lone or b.has_lone;
         return s;
     }
-    const s = try alloc(vm, ascii, a.ptr, total, len16);
+    const s = try allocHeap(vm, ascii, a.ptr, total, len16);
     s.is_rope = true;
     s.left = a;
     s.right = b;
@@ -471,7 +532,7 @@ pub fn substring(vm: *Vm, s: *JSString, start: usize, end: usize) Error!*JSStrin
         const b = try s.flat(vm);
         if (end - start == 1) return vm.char_strs[b[start]];
         if (end - start < 32) return fromUtf8(vm, b[start..end]);
-        const r = try alloc(vm, true, b.ptr + start, end - start, end - start);
+        const r = try allocSlabOnly(vm, true, b.ptr + start, end - start, end - start);
         r.right = s;
         return r;
     }
@@ -494,23 +555,6 @@ pub fn compare(vm: *Vm, a: *JSString, b: *JSString) Error!std.math.Order {
     const ub = try toUnits(vm, b);
     defer ub.deinit(vm);
     return std.mem.order(u16, ua.items, ub.items);
-}
-
-/// UTF-16 units of any string; ascii ones are widened into a temporary.
-pub const Units = struct {
-    items: []const u16,
-    owned: bool,
-    pub fn deinit(u: Units, vm: *Vm) void {
-        if (u.owned) vm.gpa.free(u.items);
-    }
-};
-
-pub fn toUnits(vm: *Vm, s: *JSString) Error!Units {
-    if (!s.is_ascii) return .{ .items = try s.units(vm), .owned = false };
-    const b = try s.flat(vm);
-    const out = try vm.gpa.alloc(u16, b.len);
-    for (b, out) |c, *o| o.* = c;
-    return .{ .items = out, .owned = true };
 }
 
 pub fn fromCodeUnit(vm: *Vm, c: u16) Error!*JSString {
@@ -551,46 +595,3 @@ pub fn keyText(vm: *Vm, k: PropKey, buf: []u8) []const u8 {
     }
     return k.atom().flat(vm) catch "?";
 }
-
-/// Grows a UTF-8 result piece by piece, then adopts it as a string.
-pub const Builder = struct {
-    vm: *Vm,
-    buf: std.ArrayList(u8) = .empty,
-
-    pub fn init(vm: *Vm) Builder {
-        return .{ .vm = vm };
-    }
-    pub fn deinit(b: *Builder) void {
-        b.buf.deinit(b.vm.gpa);
-    }
-    pub fn bytes(b: *Builder, s: []const u8) Error!void {
-        try b.buf.appendSlice(b.vm.gpa, s);
-    }
-    pub fn byte(b: *Builder, c: u8) Error!void {
-        try b.buf.append(b.vm.gpa, c);
-    }
-    pub fn str(b: *Builder, s: *JSString) Error!void {
-        try b.bytes(try s.flat(b.vm));
-    }
-    pub fn sub(b: *Builder, s: *JSString, start: usize, end: usize) Error!void {
-        if (start >= end) return;
-        if (s.is_ascii) {
-            try b.bytes((try s.flat(b.vm))[start..end]);
-        } else {
-            try b.str(try substring(b.vm, s, start, end));
-        }
-    }
-    pub fn cp(b: *Builder, c: u32) Error!void {
-        var t: [4]u8 = undefined;
-        const n = encode(c, &t);
-        try b.bytes(t[0..n]);
-    }
-    pub fn print(b: *Builder, comptime f: []const u8, args: anytype) Error!void {
-        var t: [128]u8 = undefined;
-        try b.bytes(std.fmt.bufPrint(&t, f, args) catch unreachable);
-    }
-    pub fn finish(b: *Builder) Error!*JSString {
-        if (b.buf.items.len == 0) return b.vm.empty;
-        return adopt(b.vm, try b.buf.toOwnedSlice(b.vm.gpa));
-    }
-};

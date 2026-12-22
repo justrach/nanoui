@@ -5,7 +5,7 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 
-pub const Scene = enum { boxes, text, scroll, list, dashboard, springs, letters };
+pub const Scene = enum { boxes, text, scroll, list, dashboard, springs, letters, tree };
 
 pub const State = struct {
     scene: Scene,
@@ -21,6 +21,7 @@ pub const State = struct {
             .dashboard => dashboard(s, c),
             .springs => springs(s, c),
             .letters => letters(s, c),
+            .tree => tree(c),
         }
     }
 };
@@ -168,6 +169,23 @@ fn letters(s: *State, c: *ui.Context) void {
             .stagger_each = 0.012,
             .transition = .{ .tween = .{ .duration = 0.25, .ease = .ease_out } },
         });
+    }
+}
+
+/// 5 000 rows (20 000 boxes, ~59 000 instances) in a plain column, not
+/// virtualized, the same every frame: what a large window's frame costs when
+/// nothing changed but it is drawn again. Unlike the other scenes it does not
+/// animate, so the frame's work after painting (retaining a scene for a later
+/// scroll) is measured too. nanoui's own: mygo's twin and Clay have none.
+fn tree(c: *ui.Context) void {
+    ui.column(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+    defer ui.end(c);
+    for (0..5000) |i| {
+        ui.keyInt(c, i);
+        ui.row(c, .{ .width = .fill, .height = .{ .px = 24 }, .justify = .space_between, .align_items = .center });
+        defer ui.end(c);
+        ui.textf(c, .{}, "Item {d}", .{i});
+        _ = ui.button(c, "Go", .{});
     }
 }
 

@@ -98,7 +98,7 @@ const Req = struct { page: *Page, callback: Value, url: []u8 };
 pub fn originOf(url: []const u8) []const u8 {
     const i = std.mem.indexOf(u8, url, "://") orelse return "";
     if (std.ascii.startsWithIgnoreCase(url, "file:")) return "";
-    const rest = url[i + 3..];
+    const rest = url[i + 3 ..];
     const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
     return url[0 .. i + 3 + end];
 }

@@ -22,7 +22,7 @@ fn docOf(vm: *Vm, this: Value) Error!*dom.Document {
     return (try nodeOf(vm, this)).doc;
 }
 
-fn validName(s: []const u8) bool {
+pub fn validName(s: []const u8) bool {
     if (s.len == 0) return false;
     if (std.mem.indexOfAny(u8, s, " \t\r\n\x0c<>/\"'=") != null) return false;
     return true;
@@ -38,7 +38,7 @@ fn createElement(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return bind.wrap(vm, n);
 }
 
-fn nsFrom(uri: []const u8) dom.Ns {
+pub fn nsFrom(uri: []const u8) dom.Ns {
     if (std.mem.eql(u8, uri, "http://www.w3.org/2000/svg")) return .svg;
     if (std.mem.eql(u8, uri, "http://www.w3.org/1998/Math/MathML")) return .mathml;
     return .html;
@@ -62,12 +62,12 @@ fn createTextNode(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return bind.wrap(vm, try d.createText(try bind.str(vm, args, 0)));
 }
 
-fn createComment(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn createComment(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const d = try docOf(vm, this);
     return bind.wrap(vm, try d.createComment(try bind.str(vm, args, 0)));
 }
 
-fn createDocumentFragment(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn createDocumentFragment(vm: *Vm, this: Value, _: []const Value) Error!Value {
     return bind.wrap(vm, try (try docOf(vm, this)).createFragment());
 }
 
@@ -297,12 +297,12 @@ pub fn install(w: *World) Error!void {
         .{ .name = "activeElement", .get = activeElement },
     });
     try bind.methods(vm, doc, &.{
-        .{ .name = "createElement", .arity = 1, .f = createElement },
-        .{ .name = "createElementNS", .arity = 2, .f = createElementNS },
-        .{ .name = "createTextNode", .arity = 1, .f = createTextNode },
-        .{ .name = "createComment", .arity = 1, .f = createComment },
-        .{ .name = "createDocumentFragment", .arity = 0, .f = createDocumentFragment },
-        .{ .name = "getElementById", .arity = 1, .f = getElementById },
+        .{ .name = "createElement", .arity = 1, .f = createElement, .intr = .dom_create_element },
+        .{ .name = "createElementNS", .arity = 2, .f = createElementNS, .intr = .dom_create_element_ns },
+        .{ .name = "createTextNode", .arity = 1, .f = createTextNode, .intr = .dom_create_text_node },
+        .{ .name = "createComment", .arity = 1, .f = createComment, .intr = .dom_create_comment },
+        .{ .name = "createDocumentFragment", .arity = 0, .f = createDocumentFragment, .intr = .dom_create_fragment },
+        .{ .name = "getElementById", .arity = 1, .f = getElementById, .intr = .dom_get_element_by_id },
         .{ .name = "adoptNode", .arity = 1, .f = adoptNode },
         .{ .name = "importNode", .arity = 1, .f = importNode },
         .{ .name = "write", .arity = 0, .f = write },
@@ -310,5 +310,7 @@ pub fn install(w: *World) Error!void {
         .{ .name = "open", .arity = 0, .f = open },
         .{ .name = "close", .arity = 0, .f = close },
     });
-    try classes.proto(w, "DocumentFragment").defineMethod(vm, "getElementById", 1, getElementById);
+    const frag = classes.proto(w, "DocumentFragment");
+    try frag.defineMethod(vm, "getElementById", 1, getElementById);
+    try vm.setPropIntrinsic(frag, "getElementById", .dom_get_element_by_id);
 }

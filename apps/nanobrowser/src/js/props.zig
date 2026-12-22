@@ -18,6 +18,7 @@ const str = @import("string.zig");
 const exotic = @import("props_exotic.zig");
 const define = @import("props_define.zig");
 const interp = @import("interp_call.zig");
+const cb_runner = @import("cb_runner.zig");
 const conv = @import("conv.zig");
 
 pub const defineOwn = define.defineOwn;
@@ -28,7 +29,7 @@ pub const Own = define.Own;
 pub const setArrayLength = define.setArrayLength;
 pub const setArrayLengthValue = define.setArrayLengthValue;
 
-const dict_threshold = 512;
+const dict_threshold = 4096;
 /// How far past the end a write may land and still extend dense storage.
 const max_dense_gap = 1024;
 
@@ -40,8 +41,29 @@ pub inline fn callGetter(vm: *Vm, slot: Value, receiver: Value) Error!Value {
         if (go.class == .native and !go.flags.host_class) {
             return interp.callNative(vm, go, receiver, &.{});
         }
+        if (go.class == .closure and !go.payload.fp.is_generator and !go.payload.fp.is_async) {
+            return cb_runner.callClosureDirect(vm, go, receiver, &.{});
+        }
     }
     return interp.call(vm, a.get, receiver, &.{});
+}
+
+pub inline fn callSetter(vm: *Vm, slot: Value, receiver: Value, val: Value) Error!bool {
+    const a: *heap.Accessor = @fieldParentPtr("cell", slot.asCell());
+    if (a.set.isUndefined()) return false;
+    if (a.set.isObject()) {
+        const so = a.set.asObject();
+        if (so.class == .native and !so.flags.host_class) {
+            _ = try interp.callNative(vm, so, receiver, &.{val});
+            return true;
+        }
+        if (so.class == .closure and !so.payload.fp.is_generator and !so.payload.fp.is_async) {
+            _ = try cb_runner.callClosureDirect(vm, so, receiver, &.{val});
+            return true;
+        }
+    }
+    _ = try interp.call(vm, a.set, receiver, &.{val});
+    return true;
 }
 
 /// Materializes a function's lazy name/length/prototype when key is one of them.
@@ -82,8 +104,14 @@ pub fn materialize(vm: *Vm, o: *Object) Error!void {
             var base_name: *str.JSString = vm.empty;
             if (cur.flags.lazy_fn and cur.shape == vm.fn_root) {
                 switch (cur.class) {
-                    .closure => { base_len = cur.payload.fp.length; base_name = cur.payload.fp.name; },
-                    .native => { base_len = cur.payload.native.arity; base_name = cur.payload.native.name; },
+                    .closure => {
+                        base_len = cur.payload.fp.length;
+                        base_name = cur.payload.fp.name;
+                    },
+                    .native => {
+                        base_len = cur.payload.native.arity;
+                        base_name = cur.payload.native.name;
+                    },
                     else => {},
                 }
             } else {
@@ -122,9 +150,14 @@ pub fn get(vm: *Vm, o: *Object, key: PropKey) Error!Value {
 pub fn getR(vm: *Vm, obj: *Object, key: PropKey, receiver: Value) Error!Value {
     var o = obj;
     const is_index = key.isIndex();
+    var named_fallback: ?*Object = null;
     while (true) {
         if (o.flags.exotic) {
-            if (try exotic.get(vm, o, key, receiver)) |v| return v;
+            if (!is_index and o.class == .host_exotic and o.payload.hooks.proto_wins_over_named) {
+                if (named_fallback == null) named_fallback = o;
+            } else {
+                if (try exotic.get(vm, o, key, receiver)) |v| return v;
+            }
         }
         if (is_index) {
             const i = key.index();
@@ -146,7 +179,10 @@ pub fn getR(vm: *Vm, obj: *Object, key: PropKey, receiver: Value) Error!Value {
             }
             if (o.class == .array and key.eql(vm.k.length)) return Value.fromUsize(o.arr_len);
         }
-        o = o.shape.proto orelse return Value.undefined;
+        o = o.shape.proto orelse {
+            if (named_fallback) |nf| if (try exotic.get(vm, nf, key, receiver)) |v| return v;
+            return Value.undefined;
+        };
     }
 }
 
@@ -194,6 +230,14 @@ pub fn setR(vm: *Vm, obj: *Object, key: PropKey, val: Value, receiver: Value) Er
     var o = obj;
     const is_index = key.isIndex();
     const same = receiver.isObject() and receiver.asObject() == obj;
+    if (same and !obj.flags.exotic and !obj.flags.lazy_fn and !is_index and !(obj.class == .array and key.eql(vm.k.length))) {
+        if (obj.shape.find(key)) |s| return setFound(vm, obj, s, key, val, receiver, true);
+        if (protoHasNoSetterOrReadonly(vm, obj.shape.proto, key)) {
+            if (!obj.flags.extensible) return false;
+            try addProp(vm, obj, key, val, PropFlags.all);
+            return true;
+        }
+    }
     while (true) {
         if (o.flags.exotic) {
             if (try exotic.set(vm, o, key, val, receiver)) |r| return r;
@@ -234,14 +278,34 @@ pub fn setR(vm: *Vm, obj: *Object, key: PropKey, val: Value, receiver: Value) Er
     return setOnReceiver(vm, r, key, val);
 }
 
+/// True when no prototype in `first_proto`'s chain defines an own property or blocking exotic hook for `key`.
+pub fn protoHasNoSetterOrReadonly(vm: *Vm, first_proto: ?*Object, key: PropKey) bool {
+    const p0 = first_proto orelse return true;
+    const p0_sh = p0.shape;
+    const sh_ptr = @intFromPtr(p0_sh);
+    const idx = ((sh_ptr >> 4) ^ (sh_ptr >> 12) ^ (key.bits >> 3) ^ (key.bits >> 11)) & 63;
+    if (!p0_sh.is_dict) {
+        const ce = vm.neg_proto_set[idx];
+        if (ce.proto_shape == p0_sh and ce.key_bits == key.bits and ce.epoch == vm.proto_epoch) return true;
+    }
+    var cur: ?*Object = p0;
+    while (cur) |h| : (cur = h.shape.proto) {
+        if (h.flags.exotic) {
+            if (!(h.class == .host_exotic and h.payload.hooks.proto_wins_over_named and h.payload.hooks.set_named == null)) return false;
+        }
+        if (h.flags.lazy_fn or h.shape.is_dict or (h.class == .array and key.eql(vm.k.length))) return false;
+        h.flags.is_proto = true;
+        if (h.shape.find(key) != null) return false;
+    }
+    if (!p0_sh.is_dict) {
+        vm.neg_proto_set[idx] = .{ .proto_shape = p0_sh, .key_bits = key.bits, .epoch = vm.proto_epoch };
+    }
+    return true;
+}
+
 fn setFound(vm: *Vm, o: *Object, s: u32, key: PropKey, val: Value, receiver: Value, own: bool) Error!bool {
     const f = o.shape.flagsAt(s);
-    if (f.accessor) {
-        const a: *heap.Accessor = @fieldParentPtr("cell", o.slots[s].asCell());
-        if (a.set.isUndefined()) return false;
-        _ = try interp.call(vm, a.set, receiver, &.{val});
-        return true;
-    }
+    if (f.accessor) return callSetter(vm, o.slots[s], receiver, val);
     if (!f.writable) return false;
     if (own) {
         if (o.flags.is_proto and key.isIndex()) {
@@ -266,8 +330,8 @@ fn setOnReceiver(vm: *Vm, r: *Object, key: PropKey, val: Value) Error!bool {
 /// Adds a property known not to exist yet, ignoring extensibility. Index keys
 /// land in dense storage when they are near it and the flags are the defaults.
 pub fn addProp(vm: *Vm, o: *Object, key: PropKey, val: Value, flags: PropFlags) Error!void {
-    if (o.flags.is_proto) {
-        o.flags.proto_dirty = true;
+    if (o.flags.is_proto or o == vm.global_obj or o == vm.global_lex) {
+        if (o.flags.is_proto) o.flags.proto_dirty = true;
         vm.bumpProtoEpoch();
     }
     if (key.isIndex()) {
@@ -333,9 +397,42 @@ pub fn hasOwn(vm: *Vm, o: *Object, key: PropKey) Error!bool {
         if (i < o.elems_len and !o.elems[i].isHole()) return true;
         return o.flags.has_sparse and o.shape.find(key) != null;
     }
+    if (o.class == .array and key.eql(vm.k.length)) return true;
     if (o.flags.lazy_fn) try touchLazy(vm, o, key);
-    if (o.shape.find(key) != null) return true;
-    return o.class == .array and key.eql(vm.k.length);
+    const cur_sh = o.shape;
+    if (!cur_sh.is_dict) if (vm.megaLookup(cur_sh, key.bits)) |m| {
+        return m.holder == null and m.slot != @import("bytecode.zig").IC.missing_slot;
+    };
+    if (cur_sh.find(key)) |slot| {
+        if (!cur_sh.is_dict) {
+            const fl = cur_sh.flagsAt(slot);
+            if (!fl.accessor) {
+                vm.megaWrite(cur_sh, key.bits, .{
+                    .shape = cur_sh,
+                    .key_bits = key.bits,
+                    .holder = null,
+                    .holder_shape = null,
+                    .slot = slot,
+                    .epoch = @intFromBool(fl.writable),
+                });
+            }
+        }
+        return true;
+    }
+    if (!cur_sh.is_dict and o.class == .object and (cur_sh.proto == null or
+        (cur_sh.proto == vm.protos.object and !vm.protos.object.flags.proto_dirty and
+            vm.protos.object.shape.proto == null and vm.protos.object.shape.find(key) == null)))
+    {
+        vm.megaWrite(cur_sh, key.bits, .{
+            .shape = cur_sh,
+            .key_bits = key.bits,
+            .holder = null,
+            .holder_shape = null,
+            .slot = @import("bytecode.zig").IC.missing_slot,
+            .epoch = vm.proto_epoch,
+        });
+    }
+    return false;
 }
 
 pub fn delete(vm: *Vm, o: *Object, key: PropKey) Error!bool {
@@ -357,11 +454,14 @@ pub fn delete(vm: *Vm, o: *Object, key: PropKey) Error!bool {
     }
     const s = o.shape.find(key) orelse return true;
     if (!o.shape.flagsAt(s).configurable) return false;
-    if (o.flags.is_proto) {
-        o.flags.proto_dirty = true;
+    if (o.flags.is_proto or o == vm.global_obj or o == vm.global_lex) {
+        if (o.flags.is_proto) o.flags.proto_dirty = true;
         vm.bumpProtoEpoch();
     }
-    if (!o.shape.is_dict) o.shape = try shape_mod.toDict(vm, o.shape, o.shape.proto);
+    if (!o.shape.is_dict) {
+        if (try shape_mod.tryDeleteNonDict(vm, o, s)) return true;
+        o.shape = try shape_mod.toDict(vm, o.shape, o.shape.proto);
+    }
     shape_mod.dictRemove(o.shape, s);
     o.slots[s] = Value.undefined;
     if (o.shape.count > 32 and o.shape.live * 2 < o.shape.count) try shape_mod.dictCompact(vm, o.shape, o.slots);
@@ -371,8 +471,8 @@ pub fn delete(vm: *Vm, o: *Object, key: PropKey) Error!bool {
 /// Moves an object's prototype; other objects sharing the old shape are untouched.
 pub fn setProtoRaw(vm: *Vm, o: *Object, proto: ?*Object) Error!void {
     if (o.shape.proto == proto) return;
-    if (o.flags.is_proto) {
-        o.flags.proto_dirty = true;
+    if (o.flags.is_proto or o == vm.global_obj or o == vm.global_lex) {
+        if (o.flags.is_proto) o.flags.proto_dirty = true;
         vm.bumpProtoEpoch();
     }
     if (o.shape.is_dict) {

@@ -359,8 +359,16 @@ pub fn setFocus(p: *Page, node: ?*dom.Node) void {
     if (!p.doc.dirty_all) {
         for ([_]?*dom.Node{ old, node }) |maybe| {
             const n = maybe orelse continue;
-            const top = p.engine.invalidatedByState(n, .focus) orelse n;
-            p.doc.markStyle(top);
+            const top = p.engine.invalidatedByState(n, .focus);
+            if (top == null or top.? == n) {
+                if (!p.doc.rule_meta.anc_uses_state and n.shadow_root == null and (n.tree_scope == null or p.doc.rule_meta.scopes_indexed)) {
+                    @import("../dom_flags.zig").touchSelfOnly(p.doc, n);
+                } else {
+                    p.doc.markStyle(n);
+                }
+            } else {
+                p.doc.markStyle(top.?);
+            }
         }
     }
     const w = p.js orelse return;
@@ -438,6 +446,7 @@ fn keyName(k: anytype) []const u8 {
     return switch (k) {
         .backspace => "Backspace",
         .delete => "Delete",
+        .insert => "Insert",
         .left => "ArrowLeft",
         .right => "ArrowRight",
         .up => "ArrowUp",

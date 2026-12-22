@@ -15,6 +15,7 @@ fn sides(d: *Style, s: *const Style, comptime names: []const []const u8) void {
 /// Copies the fields `p` sets from `s` to `d`. Properties with no field do
 /// nothing.
 pub fn copy(p: Prop, d: *Style, s: *const Style) void {
+    if (d == s) return;
     switch (p) {
         .custom, .all => {},
         .color_scheme => d.dark_scheme = s.dark_scheme,
@@ -239,20 +240,20 @@ fn corner(d: *Style, s: *const Style, i: usize) void {
 
 /// A new element's start: initial values, with the inherited ones from `p`.
 pub fn inheritInto(s: *Style, p: *const Style) void {
-    @memset(std.mem.asBytes(s), 0);
     s.* = .{};
     sides(s, p, &.{
-        "visibility",      "cursor",           "pointer_events",       "color",
-        "font_size",       "font_weight",      "italic",               "mono",
-        "serif",           "mono_generic",     "font_family",          "font_stretch",
-        "tabular",         "font_size_abs",    "line_height",          "line_height_factor",
-        "letter_spacing",  "word_spacing",     "text_align",           "text_indent",
-        "center_children", "white_space",      "text_transform",       "list_style",
-        "list_inside",     "rtl",              "inherited_visibility", "border_collapse",
-        "border_spacing",  "border_spacing_y", "word_break_all",       "line_break_anywhere", "overflow_wrap_anywhere",
-        "caption_bottom",  "tab_size",         "dark_scheme",          "text_fill",
-        "text_shadows",    "accent",
-        "text_balance",    "list_style_text",
+        "visibility",           "cursor",              "pointer_events",         "color",
+        "font_size",            "font_weight",         "italic",                 "mono",
+        "serif",                "mono_generic",        "font_family",            "font_stretch",
+        "tabular",              "font_size_abs",       "font_flags_cached",      "font_family_ptr",
+        "font_family_len",      "font_hash",           "unscoped_font_hash",     "font_scoped",
+        "line_height",          "line_height_factor",  "letter_spacing",         "word_spacing",
+        "text_align",           "text_indent",         "center_children",        "white_space",
+        "text_transform",       "list_style",          "list_inside",            "rtl",
+        "inherited_visibility", "border_collapse",     "border_spacing",         "border_spacing_y",
+        "word_break_all",       "line_break_anywhere", "overflow_wrap_anywhere", "caption_bottom",
+        "tab_size",             "dark_scheme",         "text_fill",              "text_shadows",
+        "accent",               "text_balance",        "list_style_text",
     });
     s.svg = p.svg.inherited();
 }
@@ -263,10 +264,38 @@ pub fn inherit(p: *const Style) Style {
     return s;
 }
 
+/// Theorem 80: True iff `a` and `b` agree on every field read by `inheritInto`,
+/// `compute.finish` (`inert`), and UA `tr, td, th { vertical-align: inherit }`.
+pub fn inheritedSame(a: *const Style, b: *const Style) bool {
+    if (a == b) return true;
+    const fields = [_][]const u8{
+        "visibility",             "cursor",           "pointer_events",       "color",
+        "font_size",              "font_weight",      "italic",               "mono",
+        "serif",                  "mono_generic",     "font_family",          "font_stretch",
+        "tabular",                "font_size_abs",    "line_height",          "line_height_factor",
+        "letter_spacing",         "word_spacing",     "text_align",           "text_indent",
+        "center_children",        "white_space",      "text_transform",       "list_style",
+        "list_inside",            "rtl",              "inherited_visibility", "border_collapse",
+        "border_spacing",         "border_spacing_y", "word_break_all",       "line_break_anywhere",
+        "overflow_wrap_anywhere", "caption_bottom",   "tab_size",             "dark_scheme",
+        "text_fill",              "text_shadows",     "accent",               "text_balance",
+        "list_style_text",        "vertical_align",   "inert",
+    };
+    inline for (fields) |f| {
+        if (!std.meta.eql(@field(a, f), @field(b, f))) return false;
+    }
+    return std.meta.eql(a.svg.inherited(), b.svg.inherited());
+}
+
 /// `all`, as one pass of the cascade sees it: only the fields that pass
 /// governs, so that later declarations of earlier passes survive it.
 pub fn copyAll(d: *Style, s: *const Style, phase: u2) void {
-    const font_fields = [_][]const u8{ "font_size", "font_weight", "italic", "mono", "serif", "mono_generic", "font_family", "font_stretch", "font_size_abs" };
+    const font_fields = [_][]const u8{
+        "font_size",     "font_weight",        "italic",          "mono",
+        "serif",         "mono_generic",       "font_family",     "font_stretch",
+        "font_size_abs", "font_flags_cached",  "font_family_ptr", "font_family_len",
+        "font_hash",     "unscoped_font_hash", "font_scoped",
+    };
     const text_fields = [_][]const u8{ "line_height", "line_height_factor", "color" };
     switch (phase) {
         0 => sides(d, s, &font_fields),

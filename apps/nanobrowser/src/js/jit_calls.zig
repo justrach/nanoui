@@ -21,6 +21,7 @@ const b_fn = @import("b_function.zig");
 const props = @import("props.zig");
 const objectops = @import("interp_object.zig");
 const jit = @import("jit.zig");
+const arm64_coro = @import("jit_arm64_coro.zig");
 const arm64_resume = @import("jit_arm64_resume.zig");
 const JitFn = jit.JitFn;
 const JitResult = jit.JitResult;
@@ -58,11 +59,18 @@ pub noinline fn handleChildErr(vm: *Vm, caller_sp: [*]Value, child_f: *Frame, er
                             const target: *const anyopaque = @ptrFromInt(@intFromPtr(jfn) + @as(usize, word_off) * @sizeOf(u32));
                             const res = rstub(vm, child_f, child_f.bp, s, target);
                             if (res.err != 0) {
+                                if (res.err == arm64_coro.suspend_err_code) {
+                                    const ret_sp = child_f.ret_sp;
+                                    vm.frame_top -= 1;
+                                    ret_sp[0] = .{ .bits = res.bits };
+                                    return .{ .bits = @intFromPtr(ret_sp + 1), .err = 0 };
+                                }
                                 cur_code = res.err;
                                 continue :resume_loop;
                             }
                             var r = Value{ .bits = res.bits };
                             if (child_f.is_construct and !r.isObject()) r = child_f.this;
+                            if (child_f.co) |co| r = @import("coroutine.zig").onReturn(vm, co, r) catch |e| return arm64_coro.handleChildFinish(vm, caller_sp, child_f, e);
                             const ret_sp = child_f.ret_sp;
                             vm.frame_top -= 1;
                             ret_sp[0] = r;
@@ -84,8 +92,7 @@ pub noinline fn handleChildErr(vm: *Vm, caller_sp: [*]Value, child_f: *Frame, er
                 }
             }
         }
-        vm.frame_top -= 1;
-        return jit.errRes(vm, caller_sp, err);
+        return arm64_coro.handleChildFinish(vm, caller_sp, child_f, err);
     }
 }
 
@@ -99,9 +106,18 @@ pub inline fn invokeChildFrame(vm: *Vm, caller_sp: [*]Value, child_f: *Frame) Ji
     const jfn_opt: ?JitFn = if (comptime jit.enabled) (if (child_f.fp.jit_fn) |p| @ptrCast(@alignCast(p)) else jit.getOrCompile(vm, child_f.fp)) else null;
     if (jfn_opt) |jfn| {
         const res = jfn(vm, child_f, child_f.bp, vm.sp);
-        if (res.err != 0) return handleChildErr(vm, caller_sp, child_f, res.err);
+        if (res.err != 0) {
+            if (res.err == arm64_coro.suspend_err_code) {
+                const ret_sp = child_f.ret_sp;
+                vm.frame_top -= 1;
+                ret_sp[0] = .{ .bits = res.bits };
+                return .{ .bits = @intFromPtr(ret_sp + 1), .err = 0 };
+            }
+            return handleChildErr(vm, caller_sp, child_f, res.err);
+        }
         var r = Value{ .bits = res.bits };
         if (child_f.is_construct and !r.isObject()) r = child_f.this;
+        if (child_f.co) |co| r = @import("coroutine.zig").onReturn(vm, co, r) catch |e| return arm64_coro.handleChildFinish(vm, caller_sp, child_f, e);
         const ret_sp = child_f.ret_sp;
         vm.frame_top -= 1;
         ret_sp[0] = r;
@@ -141,6 +157,13 @@ pub fn jitCallNativeGetter(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8, go
     vm.sp = sp;
     const r = calls.callNative(vm, go, (sp - 1)[0], &.{}) catch |e| return jit.errRes(vm, sp, e);
     return .{ .bits = r.bits, .err = 0 };
+}
+
+pub fn jitCallNativeSetter(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8, so: *Object) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    _ = calls.callNative(vm, so, (sp - 2)[0], &.{(sp - 1)[0]}) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = 0, .err = 0 };
 }
 
 pub fn jitCallGetter(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8, slot_bits: u64) callconv(.c) JitResult {
@@ -272,7 +295,10 @@ noinline fn jitCallNonClosure(vm: *Vm, sp: [*]Value, argc_in: u32, ret_sp: [*]Va
                     const is_fast_args = ao.class == .arguments and (ao.shape == vm.args_strict_shape or ao.shape == vm.args_sloppy_shape) and ao.slots[0].bits == Value.fromUsize(n).bits;
                     if (!ao.flags.exotic and !ao.flags.has_sparse and ((ao.class == .array and n == ao.arr_len) or is_fast_args) and n <= 256) {
                         var has_hole = false;
-                        for (ao.elems[0..n]) |el| if (el.isHole()) { has_hole = true; break; };
+                        for (ao.elems[0..n]) |el| if (el.isHole()) {
+                            has_hole = true;
+                            break;
+                        };
                         if (!has_hole and @intFromPtr(scratch) + @as(usize, n) * @sizeOf(Value) <= vm.stack_end) {
                             if (n > 0) @memcpy(scratch[0..n], ao.elems[0..n]);
                             cur_callee = target;

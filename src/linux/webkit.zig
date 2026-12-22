@@ -30,6 +30,7 @@ pub const Api = struct {
     webkit_security_manager_register_uri_scheme_as_cors_enabled: *const fn (manager: Obj, scheme: Str) callconv(.c) void,
     webkit_web_view_get_type: *const fn () callconv(.c) usize,
     webkit_web_view_load_uri: *const fn (view: Obj, uri: Str) callconv(.c) void,
+    webkit_web_view_get_uri: *const fn (view: Obj) callconv(.c) OptStr,
     webkit_web_view_get_settings: *const fn (view: Obj) callconv(.c) Obj,
     webkit_web_view_get_user_content_manager: *const fn (view: Obj) callconv(.c) Obj,
     webkit_web_view_evaluate_javascript: *const fn (view: Obj, script: [*]const u8, length: isize, world: OptStr, source_uri: OptStr, cancellable: ?Obj, callback: ?*anyopaque, data: ?*anyopaque) callconv(.c) void,
@@ -131,6 +132,8 @@ const names4x = [_][*:0]const u8{ "libwebkit2gtk-4.1.so.0", "libwebkit2gtk-4.0.s
 /// but only with 6.0 and only where its sandbox can start; many machines have
 /// GTK 4 and only 4.1.
 pub fn prepare() void {
+    // Loading WebKitGTK can load GTK before gtk.load() does.
+    gtk.protectStartupEnvp();
     const three = gtk.wantsThree();
     const six_here = !three and open(name6) != null;
     if (six_here and !sandboxFails()) return;

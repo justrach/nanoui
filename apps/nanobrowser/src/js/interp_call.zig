@@ -14,6 +14,7 @@ const props = @import("props.zig");
 const conv = @import("conv.zig");
 const interp = @import("interp.zig");
 const jit = @import("jit.zig");
+const b_fn = @import("b_function.zig");
 const proxy = @import("b_proxy.zig");
 const coroutine = @import("coroutine.zig");
 const str = @import("string.zig");
@@ -130,9 +131,72 @@ fn notCallable(vm: *Vm, callee: Value) Error {
 }
 
 /// A call from bytecode to something that is not a closure.
+/// Unwraps chained `Function.prototype.call` and dense-array `Function.prototype.apply`
+/// in-place so JS callbacks do not bounce through native dispatch.
 pub fn callNonClosure(vm: *Vm, callee: Value, this: Value, args: []const Value) Error!Value {
-    if (!callee.isObject()) return notCallable(vm, callee);
-    const o = callee.asObject();
+    var cur_callee = callee;
+    var cur_this = this;
+    var cur_args = args;
+    var arg_bufs: [2][64]Value = undefined;
+    var hops: u8 = 0;
+
+    while (hops < 8) {
+        if (!cur_callee.isObject()) return notCallable(vm, cur_callee);
+        const o = cur_callee.asObject();
+        if (o.class == .closure) return call(vm, cur_callee, cur_this, cur_args);
+        if (o.class != .native or o.flags.host_class) break;
+        const func = o.payload.native.func;
+        if (func == b_fn.fnCall) {
+            const next_this = if (cur_args.len > 0) cur_args[0] else Value.undefined;
+            const next_args = if (cur_args.len > 1) cur_args[1..] else cur_args[0..0];
+            cur_callee = cur_this;
+            cur_this = next_this;
+            cur_args = next_args;
+            hops += 1;
+            continue;
+        }
+        if (func == b_fn.fnApply) {
+            if (!cur_this.isCallable()) return vm.throwError(.TypeError, "Function.prototype.apply was called on a non-function");
+            const next_this = if (cur_args.len > 0) cur_args[0] else Value.undefined;
+            const arr_val = if (cur_args.len > 1) cur_args[1] else Value.undefined;
+            if (arr_val.isNullish()) {
+                cur_callee = cur_this;
+                cur_this = next_this;
+                cur_args = &.{};
+                hops += 1;
+                continue;
+            }
+            if (!arr_val.isObject()) break;
+            const ao = arr_val.asObject();
+            const is_fast_args = ao.class == .arguments and
+                (ao.shape == vm.args_strict_shape or ao.shape == vm.args_sloppy_shape) and
+                ao.slots[0].bits == Value.fromUsize(ao.elems_len).bits;
+            const is_dense = !ao.flags.exotic and !ao.flags.has_sparse and
+                ((ao.class == .array and ao.elems_len == ao.arr_len) or is_fast_args);
+            if (!is_dense or ao.elems_len > 64) break;
+            const len = ao.elems_len;
+            var has_hole = false;
+            for (ao.elems[0..len]) |el| {
+                if (el.isHole()) {
+                    has_hole = true;
+                    break;
+                }
+            }
+            if (has_hole) break;
+            const dst = &arg_bufs[hops & 1];
+            @memcpy(dst[0..len], ao.elems[0..len]);
+            cur_callee = cur_this;
+            cur_this = next_this;
+            cur_args = dst[0..len];
+            hops += 1;
+            continue;
+        }
+        break;
+    }
+
+    if (!cur_callee.isObject()) return notCallable(vm, cur_callee);
+    const o = cur_callee.asObject();
+    if (o.class == .closure) return call(vm, cur_callee, cur_this, cur_args);
     switch (o.class) {
         .native => {
             if (o.flags.host_class) {
@@ -141,28 +205,28 @@ pub fn callNonClosure(vm: *Vm, callee: Value, this: Value, args: []const Value) 
                 const m = std.fmt.bufPrint(&buf, "Class constructor {s} cannot be invoked without 'new'", .{name[0..@min(name.len, 64)]}) catch "Class constructor cannot be invoked without 'new'";
                 return vm.throwError(.TypeError, m);
             }
-            return callNative(vm, o, this, args);
+            return callNative(vm, o, cur_this, cur_args);
         },
         .bound => {
             const b = o.payload.bound;
-            if (b.args.len == 0) return call(vm, b.target.value(), b.this, args);
+            if (b.args.len == 0) return call(vm, b.target.value(), b.this, cur_args);
             var stack_buf: [16]Value = undefined;
-            if (b.args.len + args.len <= stack_buf.len) {
+            if (b.args.len + cur_args.len <= stack_buf.len) {
                 @memcpy(stack_buf[0..b.args.len], b.args);
-                @memcpy(stack_buf[b.args.len..][0..args.len], args);
-                return call(vm, b.target.value(), b.this, stack_buf[0 .. b.args.len + args.len]);
+                @memcpy(stack_buf[b.args.len..][0..cur_args.len], cur_args);
+                return call(vm, b.target.value(), b.this, stack_buf[0 .. b.args.len + cur_args.len]);
             }
-            const all = try vm.gpa.alloc(Value, b.args.len + args.len);
+            const all = try vm.gpa.alloc(Value, b.args.len + cur_args.len);
             defer vm.gpa.free(all);
             @memcpy(all[0..b.args.len], b.args);
-            @memcpy(all[b.args.len..], args);
+            @memcpy(all[b.args.len..], cur_args);
             return call(vm, b.target.value(), b.this, all);
         },
         .proxy => {
-            if (!o.flags.callable) return notCallable(vm, callee);
-            return proxy.callTrap(vm, o, this, args);
+            if (!o.flags.callable) return notCallable(vm, cur_callee);
+            return proxy.callTrap(vm, o, cur_this, cur_args);
         },
-        else => return notCallable(vm, callee),
+        else => return notCallable(vm, cur_callee),
     }
 }
 
@@ -217,9 +281,11 @@ pub fn allocThis(vm: *Vm, _: *Object, new_target: Value) Error!*Object {
                         if (pv.isObject()) {
                             const is = try @import("shape.zig").rootFor(vm, pv.asObject());
                             const x = nt.extra() orelse blk: {
+                                try objmod.ensureExtCap(vm, nt);
                                 const nx = try vm.gpa.create(objmod.FnExtra);
                                 nx.* = .{};
                                 nt.host = nx;
+                                objmod.noteExtAssumeCap(vm, nt);
                                 break :blk nx;
                             };
                             x.inst_shape = is;

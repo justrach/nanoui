@@ -16,6 +16,10 @@ pub const Entry = struct {
     value: ?[]const Token,
 };
 
+pub inline fn bloomBits(hash: u32) u64 {
+    return (@as(u64, 1) << @truncate(hash)) | (@as(u64, 1) << @truncate(hash >> 6));
+}
+
 /// What an element declares, over what it inherits. Scopes are shared by
 /// elements that declare nothing, and live in the engine's generation arena.
 pub const Scope = struct {
@@ -25,12 +29,18 @@ pub const Scope = struct {
     /// Those of `entries` declared here for properties that don't inherit
     /// (`@property`): what this scope's children have to put back.
     local: []const Entry = &.{},
+    own_bloom: u64 = 0,
+    chain_bloom: u64 = 0,
 
     /// Found-and-null means invalid; not found is null too, for the caller
     /// these are the same.
     pub fn get(s: *const Scope, name: []const u8, hash: u32) ?[]const Token {
+        const b = bloomBits(hash);
+        if ((s.chain_bloom & b) != b) return null;
         var at: ?*const Scope = s;
         while (at) |x| : (at = x.parent) {
+            if ((x.chain_bloom & b) != b) return null;
+            if ((x.own_bloom & b) != b) continue;
             if (x.index.len > 0) {
                 const mask: u32 = @intCast(x.index.len - 1);
                 var slot = hash & mask;
@@ -71,6 +81,7 @@ const Pending = struct {
 /// order; the last wins. The working list is reused between elements.
 pub const Builder = struct {
     pending: std.ArrayList(Pending) = .empty,
+    seen_bloom: u64 = 0,
     /// While set, a cycle through this entry is being unwound: every `var()`
     /// on the way fails, fallback or not, since the properties are invalid.
     cycle_root: ?*Pending = null,
@@ -81,6 +92,7 @@ pub const Builder = struct {
 
     pub fn reset(b: *Builder) void {
         b.pending.clearRetainingCapacity();
+        b.seen_bloom = 0;
     }
 
     pub fn add(b: *Builder, gpa: Allocator, d: *const sheet.Declaration, parent: ?*const Scope) Allocator.Error!void {
@@ -99,31 +111,76 @@ pub const Builder = struct {
                 has_var = false;
             },
         }
-        for (b.pending.items) |*p| {
-            if (p.hash == d.hash and std.mem.eql(u8, p.name, d.name)) {
-                p.raw = raw;
-                p.has_var = has_var;
-                p.declared = true;
-                return;
+        const bit = @as(u64, 1) << @truncate(d.hash);
+        if ((b.seen_bloom & bit) != 0) {
+            for (b.pending.items) |*p| {
+                if (p.hash == d.hash and std.mem.eql(u8, p.name, d.name)) {
+                    p.raw = raw;
+                    p.has_var = has_var;
+                    p.declared = true;
+                    return;
+                }
             }
         }
+        b.seen_bloom |= bit;
         try b.pending.append(gpa, .{ .hash = d.hash, .name = d.name, .raw = raw, .has_var = has_var });
     }
 
     /// A property that doesn't inherit, the parent's not coming down here.
     pub fn putBack(b: *Builder, gpa: Allocator, e: Entry, initial: ?[]const Token) Allocator.Error!void {
+        b.seen_bloom |= @as(u64, 1) << @truncate(e.hash);
         try b.pending.append(gpa, .{ .hash = e.hash, .name = e.name, .raw = initial, .has_var = false, .declared = false });
     }
 
+    fn tokenValEqual(a: Token, b_tok: Token) bool {
+        return a.kind == b_tok.kind and
+            a.delim == b_tok.delim and
+            a.is_int == b_tok.is_int and
+            a.is_id == b_tok.is_id and
+            a.signed == b_tok.signed and
+            @as(u32, @bitCast(a.num)) == @as(u32, @bitCast(b_tok.num)) and
+            std.mem.eql(u8, a.text, b_tok.text) and
+            std.mem.eql(u8, a.raw, b_tok.raw);
+    }
+
+    fn optTokensEqual(a: ?[]const Token, b_toks: ?[]const Token) bool {
+        const as = a orelse return b_toks == null;
+        const bs = b_toks orelse return false;
+        if (as.ptr == bs.ptr and as.len == bs.len) return true;
+        if (as.len != bs.len) return false;
+        for (as, bs) |ta, tb| if (!tokenValEqual(ta, tb)) return false;
+        return true;
+    }
+
     /// The finished scope, in `arena`; `parent` itself when nothing was declared.
-    /// `registered`: what `@property` said.
-    pub fn finish(b: *Builder, arena: Allocator, parent: ?*const Scope, registered: *const Registered) Allocator.Error!?*const Scope {
+    /// `registered`: what `@property` said. Reuses `old_scope` when every entry matches.
+    pub fn finish(b: *Builder, arena: Allocator, parent: ?*const Scope, registered: *const Registered, old_scope: ?*const Scope) Allocator.Error!?*const Scope {
         if (b.pending.items.len == 0) return parent;
         for (b.pending.items) |*p| _ = try b.resolve(arena, p, parent);
+        if (old_scope) |os| if (os.parent == parent and os.entries.len == b.pending.items.len) {
+            var same = true;
+            var local_idx: usize = 0;
+            for (b.pending.items, os.entries) |*p, *e| {
+                if (e.hash != p.hash or !std.mem.eql(u8, e.name, p.name) or !optTokensEqual(e.value, p.value)) {
+                    same = false;
+                    break;
+                }
+                if (p.declared) if (registered.get(p.name)) |r| if (!r.inherits) {
+                    if (local_idx >= os.local.len or !std.mem.eql(u8, os.local[local_idx].name, p.name) or !optTokensEqual(os.local[local_idx].value, p.value)) {
+                        same = false;
+                        break;
+                    }
+                    local_idx += 1;
+                };
+            }
+            if (same and local_idx == os.local.len) return os;
+        };
         const entries = try arena.alloc(Entry, b.pending.items.len);
         var local: std.ArrayList(Entry) = .empty;
+        var own_bloom: u64 = 0;
         for (b.pending.items, entries) |*p, *e| {
             e.* = .{ .hash = p.hash, .name = p.name, .value = p.value };
+            own_bloom |= bloomBits(p.hash);
             if (p.declared) if (registered.get(p.name)) |r| if (!r.inherits) try local.append(arena, e.*);
         }
         var index: []u16 = &.{};
@@ -139,7 +196,14 @@ pub const Builder = struct {
             }
         }
         const s = try arena.create(Scope);
-        s.* = .{ .parent = parent, .entries = entries, .index = index, .local = local.items };
+        s.* = .{
+            .parent = parent,
+            .entries = entries,
+            .index = index,
+            .local = local.items,
+            .own_bloom = own_bloom,
+            .chain_bloom = own_bloom | (if (parent) |p| p.chain_bloom else 0),
+        };
         return s;
     }
 
@@ -190,11 +254,47 @@ pub fn substitute(arena: Allocator, value: []const Token, scope: ?*const Scope) 
     return substituteWith(arena, value, &look);
 }
 
+fn hasVarOrEnv(toks: []const Token) bool {
+    for (toks) |t| if (t.isFunction("var") or t.isFunction("env")) return true;
+    return false;
+}
+
+fn outerParenSpansAll(value: []const Token) bool {
+    if (value.len < 3 or value[value.len - 1].kind != .rparen) return false;
+    var nest: u32 = 1;
+    for (value[1 .. value.len - 1]) |t| switch (t.kind) {
+        .function, .lparen => nest += 1,
+        .rparen => {
+            nest -= 1;
+            if (nest == 0) return false;
+        },
+        else => {},
+    };
+    return nest == 1;
+}
+
 /// Theorem 53 (`NanoUI.Speedometer3Climb.decl_phase_mask_and_zero_alloc_single_var_subst_equiv`):
-/// Zero-allocation fast path for single `var(--name)` token sequences.
+/// Zero-allocation fast path for single `var(--name)` and `var(--name, fallback)` token sequences.
 fn substituteWith(arena: Allocator, value: []const Token, look: *const Lookup) Allocator.Error!?[]const Token {
     if (value.len == 3 and value[0].isFunction("var") and value[1].kind == .ident and value[2].kind == .rparen) {
         return try look.get(value[1].text);
+    }
+    if (value.len >= 4 and value[0].isFunction("var") and outerParenSpansAll(value)) {
+        const args = value[1 .. value.len - 1];
+        var a: usize = 0;
+        while (a < args.len and args[a].kind == .whitespace) : (a += 1) {}
+        if (a < args.len and args[a].kind == .ident) {
+            const name = args[a].text;
+            a += 1;
+            while (a < args.len and args[a].kind == .whitespace) : (a += 1) {}
+            if (a == args.len) return try look.get(name);
+            if (args[a].kind == .comma) {
+                const fallback = args[a + 1 ..];
+                if (try look.get(name)) |v| return v;
+                if (look.builder) |b| if (b.cycle_root != null) return null;
+                if (!hasVarOrEnv(fallback)) return fallback;
+            }
+        }
     }
     var out: std.ArrayList(Token) = .empty;
     try out.ensureTotalCapacity(arena, value.len + 4);

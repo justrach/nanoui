@@ -229,3 +229,148 @@ test "a big picture with many small shapes costs what they cover" {
     try testing.expectEqual(@as(u8, 255), p.at(1000, 1000)[3]);
     try testing.expectEqual(@as(u8, 0), p.at(10, 1000)[3]);
 }
+
+test "fillRegionSpans + compositeSpans match fillRegion + composite and clean cov" {
+    const raster = @import("svg_raster.zig");
+    const paint_mod = @import("svg_paint.zig");
+
+    const w: usize = 32;
+    const h: usize = 32;
+    const lim: [4]f32 = .{ 2, 3, 29, 28 };
+
+    var p: raster.Polygons = .{ .gpa = testing.allocator };
+    defer p.deinit();
+    // Self-overlapping concave contour + overlapping rect to test evenodd & spans.
+    try p.polygon(&.{ .{ 4, 4 }, .{ 26, 8 }, .{ 14, 16 }, .{ 24, 25 }, .{ 6, 22 }, .{ 12, 12 } });
+    try p.polygon(&.{ .{ 1, 10 }, .{ 18, 10 }, .{ 18, 20 }, .{ 1, 20 } });
+
+    var cov_ref: [w * h]f32 = @splat(0);
+    var cov_sp: [w * h]f32 = @splat(0);
+    var acc_ref: [w * h * 4]f32 = undefined;
+    var acc_sp: [w * h * 4]f32 = undefined;
+    for (0..w * h) |i| {
+        const bg = [4]f32{ 0.1, 0.2, 0.3, 0.8 };
+        acc_ref[i * 4 ..][0..4].* = bg;
+        acc_sp[i * 4 ..][0..4].* = bg;
+    }
+
+    const r_ref = try p.fillRegion(.evenodd, w, h, &cov_ref, lim);
+    const r_sp = try p.fillRegionSpans(.evenodd, w, h, &cov_sp, lim);
+    try testing.expectEqual(r_ref, r_sp);
+
+    const src_col: paint_mod.Source = .{ .color = .{ 0.9, 0.3, 0.1, 0.7 } };
+    paint_mod.composite(&acc_ref, &cov_ref, w, r_ref, src_col, 0.6);
+    paint_mod.compositeSpans(&acc_sp, &cov_sp, w, p.spans.items, src_col, 0.6);
+
+    for (acc_ref, acc_sp) |a, b| try testing.expectApproxEqAbs(a, b, 1e-5);
+    for (cov_sp) |c| try testing.expectEqual(@as(f32, 0), c);
+
+    // Zero-opacity compositeSpans leaves acc untouched and still clears cov.
+    const r_zero = try p.fillRegionSpans(.nonzero, w, h, &cov_sp, null);
+    try testing.expect(!r_zero.isEmpty());
+    paint_mod.compositeSpans(&acc_sp, &cov_sp, w, p.spans.items, src_col, 0);
+    for (acc_ref, acc_sp) |a, b| try testing.expectApproxEqAbs(a, b, 1e-5);
+    for (cov_sp) |c| try testing.expectEqual(@as(f32, 0), c);
+
+    // End-to-end: zero-opacity shape before gradient + clipped path (lazy userBox).
+    const rendered = try draw(
+        \\<svg viewBox="0 0 20 20"><defs>
+        \\<linearGradient id="g"><stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/></linearGradient>
+        \\<clipPath id="cp"><rect x="4" y="4" width="12" height="12"/></clipPath>
+        \\</defs>
+        \\<rect width="20" height="20" fill="#0f0" opacity="0"/>
+        \\<rect x="2" y="2" width="16" height="16" fill="url(#g)" clip-path="url(#cp)"/>
+        \\</svg>
+    , 20, 20);
+    defer rendered.deinit();
+    try testing.expectEqual(@as(u8, 0), rendered.at(2, 2)[3]);
+    try testing.expect(rendered.at(5, 10)[2] > rendered.at(5, 10)[0]);
+    try testing.expect(rendered.at(14, 10)[0] > rendered.at(14, 10)[2]);
+}
+
+test "w26 fast rect matches polygon rasterizer across fractional, opaque, and rotated transforms" {
+    const gpa = testing.allocator;
+    var sc: svg.Scratch = .{};
+    defer sc.deinit(gpa);
+
+    const rect_frac = "<svg viewBox='0 0 24 24'><rect x='1.2' y='1.4' width='10.6' height='8.3' fill='rgba(40, 120, 220, 0.7)'/></svg>";
+    const path_frac = "<svg viewBox='0 0 24 24'><path d='M1.2 1.4 H11.8 V9.7 H1.2 Z' fill='rgba(40, 120, 220, 0.7)'/></svg>";
+    const a_frac = try svg.renderWithScratch(gpa, &sc, rect_frac, .{ .width = 24, .height = 24 });
+    defer gpa.free(a_frac);
+    const b_frac = try svg.render(gpa, path_frac, .{ .width = 24, .height = 24 });
+    defer gpa.free(b_frac);
+    try testing.expectEqualSlices(u8, b_frac, a_frac);
+
+    const rect_neg = "<svg viewBox='0 0 20 20'><g transform='translate(20, 20) scale(-1, -1)'><rect x='2.5' y='3.25' width='7.5' height='5.5' fill='#118833'/></g></svg>";
+    const path_neg = "<svg viewBox='0 0 20 20'><g transform='translate(20, 20) scale(-1, -1)'><path d='M2.5 3.25 H10 V8.75 H2.5 Z' fill='#118833'/></g></svg>";
+    const a_neg = try svg.renderWithScratch(gpa, &sc, rect_neg, .{ .width = 40, .height = 40 });
+    defer gpa.free(a_neg);
+    const b_neg = try svg.render(gpa, path_neg, .{ .width = 40, .height = 40 });
+    defer gpa.free(b_neg);
+    try testing.expectEqualSlices(u8, b_neg, a_neg);
+
+    // Rotated rect falls back cleanly to polygon rasterizer and matches equivalent polygon.
+    const rect_rot = "<svg viewBox='0 0 32 32'><rect x='10' y='10' width='12' height='12' transform='rotate(30 16 16)' fill='#3366cc'/></svg>";
+    const path_rot = "<svg viewBox='0 0 32 32'><path d='M10 10 H22 V22 H10 Z' transform='rotate(30 16 16)' fill='#3366cc'/></svg>";
+    const a_rot = try svg.renderWithScratch(gpa, &sc, rect_rot, .{ .width = 32, .height = 32 });
+    defer gpa.free(a_rot);
+    const b_rot = try svg.render(gpa, path_rot, .{ .width = 32, .height = 32 });
+    defer gpa.free(b_rot);
+    try testing.expectEqualSlices(u8, b_rot, a_rot);
+}
+
+test "w28 fast filled+stroked rect, dashed h/v line, and 2-edge tilted stroke parity" {
+    const gpa = testing.allocator;
+    var sc: svg.Scratch = .{};
+    defer sc.deinit(gpa);
+
+    // Filled + translucent stroke rect matches 5-vertex colinear path (forces general Polygons path).
+    const rect_fs =
+        \\<svg viewBox="0 0 24 24"><rect x="3.5" y="4.25" width="14" height="11.5" fill="#22aa55" stroke="rgba(220, 40, 30, 0.5)" stroke-width="3"/></svg>
+    ;
+    const path_fs =
+        \\<svg viewBox="0 0 24 24"><path d="M3.5 4.25 H10.5 H17.5 V15.75 H3.5 Z" fill="#22aa55" stroke="rgba(220, 40, 30, 0.5)" stroke-width="3"/></svg>
+    ;
+    const a_fs = try svg.renderWithScratch(gpa, &sc, rect_fs, .{ .width = 24, .height = 24 });
+    defer gpa.free(a_fs);
+    const b_fs = try svg.render(gpa, path_fs, .{ .width = 24, .height = 24 });
+    defer gpa.free(b_fs);
+    for (a_fs, b_fs) |ca, cb| try testing.expect(@abs(@as(i16, ca) - @as(i16, cb)) <= 2);
+
+    // Paint-order stroke before fill also matches general path.
+    const rect_po =
+        \\<svg viewBox="0 0 24 24"><rect x="4" y="4" width="12" height="12" paint-order="stroke" fill="#1144cc" stroke="#ee2211" stroke-width="4"/></svg>
+    ;
+    const path_po =
+        \\<svg viewBox="0 0 24 24"><path d="M4 4 H10 H16 V16 H4 Z" paint-order="stroke" fill="#1144cc" stroke="#ee2211" stroke-width="4"/></svg>
+    ;
+    const a_po = try svg.renderWithScratch(gpa, &sc, rect_po, .{ .width = 24, .height = 24 });
+    defer gpa.free(a_po);
+    const b_po = try svg.render(gpa, path_po, .{ .width = 24, .height = 24 });
+    defer gpa.free(b_po);
+    for (a_po, b_po) |ca, cb| try testing.expect(@abs(@as(i16, ca) - @as(i16, cb)) <= 2);
+
+    // Dashed horizontal & vertical lines match colinear 3-point polyline (forces general dash+stroke).
+    const dash_hv =
+        \\<svg viewBox="0 0 32 32"><line x1="2.5" y1="8.5" x2="29.5" y2="8.5" stroke="#123456" stroke-width="2" stroke-dasharray="4 2" stroke-dashoffset="1"/><line x1="16" y1="28" x2="16" y2="3" stroke="#654321" stroke-width="1.5" stroke-dasharray="3 2 1"/></svg>
+    ;
+    const dash_ref =
+        \\<svg viewBox="0 0 32 32"><polyline fill="none" points="2.5,8.5 16,8.5 29.5,8.5" stroke="#123456" stroke-width="2" stroke-dasharray="4 2" stroke-dashoffset="1"/><polyline fill="none" points="16,28 16,15 16,3" stroke="#654321" stroke-width="1.5" stroke-dasharray="3 2 1"/></svg>
+    ;
+    const a_dh = try svg.renderWithScratch(gpa, &sc, dash_hv, .{ .width = 32, .height = 32 });
+    defer gpa.free(a_dh);
+    const b_dh = try svg.render(gpa, dash_ref, .{ .width = 32, .height = 32 });
+    defer gpa.free(b_dh);
+    for (a_dh, b_dh) |ca, cb| try testing.expect(@abs(@as(i16, ca) - @as(i16, cb)) <= 2);
+
+    // 2-edge tilted stroke fast path matches fillRegion.
+    const raster = @import("svg_raster.zig");
+    var p: raster.Polygons = .{ .gpa = gpa };
+    defer p.deinit();
+    try raster.stroke(&p, &.{ .{ 3, 2 }, .{ 21, 22 } }, false, .{ .half = 1.5, .cap = .butt });
+    var cov_ref: [24 * 24]f32 = @splat(0);
+    var cov_sp: [24 * 24]f32 = @splat(0);
+    _ = try p.fillRegion(.nonzero, 24, 24, &cov_ref, null);
+    _ = try p.fillRegionSpans(.nonzero, 24, 24, &cov_sp, null);
+    for (cov_ref, cov_sp) |ra, rb| try testing.expectApproxEqAbs(ra, rb, 1e-5);
+}

@@ -64,7 +64,7 @@ pub fn compileScript(vm: *Vm, source: []const u8, filename: []const u8, mode: sc
     const r = try scope.analyze(vm, a, &prog, source, mode);
     const src = try newSource(vm, source, filename);
     const c = try compiler.compileProgram(vm, a, &prog, r, src);
-    if (mode == .script or mode == .eval) sc.recordScript(vm, source, c.main, mode == .eval);
+    if (mode == .script or mode == .eval) sc.recordScript(vm, source, filename, c.main, mode == .eval);
     return interp_object.makeClosure(vm, c.main, null);
 }
 
@@ -210,13 +210,14 @@ pub fn newNative(vm: *Vm, name: []const u8, arity: u32, f: NativeFn) Error!*Obje
 
 fn newNativeObject(vm: *Vm, name: []const u8, arity: u32, f: NativeFn, captures: []const Value) Error!*Object {
     const atom = try str.intern(vm, name);
-    const data = try vm.gpa.create(objmod.NativeData);
-    errdefer vm.gpa.destroy(data);
-    const caps = try vm.gpa.dupe(Value, captures);
-    errdefer vm.gpa.free(caps);
+    const data = try vm.heap.allocAux(objmod.NativeData);
+    const caps: []Value = if (captures.len > 0) try vm.gpa.dupe(Value, captures) else &.{};
+    errdefer if (captures.len > 0) vm.gpa.free(caps);
     data.* = .{ .func = f, .name = atom, .arity = arity, .captures = caps };
     const o = try objmod.alloc(vm, vm.fn_root, .native);
+    if (caps.len > 0) try objmod.ensureExtCap(vm, o);
     o.payload = .{ .native = data };
+    if (caps.len > 0) objmod.noteExtAssumeCap(vm, o);
     o.flags.callable = true;
     o.flags.lazy_fn = true;
     return o;
@@ -250,9 +251,11 @@ pub fn newClass(vm: *Vm, name: []const u8, arity: u32, f: NativeFn, parent_proto
 /// An object whose named and indexed gets are answered by the host's hooks.
 pub fn newExoticObject(vm: *Vm, proto: ?*Object, tag: u32, host: ?*anyopaque, hooks: *const objmod.HostHooks) Error!*Object {
     const o = try objmod.createExotic(vm, proto, .host_exotic);
+    if (hooks.finalize != null) try objmod.ensureExtCap(vm, o);
     o.host = host;
     o.host_tag = tag;
     o.payload = .{ .hooks = hooks };
+    if (hooks.finalize != null) objmod.noteExtAssumeCap(vm, o);
     return o;
 }
 
@@ -283,11 +286,15 @@ pub fn rejectPromise(vm: *Vm, p: Value, v: Value) Error!void {
 }
 
 pub fn getNamed(vm: *Vm, o: *Object, name: []const u8) Error!Value {
-    return props.get(vm, o, try str.keyFromBytes(vm, name));
+    const key = try str.keyFromBytes(vm, name);
+    if (key.isIndex()) return props.get(vm, o, key);
+    return @import("interp_elem.zig").getKeyFast(vm, o, key, o.value());
 }
 
 pub fn setNamed(vm: *Vm, o: *Object, name: []const u8, v: Value) Error!void {
-    return props.put(vm, o, try str.keyFromBytes(vm, name), v);
+    const key = try str.keyFromBytes(vm, name);
+    if (key.isIndex()) return props.put(vm, o, key, v);
+    return @import("interp_elem.zig").putKeyFast(vm, o, key, v, o.value(), true);
 }
 
 pub fn getIndexed(vm: *Vm, o: *Object, i: u32) Error!Value {
@@ -315,4 +322,52 @@ pub fn defineAccessorValueOn(vm: *Vm, o: *Object, name: []const u8, getter: Valu
 
 pub fn defineDataOn(vm: *Vm, o: *Object, name: []const u8, v: Value, flags: PropFlags) Error!void {
     try props.defineData(vm, o, try str.keyFromBytes(vm, name), v, flags);
+}
+
+pub fn setPropIntrinsic(vm: *Vm, o: *Object, name: []const u8, intr: objmod.Intrinsic) Error!void {
+    const key = try str.keyFromBytes(vm, name);
+    const slot = o.shape.find(key) orelse return;
+    const sv = o.slots[slot];
+    if (o.shape.flagsAt(slot).accessor) {
+        const a: *heap.Accessor = @fieldParentPtr("cell", sv.asCell());
+        if (a.get.isObject() and a.get.asObject().class == .native) {
+            a.get.asObject().payload.native.intrinsic = intr;
+        }
+    } else if (sv.isObject() and sv.asObject().class == .native) {
+        sv.asObject().payload.native.intrinsic = intr;
+    }
+}
+
+pub fn setPropSetterIntrinsic(vm: *Vm, o: *Object, name: []const u8, intr: objmod.Intrinsic) Error!void {
+    const key = try str.keyFromBytes(vm, name);
+    const slot = o.shape.find(key) orelse return;
+    if (!o.shape.flagsAt(slot).accessor) return;
+    const a: *heap.Accessor = @fieldParentPtr("cell", o.slots[slot].asCell());
+    if (a.set.isObject() and a.set.asObject().class == .native) {
+        a.set.asObject().payload.native.intrinsic = intr;
+    }
+}
+
+pub fn initStrings(vm: *Vm) Error!void {
+    const e = try vm.heap.createSlabOnly(str.JSString, .string);
+    e.* = .{ .cell = e.cell, .is_ascii = true, .is_atom = true, .byte_len = 0, .len16 = 0, .ptr = &e.inline_buf };
+    e.key = PropKey.fromAtom(e);
+    try vm.atoms.put(vm.gpa, e.inline_buf[0..0], e);
+    vm.empty = e;
+    var i: usize = 0;
+    while (i < 128) : (i += 1) {
+        const c = try vm.heap.createSlabOnly(str.JSString, .string);
+        c.* = .{ .cell = c.cell, .is_ascii = true, .is_atom = true, .owns = false, .byte_len = 1, .len16 = 1, .ptr = &c.inline_buf };
+        c.inline_buf[0] = @intCast(i);
+        c.key = if (i >= '0' and i <= '9') PropKey.fromIndex(@intCast(i - '0')) else PropKey.fromAtom(c);
+        try vm.atoms.put(vm.gpa, c.inline_buf[0..1], c);
+        vm.char_strs[i] = c;
+    }
+    inline for (@typeInfo(vm_mod.Names).@"struct".field_names) |n| {
+        @field(vm.k, n) = PropKey.fromAtom(try str.intern(vm, n));
+    }
+    inline for (@typeInfo(vm_mod.WellKnown).@"struct".field_names) |n| {
+        const d = try str.intern(vm, "Symbol." ++ n);
+        @field(vm.sym, n) = try str.newSymbol(vm, d);
+    }
 }

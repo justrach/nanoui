@@ -25,7 +25,7 @@ fn elementOf(vm: *Vm, this: Value) Error!*Node {
     return n;
 }
 
-fn tagName(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn tagName(vm: *Vm, this: Value, _: []const Value) Error!Value {
     const n = try elementOf(vm, this);
     if (n.ns != .html) return if (n.tag.len <= 32) vm.internString(n.tag) else vm.newString(n.tag);
     var buf: [128]u8 = undefined;
@@ -198,7 +198,7 @@ fn isNormalInnerHtmlContainer(n: *const Node) bool {
         std.mem.eql(u8, t, "em") or std.mem.eql(u8, t, "b") or std.mem.eql(u8, t, "i");
 }
 
-fn setInnerHTML(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn setInnerHTML(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const w = bind.world(vm);
     const text = try bind.strNullEmpty(vm, args, 0);
@@ -211,7 +211,14 @@ fn setInnerHTML(vm: *Vm, this: Value, args: []const Value) Error!Value {
         try mutate.replaceWithText(w, root, text);
         return Value.undefined;
     }
-    const context = if (root.kind == .element and !bind.isShadow(root)) root else try n.doc.createElement("div");
+    const context = if (n.kind == .element and n.isTag("template"))
+        n
+    else if (bind.isShadow(root))
+        (if (root.parent) |host| (if (host.kind == .element) host else try n.doc.createElement("div")) else try n.doc.createElement("div"))
+    else if (root.kind == .element)
+        root
+    else
+        try n.doc.createElement("div");
     const f = try parseFor(w, context, text);
     try mutate.replaceAllWith(w, root, f);
     return Value.undefined;
@@ -301,7 +308,7 @@ inline fn resetQueryArena(w: *World) void {
 }
 
 /// Flushes nothing: selectors read attributes and the tree.
-fn querySelector(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn querySelector(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const w = bind.world(vm);
     const sel = try bind.str(vm, args, 0);
@@ -310,7 +317,7 @@ fn querySelector(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return bind.wrap(vm, found);
 }
 
-fn querySelectorAll(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn querySelectorAll(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const w = bind.world(vm);
     const sel = try bind.str(vm, args, 0);
@@ -320,7 +327,7 @@ fn querySelectorAll(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return collections.staticList(w, n, out.items);
 }
 
-fn matches(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn matches(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try elementOf(vm, this);
     const w = bind.world(vm);
     const sel = try bind.str(vm, args, 0);
@@ -328,7 +335,7 @@ fn matches(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.fromBool(css.matchesSelector(n, sel, w.query_arena.allocator()) catch |e| return selectorError(vm, e, sel));
 }
 
-fn closest(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn closest(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try elementOf(vm, this);
     const w = bind.world(vm);
     const sel = try bind.str(vm, args, 0);
@@ -388,30 +395,30 @@ pub fn install(w: *World) Error!void {
     const vm = w.vm;
     const element = classes.proto(w, "Element");
     try bind.accessors(vm, element, &.{
-        .{ .name = "tagName", .get = tagName },
+        .{ .name = "tagName", .get = tagName, .intr = .dom_tag_name },
         .{ .name = "localName", .get = localName },
         .{ .name = "namespaceURI", .get = namespaceURI },
-        .{ .name = "id", .get = id, .set = setId },
-        .{ .name = "className", .get = className, .set = setClassName },
-        .{ .name = "classList", .get = classList, .set = setClassList },
+        .{ .name = "id", .get = id, .set = setId, .intr = .dom_id, .set_intr = .dom_set_id },
+        .{ .name = "className", .get = className, .set = setClassName, .intr = .dom_class_name, .set_intr = .dom_set_class_name },
+        .{ .name = "classList", .get = classList, .set = setClassList, .intr = .dom_el_class_list },
         .{ .name = "attributes", .get = attributes },
-        .{ .name = "innerHTML", .get = innerHTML, .set = setInnerHTML },
+        .{ .name = "innerHTML", .get = innerHTML, .set = setInnerHTML, .set_intr = .dom_set_inner_html },
         .{ .name = "outerHTML", .get = outerHTML, .set = setOuterHTML },
-        .{ .name = "nextElementSibling", .get = nextElementSibling },
-        .{ .name = "previousElementSibling", .get = previousElementSibling },
+        .{ .name = "nextElementSibling", .get = nextElementSibling, .intr = .dom_next_elem_sibling },
+        .{ .name = "previousElementSibling", .get = previousElementSibling, .intr = .dom_prev_elem_sibling },
         .{ .name = "shadowRoot", .get = shadowRoot },
     });
     try bind.methods(vm, element, &.{
-        .{ .name = "getAttribute", .arity = 1, .f = getAttribute },
-        .{ .name = "setAttribute", .arity = 2, .f = setAttribute },
-        .{ .name = "removeAttribute", .arity = 1, .f = removeAttribute },
-        .{ .name = "hasAttribute", .arity = 1, .f = hasAttribute },
+        .{ .name = "getAttribute", .arity = 1, .f = getAttribute, .intr = .dom_get_attribute },
+        .{ .name = "setAttribute", .arity = 2, .f = setAttribute, .intr = .dom_set_attribute },
+        .{ .name = "removeAttribute", .arity = 1, .f = removeAttribute, .intr = .dom_remove_attribute },
+        .{ .name = "hasAttribute", .arity = 1, .f = hasAttribute, .intr = .dom_has_attribute },
         .{ .name = "toggleAttribute", .arity = 1, .f = toggleAttribute },
         .{ .name = "getAttributeNames", .arity = 0, .f = getAttributeNames },
         .{ .name = "hasAttributes", .arity = 0, .f = hasAttributes },
         .{ .name = "insertAdjacentHTML", .arity = 2, .f = insertAdjacentHTML },
-        .{ .name = "matches", .arity = 1, .f = matches },
-        .{ .name = "closest", .arity = 1, .f = closest },
+        .{ .name = "matches", .arity = 1, .f = matches, .intr = .dom_matches },
+        .{ .name = "closest", .arity = 1, .f = closest, .intr = .dom_closest },
         .{ .name = "getElementsByTagName", .arity = 1, .f = getElementsByTagName },
         .{ .name = "getElementsByClassName", .arity = 1, .f = getElementsByClassName },
         .{ .name = "attachShadow", .arity = 1, .f = attachShadow },
@@ -419,14 +426,14 @@ pub fn install(w: *World) Error!void {
     // What Document, DocumentFragment and Element share.
     for ([_]*js.Object{ element, classes.proto(w, "Document"), classes.proto(w, "DocumentFragment") }) |o| {
         try bind.accessors(vm, o, &.{
-            .{ .name = "children", .get = children },
+            .{ .name = "children", .get = children, .intr = .dom_children },
             .{ .name = "childElementCount", .get = childElementCount },
-            .{ .name = "firstElementChild", .get = firstElementChild },
-            .{ .name = "lastElementChild", .get = lastElementChild },
+            .{ .name = "firstElementChild", .get = firstElementChild, .intr = .dom_first_elem_child },
+            .{ .name = "lastElementChild", .get = lastElementChild, .intr = .dom_last_elem_child },
         });
         try bind.methods(vm, o, &.{
-            .{ .name = "querySelector", .arity = 1, .f = querySelector },
-            .{ .name = "querySelectorAll", .arity = 1, .f = querySelectorAll },
+            .{ .name = "querySelector", .arity = 1, .f = querySelector, .intr = .dom_query_selector },
+            .{ .name = "querySelectorAll", .arity = 1, .f = querySelectorAll, .intr = .dom_query_selector_all },
         });
     }
     const doc = classes.proto(w, "Document");
@@ -436,26 +443,26 @@ pub fn install(w: *World) Error!void {
     });
     try bind.accessors(vm, classes.proto(w, "ShadowRoot"), &.{
         .{ .name = "host", .get = shadowHost },
-        .{ .name = "innerHTML", .get = innerHTML, .set = setInnerHTML },
+        .{ .name = "innerHTML", .get = innerHTML, .set = setInnerHTML, .set_intr = .dom_set_inner_html },
     });
     try bind.accessors(vm, classes.proto(w, "DocumentFragment"), &.{
-        .{ .name = "nextElementSibling", .get = nextElementSibling },
-        .{ .name = "previousElementSibling", .get = previousElementSibling },
+        .{ .name = "nextElementSibling", .get = nextElementSibling, .intr = .dom_next_elem_sibling },
+        .{ .name = "previousElementSibling", .get = previousElementSibling, .intr = .dom_prev_elem_sibling },
     });
     try bind.accessors(vm, classes.proto(w, "CharacterData"), &.{
-        .{ .name = "nextElementSibling", .get = nextElementSibling },
-        .{ .name = "previousElementSibling", .get = previousElementSibling },
+        .{ .name = "nextElementSibling", .get = nextElementSibling, .intr = .dom_next_elem_sibling },
+        .{ .name = "previousElementSibling", .get = previousElementSibling, .intr = .dom_prev_elem_sibling },
     });
     try bind.accessors(vm, w.protos.html, &.{
-        .{ .name = "style", .get = styleOf, .set = setStyleOf },
+        .{ .name = "style", .get = styleOf, .set = setStyleOf, .intr = .dom_el_style },
         .{ .name = "dataset", .get = dataset },
     });
     try bind.accessors(vm, w.protos.svg, &.{
-        .{ .name = "style", .get = styleOf, .set = setStyleOf },
+        .{ .name = "style", .get = styleOf, .set = setStyleOf, .intr = .dom_el_style },
         .{ .name = "dataset", .get = dataset },
     });
     try bind.accessors(vm, w.protos.mathml, &.{
-        .{ .name = "style", .get = styleOf, .set = setStyleOf },
+        .{ .name = "style", .get = styleOf, .set = setStyleOf, .intr = .dom_el_style },
         .{ .name = "dataset", .get = dataset },
     });
     try bind.accessors(vm, classes.proto(w, "HTMLTemplateElement"), &.{.{ .name = "content", .get = templateContentGet }});

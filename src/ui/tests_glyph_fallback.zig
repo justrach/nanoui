@@ -128,3 +128,116 @@ test "a host glyph after a middle ellipsis is still the host's" {
     try testing.expectApproxEqAbs(@as(f32, 10 + el.width), g.x, 0.001);
     try testing.expectEqual(@as(u16, 0), sliced.glyphs[3].host);
 }
+
+test "a host's premultiplied pixels are premultiplied once" {
+    const gpa = testing.allocator;
+    var images: @import("images.zig").Images = .{ .gpa = gpa };
+    defer images.deinit();
+    var cache: fallback.Cache = .{};
+    defer cache.deinit(gpa);
+    const Premultiplied = struct {
+        /// Half-covered red, premultiplied as an Android bitmap holds it.
+        fn draw(_: ?*anyopaque, _: []const u8, _: f32, _: fallback.Raster, rgba: []u8) bool {
+            var i: usize = 0;
+            while (i < rgba.len) : (i += 4) @memcpy(rgba[i..][0..4], &[_]u8{ 128, 0, 0, 128 });
+            return true;
+        }
+    };
+    var host: Fake = .{};
+    var hooks = host.hooks();
+    hooks.draw = Premultiplied.draw;
+    hooks.premultiplied = true;
+    _ = cache.place(gpa, &images, hooks, "\u{1f600}", 4, 2).?;
+    var it = cache.pixels.valueIterator();
+    try testing.expectEqualSlices(u8, &.{ 0, 0, 128, 128 }, it.next().?.*.?.bgra[0..4]);
+}
+
+test "a host box holds the ink with a pixel to spare" {
+    // Ink 5 wide from a pixel right of the pen, 7 above the baseline, 2 below.
+    const r = fallback.around(1, -7, 6, 2).?;
+    try testing.expectEqual(@as(u32, 7), r.width);
+    try testing.expectEqual(@as(u32, 11), r.height);
+    try testing.expectEqual(@as(f32, 8), r.ascent);
+    try testing.expectEqual(@as(f32, 0), r.left);
+    // Ink left of the pen moves the pen right.
+    try testing.expectEqual(@as(f32, 4), fallback.around(-3, -1, 2, 0).?.left);
+    try testing.expect(fallback.around(0, 0, 0, 0) == null);
+    try testing.expect(fallback.around(4, -2, 1, 3) == null);
+}
+
+test "a pictograph the host drew in white alone is tinted like text" {
+    const gpa = testing.allocator;
+    var images: @import("images.zig").Images = .{ .gpa = gpa };
+    defer images.deinit();
+    var cache: fallback.Cache = .{};
+    defer cache.deinit(gpa);
+    const White = struct {
+        fn straight(_: ?*anyopaque, _: []const u8, _: f32, _: fallback.Raster, rgba: []u8) bool {
+            return fill(rgba, .{ 255, 255, 255, 128 });
+        }
+        fn premultiplied(_: ?*anyopaque, _: []const u8, _: f32, _: fallback.Raster, rgba: []u8) bool {
+            return fill(rgba, .{ 128, 128, 128, 128 });
+        }
+        /// The first pixel stays clear, as around any glyph.
+        fn fill(rgba: []u8, pixel: [4]u8) bool {
+            var i: usize = 4;
+            while (i < rgba.len) : (i += 4) @memcpy(rgba[i..][0..4], &pixel);
+            return true;
+        }
+    };
+    var host: Fake = .{};
+    var hooks = host.hooks();
+    // A telephone with the text selector: a pictograph, but not an emoji.
+    const phone = "\u{260e}\u{fe0e}";
+    hooks.draw = White.straight;
+    try testing.expect(!cache.place(gpa, &images, hooks, phone, 4, 2).?.color);
+    hooks.draw = White.premultiplied;
+    hooks.premultiplied = true;
+    try testing.expect(!cache.place(gpa, &images, hooks, phone, 5, 2).?.color);
+    // Drawn in color all the same (no font has it as text), it keeps it.
+    try testing.expect(cache.place(gpa, &images, host.hooks(), phone, 6, 2).?.color);
+}
+
+test "a system's color font is left to the host only where the host draws it" {
+    const gpa = testing.allocator;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+    const star = 0x2b50;
+    const text = try testfont.build(gpa, .{ .family = "Inter" });
+    defer gpa.free(text);
+    const emoji = try testfont.build(gpa, .{ .family = "Test Emoji", .ranges = &.{.{ star, star }}, .colr = true });
+    defer gpa.free(emoji);
+    try tmp.dir.writeFile(io, .{ .sub_path = "emoji.ttf", .data = emoji });
+
+    for ([_]bool{ false, true }) |system_draws| {
+        var ts = tt.TextSystem.init(gpa);
+        defer ts.deinit();
+        try testing.expectEqual(@import("builtin").abi.isAndroid(), ts.db.system_draws_color);
+        ts.db.system_draws_color = system_draws;
+        ts.db.scanned = true;
+        ts.db.bundled = @import("font_registry.zig").registered().len;
+        ts.db.addMemory(text);
+        ts.db.scanDir(root);
+        try testing.expectEqual(@as(usize, 2), ts.db.faces.items.len);
+        var host: Fake = .{};
+        ts.fallback_glyphs = host.hooks();
+        const lay = ts.layout("a\u{2b50}", .{ .size = 20 });
+        try testing.expectEqual(@as(usize, 2), lay.glyphs.len);
+        // The font's own outline, or the host's three bytes.
+        try testing.expectEqual(@as(u16, if (system_draws) 3 else 0), lay.glyphs[1].host);
+        try testing.expectEqual(!system_draws, lay.glyphs[1].glyph != 0);
+    }
+
+    // One the app brought is drawn from its outlines everywhere.
+    var ts = tt.TextSystem.init(gpa);
+    defer ts.deinit();
+    ts.db.system_draws_color = true;
+    ts.db.scanned = true;
+    ts.db.bundled = @import("font_registry.zig").registered().len;
+    ts.db.addMemory(text);
+    ts.db.addMemory(emoji);
+    try testing.expectEqual(@as(?u32, 1), ts.db.fallback(star, 400));
+}

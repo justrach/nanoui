@@ -147,6 +147,14 @@ pub fn getOwn(vm: *Vm, o: *Object, key: PropKey) Error!??Own {
                 }
             } else if (try keyBytes(vm, key)) |name| {
                 if (h.get_named) |f| {
+                    if (h.proto_wins_over_named) {
+                        if (o.shape.find(key) != null) return null;
+                        var p = o.shape.proto;
+                        while (p) |po| : (p = po.shape.proto) {
+                            if (po.flags.exotic) break;
+                            if (po.shape.find(key) != null) return @as(?Own, null);
+                        }
+                    }
                     if (try f(vm, o, name)) |v| {
                         const own = Own{ .value = v, .flags = .{ .writable = h.set_named != null } };
                         return @as(?Own, own);

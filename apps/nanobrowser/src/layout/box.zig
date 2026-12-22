@@ -51,6 +51,7 @@ pub const Font = struct {
     /// True when `family` names a page-scoped `@font-face` (`@<id>/...`).
     scoped: bool = false,
     hash: u64 = 0,
+    unscoped_hash: u64 = 0,
 
     pub inline fn isScoped(font: Font) bool {
         return font.scoped or (font.hash == 0 and std.mem.indexOfScalar(u8, font.family, '@') != null);
@@ -62,22 +63,40 @@ pub const Font = struct {
     }
 
     pub fn wordKey(font: Font, text: []const u8) u64 {
-        const fk = font.key();
-        if (text.len <= 8) {
-            var w: u64 = 0;
-            for (text, 0..) |b, i| w |= @as(u64, b) << @intCast(i * 8);
-            var x = fk ^ (w *% 0x9E3779B97F4A7C15) ^ (@as(u64, text.len) *% 0x517CC1B727220A95);
-            x = (x ^ (x >> 30)) *% 0xBF58476D1CE4E5B9;
-            x = (x ^ (x >> 27)) *% 0x94D049BB133111EB;
-            return x ^ (x >> 31);
-        }
-        return std.hash.Wyhash.hash(fk, text);
+        return mixWordKey(font.key(), text);
+    }
+
+    pub fn sharedKey(font: Font, sig: u64) u64 {
+        const base = if (font.unscoped_hash != 0) font.unscoped_hash else computeUnscopedFontHash(font);
+        var x = base ^ (sig *% 0x9E3779B97F4A7C15);
+        x = (x ^ (x >> 30)) *% 0xBF58476D1CE4E5B9;
+        x = (x ^ (x >> 27)) *% 0x94D049BB133111EB;
+        const out = x ^ (x >> 31);
+        return if (out == 0) 1 else out;
+    }
+
+    pub fn sharedWordKey(font: Font, text: []const u8, sig: u64) u64 {
+        return mixWordKey(font.sharedKey(sig), text);
     }
 };
 
-fn computeFontHash(font: Font) u64 {
+fn mixWordKey(fk: u64, text: []const u8) u64 {
+    if (text.len <= 8) {
+        var w: u64 = 0;
+        for (text, 0..) |b, i| w |= @as(u64, b) << @intCast(i * 8);
+        var x = fk ^ (w *% 0x9E3779B97F4A7C15) ^ (@as(u64, text.len) *% 0x517CC1B727220A95);
+        x = (x ^ (x >> 30)) *% 0xBF58476D1CE4E5B9;
+        x = (x ^ (x >> 27)) *% 0x94D049BB133111EB;
+        const out = x ^ (x >> 31);
+        return if (out == 0) 1 else out;
+    }
+    const h = std.hash.Wyhash.hash(fk, text);
+    return if (h == 0) 1 else h;
+}
+
+fn fontFlags(font: Font) u64 {
     const bits: u64 = @as(u32, @bitCast(font.size));
-    const flags: u64 = @intFromBool(font.italic) |
+    return @intFromBool(font.italic) |
         (@as(u64, @intFromBool(font.mono)) << 1) |
         (@as(u64, @intFromBool(font.serif)) << 2) |
         (@as(u64, @intFromBool(font.tabular)) << 3) |
@@ -85,11 +104,46 @@ fn computeFontHash(font: Font) u64 {
         (@as(u64, font.weight) << 8) |
         (@as(u64, font.stretch) << 24) |
         (bits << 32);
-    const h = if (font.family.len == 0)
+}
+
+fn scopePrefixLen(s: []const u8) usize {
+    if (s.len < 3 or s[0] != '@') return 0;
+    var i: usize = 1;
+    while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) {}
+    if (i > 1 and i < s.len and s[i] == '/') return i + 1;
+    return 0;
+}
+
+fn computeUnscopedFontHash(font: Font) u64 {
+    var h = std.hash.Wyhash.init(fontFlags(font) ^ 0x5343_4f50_4544_464e);
+    var i: usize = 0;
+    while (i < font.family.len) {
+        if ((i == 0 or font.family[i - 1] == ',' or font.family[i - 1] == ' ') and font.family[i] == '@') {
+            const skip = scopePrefixLen(font.family[i..]);
+            if (skip > 0) {
+                i += skip;
+                continue;
+            }
+        }
+        const start = i;
+        i += 1;
+        while (i < font.family.len and font.family[i] != '@') : (i += 1) {}
+        h.update(font.family[start..i]);
+    }
+    const res = h.final();
+    return if (res == 0) 1 else res;
+}
+
+fn computeFontHashWithFlags(flags: u64, family: []const u8) u64 {
+    const h = if (family.len == 0)
         flags *% 0x9E3779B97F4A7C15 ^ 0xBF58476D1CE4E5B9
     else
-        std.hash.Wyhash.hash(flags, font.family);
+        std.hash.Wyhash.hash(flags, family);
     return if (h == 0) 1 else h;
+}
+
+fn computeFontHash(font: Font) u64 {
+    return computeFontHashWithFlags(fontFlags(font), font.family);
 }
 
 pub const Metrics = struct {
@@ -111,9 +165,11 @@ pub const Measurer = struct {
     /// A picture's own size; a negative `w`: it has none, and `h` is its shape
     /// (width over height), as an SVG with only a viewBox.
     image: *const fn (ctx: *anyopaque, node: *dom.Node) ?Size,
+    space_kern: ?*const fn (ctx: *anyopaque, a: u8, b: u8, font: Font) ?f32 = null,
     widths: ?*std.AutoHashMapUnmanaged(u64, f32) = null,
     widths_gpa: ?std.mem.Allocator = null,
     shared_ok: bool = false,
+    scoped_ascii_sig: u64 = 0,
 };
 
 pub const Kind = enum {
@@ -279,6 +335,7 @@ pub const Notes = struct {
     flow_reusable: bool = false,
     adopted: bool = false,
     advances_list_counter: bool = false,
+    has_slot: bool = false,
     bad_subtree: bool = false,
     uncontained_abs: bool = false,
     unscoped_li: bool = false,
@@ -295,6 +352,13 @@ pub const Notes = struct {
     cached_flow_ch: f32 = -2,
     cached_out_w: f32 = 0,
     cached_out_h: f32 = 0,
+    cached_in_pos: f32 = 0,
+    cached_in_neg: f32 = 0,
+    cached_dy_box: f32 = 0,
+    cached_dy_flow: f32 = 0,
+    cached_out_pos: f32 = 0,
+    cached_out_neg: f32 = 0,
+    cached_resolved: bool = false,
 };
 
 pub const Box = struct {
@@ -368,6 +432,31 @@ pub const Box = struct {
     }
 };
 
+pub fn cacheStyleFont(s: *Style) void {
+    var f: Font = .{
+        .size = s.font_size,
+        .weight = s.font_weight,
+        .italic = s.italic,
+        .mono = s.mono,
+        .serif = s.serif,
+        .family = s.font_family,
+        .stretch = s.font_stretch,
+        .tabular = s.tabular,
+        .ligatures = s.letter_spacing == 0,
+    };
+    const flags = fontFlags(f);
+    const ptr = @intFromPtr(s.font_family.ptr);
+    if (s.font_hash != 0 and s.font_flags_cached == flags and s.font_family_ptr == ptr and s.font_family_len == s.font_family.len) return;
+    const scoped = std.mem.indexOfScalar(u8, s.font_family, '@') != null;
+    f.scoped = scoped;
+    s.font_flags_cached = flags;
+    s.font_family_ptr = ptr;
+    s.font_family_len = s.font_family.len;
+    s.font_scoped = scoped;
+    s.font_hash = computeFontHashWithFlags(flags, s.font_family);
+    s.unscoped_font_hash = if (scoped) computeUnscopedFontHash(f) else 0;
+}
+
 pub fn fontOf(s: *const Style) Font {
     var f: Font = .{
         .size = s.font_size,
@@ -379,9 +468,17 @@ pub fn fontOf(s: *const Style) Font {
         .stretch = s.font_stretch,
         .tabular = s.tabular,
         .ligatures = s.letter_spacing == 0,
-        .scoped = std.mem.indexOfScalar(u8, s.font_family, '@') != null,
     };
-    f.hash = computeFontHash(f);
+    const flags = fontFlags(f);
+    if (s.font_hash != 0 and s.font_flags_cached == flags and s.font_family_ptr == @intFromPtr(s.font_family.ptr) and s.font_family_len == s.font_family.len) {
+        f.scoped = s.font_scoped;
+        f.hash = s.font_hash;
+        f.unscoped_hash = s.unscoped_font_hash;
+        return f;
+    }
+    f.scoped = std.mem.indexOfScalar(u8, s.font_family, '@') != null;
+    f.hash = computeFontHashWithFlags(flags, s.font_family);
+    if (f.scoped) f.unscoped_hash = computeUnscopedFontHash(f);
     return f;
 }
 

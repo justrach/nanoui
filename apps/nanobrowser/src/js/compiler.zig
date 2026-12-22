@@ -344,6 +344,7 @@ pub fn finish(c: *C, name: *JSString, start: u32, end: u32, length: u32) Error!*
         .is_method = f.is_method,
         .needs_args = c.fi.arguments_var != null or (f.is_default_ctor and f.is_derived) or f.is_generator or f.is_async or (f.params.len > 0 and f.params[f.params.len - 1].data == .spread),
         .has_loop = c.has_loop,
+        .is_once = f.is_class_init,
     };
     return p;
 }
@@ -513,7 +514,8 @@ pub fn compileProgram(vm: *Vm, a: Allocator, prog: *ast.Program, r: scope_mod.Re
         const init_proto = try finish(&init, vm.empty, f.start, f.end, 0);
         init_proto.is_async = false;
         init_proto.has_prototype = false;
-        try c.op(.async_start);
+        init_proto.is_once = true;
+        if (f.is_async) try c.op(.async_start);
         for (s.vars.items) |v| {
             if (v.kind == .pseudo and fi.this_var == v) {
                 try c.op(.undef);
@@ -523,6 +525,7 @@ pub fn compileProgram(vm: *Vm, a: Allocator, prog: *ast.Program, r: scope_mod.Re
         for (f.body) |st| try cstmt.statement(&c, st);
         try c.op(.ret_undef);
         const main = try finish(&c, vm.empty, f.start, f.end, 0);
+        main.is_once = true;
         return .{ .main = main, .module_init = init_proto, .env_size = s.env_size, .scope = s };
     }
     for (r.global_lex) |g| {
@@ -546,5 +549,7 @@ pub fn compileProgram(vm: *Vm, a: Allocator, prog: *ast.Program, r: scope_mod.Re
     for (f.body) |st| try cstmt.statement(&c, st);
     try c.opU16(.get_loc, c.completion.?);
     try c.op(.ret);
-    return .{ .main = try finish(&c, vm.empty, f.start, f.end, 0) };
+    const main = try finish(&c, vm.empty, f.start, f.end, 0);
+    main.is_once = true;
+    return .{ .main = main };
 }

@@ -35,7 +35,7 @@ pub fn emitIterInit(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) vo
     const b1 = e.len;
     e.cbnz64(3, 0);
     e.ldrbImm(3, 2, @intCast(@offsetOf(Object, "class")));
-    e.cmpImm64(3, @intFromEnum(objmod.Class.array));
+    e.cmpImm64(3, @backingInt(objmod.Class.array));
     const b2 = e.len;
     e.bCond(.ne, 0);
     e.ldrhImm(3, 2, @intCast(@offsetOf(Object, "flags") / 2));
@@ -72,7 +72,7 @@ pub fn emitIterInit(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) vo
     e.buf[b5] |= (@as(u32, @intCast(slow_idx - b5)) & 0x7FFFF) << 5;
     e.buf[b6] |= (@as(u32, @intCast(slow_idx - b6)) & 0x3FFF) << 5;
     e.buf[b7] |= (@as(u32, @intCast(slow_idx - b7)) & 0x3FFF) << 5;
-    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(Op.iter_init), epilogue_idx, pass);
+    e.callHelper4(@intFromPtr(&@import("jit_calls_slow.zig").jitIterInit), pc_addr, epilogue_idx, pass);
     e.mov64(22, 0);
     e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
 }
@@ -88,7 +88,7 @@ pub fn emitIterClose(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) v
     e.cmpReg64(1, 2);
     const b_dead = e.len;
     e.bCond(.ne, 0);
-    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(Op.iter_close), epilogue_idx, pass);
+    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(Op.iter_close), epilogue_idx, pass);
     e.mov64(22, 0);
     const b_done = e.len;
     e.bImm(0);
@@ -109,8 +109,7 @@ pub fn emitIterNext(e: *Emitter, dst_idx: u32, pc_addr: usize, next_pc_addr: usi
     e.ldur64(0, 22, -24);
     e.eorReg64(2, 0, 27);
     e.lsrImm64(3, 2, 48);
-    const rel_done1: i32 = if (pass == 1) @as(i32, @intCast(dst_idx)) - @as(i32, @intCast(e.len)) else 0;
-    e.cbnz64(3, rel_done1);
+    e.emitCbnzTo(3, dst_idx, pass);
     e.mov32(5, 1);
     e.ldrImm32(3, 2, @intCast(@offsetOf(Object, "arr_len") / 4));
     e.cmpReg32(5, 3);
@@ -201,7 +200,7 @@ pub fn emitIterStep(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) vo
     e.buf[b_slow1] |= (@as(u32, @intCast(slow_idx - b_slow1)) & 0x7FFFF) << 5;
     e.buf[b_slow2] |= (@as(u32, @intCast(slow_idx - b_slow2)) & 0x7FFFF) << 5;
     e.buf[b_slow3] |= (@as(u32, @intCast(slow_idx - b_slow3)) & 0x7FFFF) << 5;
-    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(Op.iter_step), epilogue_idx, pass);
+    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(Op.iter_step), epilogue_idx, pass);
     e.mov64(22, 0);
     e.buf[b_done1] |= @as(u32, @intCast(e.len - b_done1)) & 0x03FF_FFFF;
     e.buf[b_done2] |= @as(u32, @intCast(e.len - b_done2)) & 0x03FF_FFFF;
@@ -227,7 +226,7 @@ pub fn emitForInStart(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) 
     const b1 = e.len;
     e.cbnz64(3, 0);
     e.ldrbImm(3, 2, @intCast(@offsetOf(Object, "class")));
-    e.cmpImm64(3, @intFromEnum(objmod.Class.object));
+    e.cmpImm64(3, @backingInt(objmod.Class.object));
     const b2 = e.len;
     e.bCond(.ne, 0);
     e.ldrbImm(3, 2, @intCast(@offsetOf(Object, "flags")));
@@ -270,7 +269,7 @@ pub fn emitForInStart(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) 
     e.buf[b6] |= (@as(u32, @intCast(slow_idx - b6)) & 0x7FFFF) << 5;
     e.buf[b7] |= (@as(u32, @intCast(slow_idx - b7)) & 0x7FFFF) << 5;
     e.buf[b8] |= (@as(u32, @intCast(slow_idx - b8)) & 0x3FFF) << 5;
-    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(Op.for_in_start), epilogue_idx, pass);
+    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(Op.for_in_start), epilogue_idx, pass);
     e.mov64(22, 0);
     e.buf[b_done1] |= @as(u32, @intCast(e.len - b_done1)) & 0x03FF_FFFF;
     e.buf[b_done2] |= @as(u32, @intCast(e.len - b_done2)) & 0x03FF_FFFF;
@@ -283,8 +282,7 @@ pub fn emitForInNext(e: *Emitter, code_ptr: [*]const u8, dst_idx: u32, pc_addr: 
         e.ldrImm64(0, 21, @intCast(keys_slot));
         e.subImm64(2, 26, 2);
         e.cmpReg64(0, 2);
-        const rel_done1: i32 = if (pass == 1) @as(i32, @intCast(dst_idx)) - @as(i32, @intCast(e.len)) else 0;
-        e.bCond(.eq, rel_done1);
+        e.emitBCondTo(.eq, dst_idx, pass);
         e.ldrImm64(1, 21, @intCast(keys_slot + 1));
         e.movz(2, 0xFFF8, 3);
         e.eorReg64(3, 1, 2);
@@ -303,8 +301,7 @@ pub fn emitForInNext(e: *Emitter, code_ptr: [*]const u8, dst_idx: u32, pc_addr: 
         e.mov32(6, 5);
         e.ldrImm32(7, 3, @intCast(@offsetOf(Shape, "count") / 4));
         e.cmpReg32(6, 7);
-        const rel_done2: i32 = if (pass == 1) @as(i32, @intCast(dst_idx)) - @as(i32, @intCast(e.len)) else 0;
-        e.bCond(.hs, rel_done2);
+        e.emitBCondTo(.hs, dst_idx, pass);
         e.addImm64(7, 6, 1);
         e.orrReg64(7, 7, 25);
         e.strImm64(7, 21, @intCast(idx_slot));
@@ -334,8 +331,7 @@ pub fn emitCtorRetCheck(e: *Emitter, dst_idx: u32, pc_addr: usize, epilogue_idx:
     e.ldur64(0, 22, -8);
     e.eorReg64(2, 0, 27);
     e.lsrImm64(2, 2, 48);
-    const rel_obj: i32 = if (pass == 1) @as(i32, @intCast(dst_idx)) - @as(i32, @intCast(e.len)) else 0;
-    e.cbz64(2, rel_obj);
+    e.emitCbzTo(2, dst_idx, pass);
     e.subImm64(2, 26, 2);
     e.cmpReg64(0, 2);
     const b_throw = e.len;
@@ -344,7 +340,7 @@ pub fn emitCtorRetCheck(e: *Emitter, dst_idx: u32, pc_addr: usize, epilogue_idx:
     const b_done = e.len;
     e.bImm(0);
     e.buf[b_throw] |= (@as(u32, @intCast(e.len - b_throw)) & 0x7FFFF) << 5;
-    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(Op.ctor_ret_check), epilogue_idx, pass);
+    e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(Op.ctor_ret_check), epilogue_idx, pass);
     e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
 }
 
@@ -372,7 +368,7 @@ pub fn emitClassMisc(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pas
             e.cmpReg64(0, 2);
             const b_ok = e.len;
             e.bCond(.eq, 0);
-            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @backingInt(op), epilogue_idx, pass);
             e.buf[b_ok] |= (@as(u32, @intCast(e.len - b_ok)) & 0x7FFFF) << 5;
             e.subImm64(22, 22, 8);
         },
@@ -387,15 +383,11 @@ pub fn emitClassMisc(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pas
             e.cmpReg64(2, 3);
             const b_no2 = e.len;
             e.bCond(.eq, 0);
-            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
-            e.mov64(22, 0);
-            const b_done = e.len;
-            e.bImm(0);
+            e.callHelper4(@intFromPtr(&@import("jit_calls_slow.zig").jitRunFields), pc_addr, epilogue_idx, pass);
             const fast_pop = e.len;
             e.buf[b_no1] |= (@as(u32, @intCast(fast_pop - b_no1)) & 0x7FFFF) << 5;
             e.buf[b_no2] |= (@as(u32, @intCast(fast_pop - b_no2)) & 0x7FFFF) << 5;
             e.subImm64(22, 22, 16);
-            e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
         },
         else => unreachable,
     }
@@ -424,7 +416,7 @@ pub fn emitMod(e: *Emitter, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
     e.buf[b1] |= (@as(u32, @intCast(slow_idx - b1)) & 0x7FFFF) << 5;
     e.buf[b2] |= (@as(u32, @intCast(slow_idx - b2)) & 0x3FFF) << 5;
     e.buf[b3] |= (@as(u32, @intCast(slow_idx - b3)) & 0x7FFFF) << 5;
-    e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @intFromEnum(Op.mod), epilogue_idx, pass);
+    e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @backingInt(Op.mod), epilogue_idx, pass);
     e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
     e.stur64(0, 22, -16);
     e.subImm64(22, 22, 8);
@@ -435,20 +427,21 @@ pub fn emitBranchSlow(e: *Emitter, op: Op, dst_idx: u32, pc_addr: usize, next_pc
     e.mov64(1, 20);
     e.mov64(2, 22);
     e.movImm64(3, pc_addr);
-    e.movz(4, @intFromEnum(op), 0);
+    e.movz(4, @backingInt(op), 0);
     e.movImm64(5, next_pc_addr);
     e.movImm64(9, @intFromPtr(&jit.jitBranchSlowOp));
     e.blr(9);
-    const ep_rel: i32 = if (pass == 1) @as(i32, @intCast(epilogue_idx)) - @as(i32, @intCast(e.len)) else 0;
-    e.cbnz64(1, ep_rel);
+    e.emitCbnzTo(1, epilogue_idx, pass);
     e.ubfm64(22, 0, 0, 62);
     e.lsrImm64(0, 0, 63);
-    const rel: i32 = if (pass == 1) @as(i32, @intCast(dst_idx)) - @as(i32, @intCast(e.len)) else 0;
-    e.cbnz64(0, rel);
+    e.emitCbnzTo(0, dst_idx, pass);
 }
 
 pub fn emitArgsGet(e: *Emitter, slot: u32, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
-    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else { e.movz(2, @intCast(slot), 0); e.ldrRegScaled64(0, 21, 2); }
+    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else {
+        e.movz(2, @intCast(slot), 0);
+        e.ldrRegScaled64(0, 21, 2);
+    }
     e.addImm64(2, 26, 2);
     e.cmpReg64(0, 2);
     const b_ready = e.len;
@@ -460,7 +453,10 @@ pub fn emitArgsGet(e: *Emitter, slot: u32, pc_addr: usize, epilogue_idx: u32, pa
 }
 
 pub fn emitArgsLen(e: *Emitter, slot: u32, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
-    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else { e.movz(2, @intCast(slot), 0); e.ldrRegScaled64(0, 21, 2); }
+    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else {
+        e.movz(2, @intCast(slot), 0);
+        e.ldrRegScaled64(0, 21, 2);
+    }
     e.addImm64(2, 26, 2);
     e.cmpReg64(0, 2);
     const b_slow = e.len;
@@ -478,7 +474,10 @@ pub fn emitArgsLen(e: *Emitter, slot: u32, pc_addr: usize, epilogue_idx: u32, pa
 
 pub fn emitArgsElem(e: *Emitter, slot: u32, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
     e.ldur64(1, 22, -8);
-    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else { e.movz(2, @intCast(slot), 0); e.ldrRegScaled64(0, 21, 2); }
+    if (slot < 4096) e.ldrImm64(0, 21, @intCast(slot)) else {
+        e.movz(2, @intCast(slot), 0);
+        e.ldrRegScaled64(0, 21, 2);
+    }
     e.addImm64(2, 26, 2);
     e.cmpReg64(0, 2);
     const b_s1 = e.len;

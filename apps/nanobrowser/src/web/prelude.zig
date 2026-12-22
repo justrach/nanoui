@@ -21,6 +21,7 @@ const Chunk = struct { name: []const u8, source: [:0]const u8, globals: []const 
 const eager = [_]Chunk{
     .{ .name = "prelude:es", .source = @embedFile("prelude_es.js") },
     .{ .name = "prelude:events", .source = @embedFile("prelude_events.js") },
+    .{ .name = "prelude:events_sub", .source = @embedFile("prelude_events_sub.js") },
     .{ .name = "prelude:dom", .source = @embedFile("prelude_dom.js") },
     .{ .name = "prelude:elements", .source = @embedFile("prelude_elements.js") },
     .{ .name = "prelude:wire", .source = @embedFile("prelude_wire.js") },

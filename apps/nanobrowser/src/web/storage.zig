@@ -86,7 +86,6 @@ fn setNamed(vm: *Vm, o: *js.Object, name: []const u8, v: Value) Error!bool {
     return true;
 }
 
-
 fn deleteNamed(_: *Vm, o: *js.Object, name: []const u8) Error!bool {
     of(o).remove(name);
     return true;
@@ -96,7 +95,13 @@ fn ownNames(vm: *Vm, o: *js.Object, out: *std.ArrayList(Value)) Error!void {
     for (of(o).items.keys()) |k| try out.append(vm.gpa, try vm.newString(k));
 }
 
-const hooks = js.HostHooks{ .get_named = getNamed, .set_named = setNamed, .delete_named = deleteNamed, .own_names = ownNames };
+const hooks = js.HostHooks{
+    .get_named = getNamed,
+    .set_named = setNamed,
+    .delete_named = deleteNamed,
+    .own_names = ownNames,
+    .is_proto_only_name = isMember,
+};
 
 fn thisTable(vm: *Vm, this: Value) Error!*Table {
     const o = this.objectOrNull() orelse return bind.illegal(vm);

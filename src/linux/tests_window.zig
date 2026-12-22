@@ -16,10 +16,8 @@ const Page = struct {
 };
 
 /// An app with GTK up, or a skip where there is no GTK or no display.
-fn makeApp(gpa: std.mem.Allocator) !*App {
-    if (!gtk.load()) return error.SkipZigTest;
-    const ok = if (gtk.v4) gtk.v4api.gtk_init_check() else gtk.v3.gtk_init_check(null, null);
-    if (ok == 0) return error.SkipZigTest;
+pub fn makeApp(gpa: std.mem.Allocator) !*App {
+    if (!gtk.ready()) return error.SkipZigTest;
     const app = try gpa.create(App);
     app.* = .{
         .gpa = gpa,
@@ -30,6 +28,10 @@ fn makeApp(gpa: std.mem.Allocator) !*App {
         .cpu_only = true,
     };
     return app;
+}
+
+test {
+    _ = @import("tests_titlebar.zig");
 }
 
 test "decorations, skip_taskbar and opacity reach the GtkWindow" {

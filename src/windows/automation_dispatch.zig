@@ -2,6 +2,7 @@
 //! for Windows native NanoUI windows.
 const std = @import("std");
 const access = @import("../ui/access.zig");
+const access_selection = @import("../ui/access_selection.zig");
 const input = @import("../ui/input.zig");
 const w = @import("win32.zig");
 const model = @import("automation_model.zig");
@@ -16,6 +17,13 @@ const failed = core.failed;
 
 extern "uiautomationcore" fn UiaClientsAreListening() callconv(.winapi) w.BOOL;
 extern "uiautomationcore" fn UiaRaiseAutomationEvent(provider: *core.Interface, event: i32) callconv(.winapi) HR;
+
+/// UiaRaiseNotificationEvent, found at run time: Windows 10 1709 added it,
+/// and older systems go on without announcements.
+fn notification() ?core.RaiseNotification {
+    const module = w.GetModuleHandleW(std.unicode.utf8ToUtf16LeStringLiteral("uiautomationcore.dll")) orelse return null;
+    return @ptrCast(@alignCast(w.GetProcAddress(module, "UiaRaiseNotificationEvent") orelse return null));
+}
 
 pub fn canFocus(surface: *core.Surface, item: access.Element) bool {
     return item.enabled and std.mem.indexOfScalar(u64, surface.ctx.last_focusable_ids.items, item.id) != null;
@@ -57,6 +65,15 @@ pub fn postStep(state: *core.State, surface: *core.Surface, id: u64, dir: i8) HR
     return hr;
 }
 
+/// ScrollIntoView: the next frame scrolls the text's view to the range,
+/// at its top (`top`) or bottom (`Context.a11yRevealText`).
+pub fn postRevealText(state: *core.State, surface: *core.Surface, id: u64, start_u16: usize, end_u16: usize, top: bool) HR {
+    state.pending_reveal = .{ .id = id, .start_u16 = start_u16, .end_u16 = end_u16, .top = top };
+    const hr = postId(surface, id, core.reveal_text_message);
+    if (hr != ok) state.pending_reveal = null;
+    return hr;
+}
+
 fn postId(surface: *core.Surface, id: u64, action: u32) HR {
     const hi: i32 = @bitCast(@as(u32, @truncate(id >> 32)));
     const lo: u32 = @truncate(id);
@@ -64,25 +81,50 @@ fn postId(surface: *core.Surface, id: u64, action: u32) HR {
 }
 
 pub fn afterFrame(surface: *core.Surface) void {
-    const state = surface.automation orelse return;
+    const state = surface.automation orelse {
+        // No client has asked yet: nothing is spoken later that was meant now.
+        surface.ctx.access.announcement_len = 0;
+        return;
+    };
     const focus_id = if (surface.window.isFocused()) surface.ctx.focus else 0;
     const focus_changed = state.focused != focus_id;
     state.focused = focus_id;
 
     var items: core.Snapshot = .{};
     defer items.arena.deinit();
-    if (!items.read(surface)) return;
-
-    if (focus_changed and focus_id != 0 and items.find(focus_id) != null) {
-        raiseChecked(state, focus_id, model.EventId.focus_changed);
-    }
-    if (state.selection.update(items.elements.items)) |sc| {
-        state.last_selected_option = sc.option;
-        state.selection_events += 1;
-        if (items.find(sc.option) != null) {
-            raiseChecked(state, sc.option, model.EventId.selection_item_selected);
+    const ready = items.read(surface);
+    var change: ?access_selection.Change = null;
+    if (ready) {
+        if (focus_changed and focus_id != 0 and items.find(focus_id) != null) {
+            raiseChecked(state, focus_id, model.EventId.focus_changed);
+        }
+        change = state.selection.update(items.elements.items);
+        if (change) |sc| {
+            state.last_selected_option = sc.option;
+            state.selection_events += 1;
+            if (items.find(sc.option) != null) {
+                raiseChecked(state, sc.option, model.EventId.selection_item_selected);
+            }
         }
     }
+    // Take even when the tree could not be read, so a later frame does not
+    // speak a stale announcement.
+    var said: [256]u8 = undefined;
+    announce(state, items.arena.allocator(), access_selection.takeAnnouncement(&surface.ctx.access, change, &said));
+}
+
+/// Speaks `text` through the window's provider, as Narrator's notification.
+fn announce(state: *core.State, arena: std.mem.Allocator, text: []const u8) void {
+    if (text.len == 0) return;
+    const raise = state.notify orelse return;
+    var display: ?*anyopaque = null;
+    if (core.allocBstr(arena, text, &display) != ok) return;
+    defer w.SysFreeString(display);
+    const activity = w.SysAllocString(std.unicode.utf8ToUtf16LeStringLiteral("nanoui.announcement")) orelse return;
+    defer w.SysFreeString(activity);
+    const n = core.Node.create(state, 0) orelse return;
+    defer _ = core.release(&n.simple);
+    _ = raise(&n.simple, model.Notification.action_completed, model.Notification.most_recent, display, activity);
 }
 
 fn raiseChecked(state: *core.State, id: u64, event: i32) void {
@@ -94,7 +136,8 @@ fn raiseChecked(state: *core.State, id: u64, event: i32) void {
 
 pub fn message(window: *core.Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LRESULT {
     const is_action = msg == core.invoke_message or msg == core.focus_message or
-        msg == core.set_value_message or msg == core.select_text_message or msg == core.step_message;
+        msg == core.set_value_message or msg == core.select_text_message or msg == core.step_message or
+        msg == core.reveal_text_message;
     if (msg != w.WM_GETOBJECT and !is_action) return null;
     const surface = window.surface orelse return null;
     const hwnd = window.hwnd orelse return null;
@@ -102,7 +145,7 @@ pub fn message(window: *core.Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LR
         if (@as(i32, @truncate(lp)) != w.UiaRootObjectId) return null;
         const state = surface.automation orelse create: {
             const result = allocator.create(core.State) catch return 0;
-            result.* = .{ .thread = w.GetCurrentThreadId(), .surface = surface };
+            result.* = .{ .thread = w.GetCurrentThreadId(), .surface = surface, .notify = notification() };
             surface.automation = result;
             break :create result;
         };
@@ -165,6 +208,16 @@ pub fn message(window: *core.Window, msg: u32, wp: w.WPARAM, lp: w.LPARAM) ?w.LR
             var ops: [1]input.TextOp = .{.{ .select = .{ .anchor = b0, .caret = b1 } }};
             applyTextOps(surface, item.id, &ops);
             raiseChecked(state, item.id, model.EventId.text_selection_changed);
+        },
+        core.reveal_text_message => {
+            const rv = state.pending_reveal orelse return 0;
+            state.pending_reveal = null;
+            if (rv.id != item.id) return 0;
+            const b0 = model.utf16ToUtf8(item.value, rv.start_u16);
+            const b1 = model.utf16ToUtf8(item.value, rv.end_u16);
+            surface.ctx.a11yRevealText(item.id, .{ .start = b0, .end = b1 }, if (rv.top) .top else .bottom);
+            surface.frame();
+            surface.ctx.input.a11y_reveal = null;
         },
         else => {},
     }

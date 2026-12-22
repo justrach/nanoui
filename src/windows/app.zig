@@ -10,6 +10,7 @@ const tray_mod = @import("tray.zig");
 const ui = @import("../ui/ui.zig");
 const tsgen = @import("../tsgen.zig");
 const ipc = @import("../ipc.zig").ipc(window_mod.Window, App);
+const app_hooks = @import("../app_hooks.zig");
 const Window = window_mod.Window;
 
 // `OleInitialize`: STA COM plus OLE drag-and-drop, which WebView2 and
@@ -24,13 +25,21 @@ pub const Options = struct {
     /// URLs the app was launched with (a registered scheme's handler is
     /// started as `app.exe "scheme://…"`), delivered once the loop runs.
     on_open_urls: ?*const fn (ctx: ?*anyopaque, urls: []const []const u8) void = null,
-    // The macOS app's other hooks, accepted here and not called yet.
+    /// The Mac's: Windows has no Dock to click, and a second launch is a
+    /// second process (nanoui keeps no single instance), so never called.
     on_reopen: ?*const fn (ctx: ?*anyopaque) void = null,
     dock_menu: ?[]const menu_mod.MenuItem = null,
     /// False vetoes `quit` before it changes state or stops the event loop.
     should_terminate: ?*const fn (ctx: ?*anyopaque) bool = null,
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
+    /// Handoff, Apple's alone: never called here.
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
+    /// The app became active (true: one of its windows came to the
+    /// foreground from another app's, `WM_ACTIVATEAPP`) or stopped being
+    /// (another app's did, or its last window closed). Moving between the
+    /// app's own windows changes nothing. Opening a tray icon's menu while
+    /// the app is not active brings its thread forward for the menu: true,
+    /// then false once the menu is gone.
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// A `.settings` item of the menu (`setMenu`) calls it when its
     /// accelerator is pressed; on the Mac it is the app menu's Settings….
@@ -88,9 +97,11 @@ pub const App = struct {
     webview_profile: ?[]const u8 = null,
     /// Whether this thread holds a COM apartment (`CoInitializeEx`).
     com: bool = false,
-    /// The command line's URLs (`urlArgs`), for `on_open_urls`; delivered
-    /// once, when the loop first runs.
+    /// The command line's URLs (`app_hooks.urlArgs`), for `on_open_urls`;
+    /// delivered once, when the loop first runs.
     launch_urls: [][]u8 = &.{},
+    /// Whether the app is active, as its windows last said (`on_active`).
+    active: app_hooks.Active = .{},
     /// Where `frame_autosave` keeps window frames: the app's data folder
     /// when null (`window_place.zig`). Tests point it at a temporary one.
     placement_dir: ?[]const u8 = null,
@@ -132,7 +143,7 @@ pub const App = struct {
         if (init.environ_map.get("LOCALAPPDATA")) |v| self.local_appdata = v;
         if (init.environ_map.get("NANOUI_WEBVIEW_PROFILE")) |v| self.webview_profile = v;
         self.gui = flags.snapshot == null and flags.generate_dir == null;
-        self.launch_urls = urlArgs(gpa, try init.minimal.args.toSlice(init.arena.allocator())) catch &.{};
+        self.launch_urls = app_hooks.urlArgs(gpa, try init.minimal.args.toSlice(init.arena.allocator())) catch &.{};
         // A GUI app (pages, dialogs, the shell) calls COM/OLE: the main thread's
         // apartment is made here, before any window asks for it.
         if (self.gui) {
@@ -170,6 +181,9 @@ pub const App = struct {
         // No timer outlives the app: one that fired after this would call its
         // function with a context that is already gone.
         clearTimers();
+        // Closing its windows makes the app inactive; the app is going, and
+        // its hooks are not told.
+        self.options.on_active = null;
         self.global_shortcuts.deinit(self.gpa);
         while (self.trays.items.len > 0) self.trays.items[self.trays.items.len - 1].destroy();
         self.trays.deinit(self.gpa);
@@ -182,8 +196,7 @@ pub const App = struct {
         self.services.deinit(self.gpa);
         self.events.deinit(self.gpa);
         if (self.client_js) |js| self.gpa.free(js);
-        for (self.launch_urls) |u| self.gpa.free(u);
-        if (self.launch_urls.len > 0) self.gpa.free(self.launch_urls);
+        app_hooks.freeUrls(self.gpa, self.launch_urls);
         if (self.com) OleUninitialize();
         self.gpa.destroy(self);
     }
@@ -288,7 +301,17 @@ pub const App = struct {
             _ = self.windows.orderedRemove(i);
             break;
         };
+        // No window is left to come to the foreground, nor to hear that
+        // another app's did: the app is not active.
+        if (self.windows.items.len == 0) self.activeChanged(false);
         if (self.windows.items.len == 0 and self.options.quit_on_last_window_closed and self.running) self.quit();
+    }
+
+    /// A window heard `WM_ACTIVATEAPP`: each of the app's windows does, so
+    /// `on_active` is called only when the app's state changes.
+    pub fn activeChanged(self: *App, active: bool) void {
+        const now = self.active.set(active) orelse return;
+        if (self.options.on_active) |f| f(self.options.ctx, now);
     }
 
     pub fn run(self: *App) !void {
@@ -361,8 +384,7 @@ pub const App = struct {
         const f = self.options.on_open_urls orelse return;
         const urls: []const []const u8 = @ptrCast(self.launch_urls);
         f(self.options.ctx, urls);
-        for (self.launch_urls) |u| self.gpa.free(u);
-        self.gpa.free(self.launch_urls);
+        app_hooks.freeUrls(self.gpa, self.launch_urls);
         self.launch_urls = &.{};
     }
 
@@ -490,39 +512,3 @@ pub const App = struct {
         return true;
     }
 };
-
-/// The arguments that are URLs (`scheme://…`, the scheme two or more
-/// letters, digits, `+`, `-` or `.` from a letter: never a drive's `C:\`),
-/// copied: what a protocol handler's launch carries, for `on_open_urls`.
-/// The program's own name and `--` flags are not.
-pub fn urlArgs(gpa: std.mem.Allocator, args: []const [:0]const u8) ![][]u8 {
-    var out: std.ArrayList([]u8) = .empty;
-    errdefer {
-        for (out.items) |u| gpa.free(u);
-        out.deinit(gpa);
-    }
-    for (args, 0..) |arg, i| {
-        if (i == 0 or !isUrl(arg)) continue;
-        try out.append(gpa, try gpa.dupe(u8, arg));
-    }
-    return out.toOwnedSlice(gpa);
-}
-
-pub fn isUrl(arg: []const u8) bool {
-    const at = std.mem.indexOf(u8, arg, "://") orelse return false;
-    if (at < 2 or !std.ascii.isAlphabetic(arg[0])) return false;
-    for (arg[0..at]) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '+' or ch == '-' or ch == '.')) return false;
-    return arg.len > at + 3;
-}
-
-test "a launch's URLs are its scheme:// arguments" {
-    const gpa = std.testing.allocator;
-    const urls = try urlArgs(gpa, &.{ "C:\\app.exe", "alchemist://open?project=1", "--nanoui-hidden", "C:\\x\\y.mov", "https://example.com/a", "x://", "1a://b" });
-    defer {
-        for (urls) |u| gpa.free(u);
-        gpa.free(urls);
-    }
-    try std.testing.expectEqual(@as(usize, 2), urls.len);
-    try std.testing.expectEqualStrings("alchemist://open?project=1", urls[0]);
-    try std.testing.expectEqualStrings("https://example.com/a", urls[1]);
-}

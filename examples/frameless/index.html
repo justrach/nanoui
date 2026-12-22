@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Frameless · WebView</title>
+<style>
+  :root {
+    color-scheme: light;
+    font: 14px system-ui, sans-serif;
+    --background: #f5f5f7;
+    --surface: #fff;
+    --text: #1d1d1f;
+    --border: #d2d2d7;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --background: #1c1c1e;
+    --surface: #2c2c2e;
+    --text: #f5f5f7;
+    --border: #48484a;
+  }
+  :root[data-material] {
+    color-scheme: normal;
+    --background: transparent;
+    --surface: transparent;
+  }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--background); color: var(--text); }
+  header {
+    --app-region: drag;
+    user-select: none;
+    display: flex;
+    align-items: center;
+    min-height: max(32px, var(--nanoui-titlebar-height, 0px));
+    padding-left: calc(14px + var(--nanoui-titlebar-left, 0px));
+    padding-right: var(--nanoui-titlebar-right, 0px);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+  }
+  header.lights { padding-left: 94px; }
+  nav { --app-region: no-drag; display: flex; margin-left: auto; align-self: stretch; }
+  [hidden] { display: none; }
+  button {
+    appearance: none;
+    display: grid;
+    place-items: center;
+    width: 46px;
+    padding: 0;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    transition: background-color 60ms, color 60ms;
+  }
+  button:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
+  button:active { background: color-mix(in srgb, currentColor 10%, transparent); }
+  #close:hover { background: #c42b1c; color: white; }
+  #close:active { background: #ac2619; color: white; }
+  svg {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.14;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    pointer-events: none;
+  }
+  #close svg { stroke-width: 1.33; }
+  #zoom:not(.maximized) .restore, #zoom.maximized .maximize { display: none; }
+  main { flex: 1; display: grid; place-items: center; font-size: 26px; font-weight: bold; }
+</style>
+<header hidden>
+  WebView
+  <nav hidden>
+    <button aria-label="Minimize" onclick="nanoui.window.minimize()">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 6h10"/></svg>
+    </button>
+    <button id="zoom" aria-label="Maximize" onclick="nanoui.window.toggleMaximize()">
+      <svg viewBox="0 0 12 12" aria-hidden="true">
+        <rect class="maximize" x="1" y="1" width="10" height="10" rx="1.4"/>
+        <g class="restore"><path d="M3.5 1H11v7.5"/><rect x="1" y="3.5" width="7.5" height="7.5" rx="1"/></g>
+      </svg>
+    </button>
+    <button id="close" aria-label="Close" onclick="nanoui.window.close()">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 10M11 1L1 11"/></svg>
+    </button>
+  </nav>
+</header>
+<main></main>
+<script>
+  const header = document.querySelector("header");
+  const controls = document.querySelector("nav");
+  const zoom = document.querySelector("#zoom");
+  async function updateZoom() {
+    if (controls.hidden) return;
+    const maximized = await nanoui.call("Caption.isMaximized");
+    zoom.classList.toggle("maximized", maximized);
+    zoom.setAttribute("aria-label", maximized ? "Restore" : "Maximize");
+  }
+
+  nanoui.on("preview", ({ theme, bar, buttons, material }) => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.toggleAttribute("data-material", material);
+    header.hidden = !bar;
+    header.classList.toggle("lights", nanoui.platform === "macos" && buttons === "default");
+    controls.hidden = !bar || buttons !== "custom";
+    updateZoom();
+  });
+
+  function measure() {
+    document.querySelector("main").textContent = innerWidth + " × " + innerHeight;
+    updateZoom();
+  }
+  addEventListener("resize", measure);
+  measure();
+</script>
+</html>

@@ -8,6 +8,7 @@ const types = @import("types.zig");
 const tf = @import("textfield.zig");
 const textedit = @import("textedit.zig");
 const drag = @import("textarea_drag.zig");
+const access_range = @import("access_range.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const EditState = ctx_mod.EditState;
@@ -27,10 +28,20 @@ pub const AreaOptions = struct {
     caret_color: ?types.Color = null,
     /// The typed text's color (the theme's text when null).
     color: ?types.Color = null,
+    /// Underlines misspelled words while it has the keyboard, and tells
+    /// screen readers of them (checked on macOS). Off: for names, code and
+    /// command lines. The context menu offers guesses either way.
+    spelling: bool = false,
 };
 
-/// A visual line: bytes [start, end) of the text, without its newline.
-const Line = struct { start: usize, end: usize };
+const lines_mod = @import("textfield_lines.zig");
+/// A visual line: bytes [start, end) of the text, without its newline
+/// (`stop` is `end`: a wrapped line keeps its spaces).
+const Line = lines_mod.Line;
+/// The line the caret at a byte is on, and its x there: as the multiline
+/// field and `access_range` measure them.
+const lineAt = lines_mod.lineOf;
+const caretX = lines_mod.caretX;
 
 /// The visual lines of `s` in `w` points: each paragraph wrapped.
 fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const Line {
@@ -42,9 +53,9 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
         const wrapped = c.text.wrap(s[start..nl], style, w);
         for (wrapped, 0..) |l, i| {
             const end = if (i + 1 < wrapped.len) start + wrapped[i + 1].start else nl;
-            out.append(c.alloc(), .{ .start = start + l.start, .end = end }) catch break;
+            out.append(c.alloc(), .{ .start = start + l.start, .end = end, .stop = end }) catch break;
         }
-        if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl }) catch {};
+        if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl, .stop = nl }) catch {};
         if (nl == s.len) break;
         start = nl + 1;
     }
@@ -54,17 +65,6 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
 fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
     const l = lines[@min(i, lines.len - 1)];
     return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
-}
-
-/// The line the caret at `pos` is on.
-fn lineAt(lines: []const Line, pos: usize) usize {
-    var i: usize = 0;
-    while (i + 1 < lines.len and lines[i + 1].start <= pos) i += 1;
-    return i;
-}
-
-fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, pos: usize) f32 {
-    return c.text.caretX(s[l.start..l.end], style, @min(pos, l.end) -| l.start);
 }
 
 /// The byte under `x` on line `i`.
@@ -77,6 +77,13 @@ fn caretLine(lines: []const Line, e: *const EditState) usize {
     const row = lineAt(lines, e.caret);
     if (e.wrap_end == e.caret and row > 0 and lines[row].start == e.caret and lines[row - 1].end == e.caret) return row - 1;
     return row;
+}
+
+/// A caret placed on row `row` stays on that row: at the end of a
+/// soft-wrapped row it is that row's end, not the next row's start.
+fn keepOnRow(lines: []const Line, row: usize, e: *EditState) void {
+    const i = @min(row, lines.len - 1);
+    if (e.caret == lines[i].end and i + 1 < lines.len and lines[i + 1].start == e.caret) e.wrap_end = e.caret;
 }
 
 fn resetNavigation(e: *EditState) void {
@@ -101,7 +108,7 @@ fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *Edit
     } else {
         const row: usize = @intCast(target);
         e.caret = indexOn(c, s, style, lines, row, x);
-        if (row + 1 < lines.len and e.caret == lines[row + 1].start) e.wrap_end = e.caret;
+        keepOnRow(lines, row, e);
     }
     if (!extend) e.anchor = e.caret;
 }
@@ -140,7 +147,7 @@ fn lineCommand(c: *Context, buffer: *tf.TextBuffer, e: *EditState, style: types.
     resetNavigation(e);
     const selecting = cmd == .select_line_start or cmd == .select_line_end;
     tf.apply(buffer, e, .{ .select = .{ .anchor = if (selecting) e.anchor else target, .caret = target } }, .{}, c.clipboard, result);
-    if (toward_end and wrapped and end == line.end) e.wrap_end = e.caret;
+    if (toward_end) keepOnRow(lines, row, e);
 }
 
 /// Apply an editing command whose target depends on the visual rows.
@@ -201,7 +208,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         .clip = true,
     }, null);
     defer c.end();
-    tf.rehome(c, buffer, c.node(i).id);
+    textedit.rehome(c, buffer, c.node(i).id);
     var it = c.interact(i, .{ .focusable = true, .text = true });
     c.addA11y(i, .text_field, opts.placeholder, buffer.text(), it.focused, true);
     if (it.hovered) {
@@ -223,7 +230,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         c.changed = true;
     }
     const repositioned = buffer.want_caret != null or buffer.want_selection != null;
-    const e = tf.editState(c, it.id, buffer) orelse return result;
+    const e = textedit.editState(c, it.id, buffer) orelse return result;
     if (repositioned) resetNavigation(e);
     if (c.scroll.get(it.id)) |v| e.scroll_y = v;
     const was_focused = e.had_focus;
@@ -267,6 +274,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                 const hi = @max(e.caret, e.anchor);
                 const in_sel = pointInSelection(c, buffer.text(), style, lines, lo, hi, x, y_content, lh);
                 drag.armOrSelect(c, e, buffer.text(), press_at, in_sel);
+                keepOnRow(lines, row, e);
             } else if (secondary) {
                 drag.cancel(e);
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
@@ -281,10 +289,11 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             } else if (!drag.updateDrag(c, buffer, e, pointerIndexOn(c, buffer.text(), style, lines, row, x, false), &result) and e.selecting and c.input.down) {
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
+                keepOnRow(lines, row, e);
             }
             if (!c.input.down or c.input.pointer_cancelled) e.selecting = false;
         }
-        tf.focusSelect(c, e, false, buffer.text().len);
+        textedit.focusSelect(c, e, false, buffer.text().len);
         e.undo.begin(c.gpa, buffer.text(), e.caret);
         const took_undo = textedit.handleUndoShortcuts(c, buffer, e, &result);
         if (took_undo) resetNavigation(e);
@@ -385,6 +394,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     result.caret = e.caret;
     // A copy for the frame, as the text field's.
     const s = c.alloc().dupe(u8, buffer.text()) catch buffer.text();
+    const miss = if (focused) @import("text_spell.zig").forField(c, it.id, s, opts.spelling) else &.{};
     const lines = linesOf(c, s, style, w);
     const shown: f32 = @floatFromInt(std.math.clamp(lines.len, opts.min_lines, @max(opts.min_lines, opts.max_lines)));
     const view_h = shown * lh;
@@ -402,6 +412,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         if (caret_y < e.scroll_y) e.scroll_y = caret_y;
         if (caret_y + lh > e.scroll_y + view_h) e.scroll_y = caret_y + lh - view_h;
     }
+    e.scroll_y = access_range.revealScroll(c, it.id, s, lines, lh, e.scroll_y, view_h);
     e.scroll_y = std.math.clamp(e.scroll_y, 0, @max(0, total - view_h));
     if (scrollable) c.scroll.put(c.gpa, it.id, e.scroll_y) catch {} else _ = c.scroll.remove(it.id);
 
@@ -416,6 +427,10 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         const y = @as(f32, @floatFromInt(n)) * lh;
         if (y + lh < e.scroll_y or y > e.scroll_y + view_h or l.end == l.start) continue;
         _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = opts.color orelse th.text } }, null);
+        if (focused) for (miss) |r| {
+            if (r.end <= l.start or r.start >= l.end) continue;
+            @import("text_spell.zig").wave(c, caretX(c, s, style, l, @max(r.start, l.start)), caretX(c, s, style, l, @min(r.end, l.end)), y + lh - 2);
+        };
     }
     if (focused) if (e.marked) |m| spanRects(c, s, style, lines, m[0], m[1], lh, e.scroll_y, view_h, opts.color orelse th.text, true);
     if (focused and hi == lo and textedit.caretVisible(c))
@@ -444,6 +459,10 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             .caret_rect = .{ .x = origin.x + caret_x, .y = origin.y + caret_y, .w = 1.5, .h = lh },
             .ends = if (hi > lo and it.rect != null) selectionEnds(c, s, style, lines, lo, hi, origin, lh) else null,
             .selection_viewport = if (it.rect != null) .{ .x = r.x, .y = r.y + pad.top, .w = r.w, .h = view_h } else null,
+            .style = @import("textfield_lines.zig").drawn(style, opts.color orelse th.text),
+            .lines = .{ .lines = lines, .origin = origin, .line_height = lh, .caret_line = cl },
+            .services = .{ .capabilities = .{ .mark_spelling = opts.spelling } },
+            .misspellings = miss,
         };
     }
     return result;

@@ -10,6 +10,8 @@ const textfield = @import("textfield.zig");
 const textarea = @import("textarea.zig");
 const text_services = @import("text_services.zig");
 const services_mac = @import("text_services_mac.zig");
+const undo_offer = @import("undo_offer.zig");
+const undo_menu = @import("undo_menu_mac.zig");
 const Surface = @import("surface.zig").Surface;
 
 pub const NSRange = extern struct { location: usize, length: usize };
@@ -417,7 +419,7 @@ fn offerShortcut(s: *Surface, key: u21, shift: bool) bool {
 
 fn undoAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
-    if (s.ctx.focused_text == null) {
+    if (undo_offer.route(&s.ctx, if (s.ctx.focused_text) |f| f.id else null) == .view) {
         _ = offerShortcut(s, 'z', false);
         return;
     }
@@ -427,7 +429,7 @@ fn undoAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void 
 
 fn redoAction(obj: objc.Object, _: objc.SEL, _: ?objc.Object) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
-    if (s.ctx.focused_text == null) {
+    if (undo_offer.route(&s.ctx, if (s.ctx.focused_text) |f| f.id else null) == .view) {
         _ = offerShortcut(s, 'z', true);
         return;
     }
@@ -511,14 +513,10 @@ pub fn validateMenuItem(obj: objc.Object, _: objc.SEL, item: objc.Object) callco
         const ft = f orelse return objc.NO;
         return if (!pw and ft.services.capabilities.allowsSpelling()) objc.YES else objc.NO;
     }
-    if (std.mem.eql(u8, name, "undo:")) {
-        if (f) |ft| if (s.ctx.edits.get(ft.id)) |e| return if (e.undo.count > 0 and e.undo.at > 0) objc.YES else objc.NO;
-        return objc.NO;
-    }
-    if (std.mem.eql(u8, name, "redo:")) {
-        if (f) |ft| if (s.ctx.edits.get(ft.id)) |e| return if (e.undo.at + 1 < e.undo.count) objc.YES else objc.NO;
-        return objc.NO;
-    }
+    // The focused field's history, or the view's own steps (`offerUndo`).
+    const field: ?u64 = if (f) |ft| ft.id else null;
+    if (std.mem.eql(u8, name, "undo:")) return undo_menu.validate(item, undo_offer.undoItemFor(&s.ctx, field, .undo));
+    if (std.mem.eql(u8, name, "redo:")) return undo_menu.validate(item, undo_offer.undoItemFor(&s.ctx, field, .redo));
     return objc.YES;
 }
 
@@ -536,4 +534,5 @@ pub fn popMenu(s: *Surface) void {
 test {
     _ = @import("tests_textinput.zig");
     _ = @import("tests_text_services_mac.zig");
+    _ = @import("tests_undo_menu_mac.zig");
 }

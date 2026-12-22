@@ -38,6 +38,7 @@ pub const Gen = struct {
     /// `align` and `nowrap` on the way down.
     text_align: ?css.TextAlign = null,
     nowrap: bool = false,
+    saw_slot: bool = false,
     counters: counters.Counters = .{},
 };
 
@@ -163,9 +164,12 @@ pub fn element(g: *Gen, n: *dom.Node) Error!void {
     }
     defer if (g.counters.entries.items.len != 0) g.counters.leave(g.depth);
     if (s0.display == .contents) {
+        const prev_slot = g.saw_slot;
+        if (n.shadow_root != null) g.saw_slot = false;
         try pseudo(g, n, n.before);
         try children(g, n, s0, htag);
         try pseudo(g, n, n.after);
+        if (n.shadow_root != null) g.saw_slot = prev_slot or hostForwardsOuterSlot(n);
         return;
     }
     const saved_align = g.text_align;
@@ -219,6 +223,8 @@ pub fn element(g: *Gen, n: *dom.Node) Error!void {
         b.lay.center_v = true;
         if (st.text_align == .start) g.text_align = .center;
     }
+    const prev_slot = g.saw_slot;
+    g.saw_slot = false;
     const base = g.stack.items.len;
     if (st.display == .list_item) try marker(g, b, n, st);
     try pseudo(g, n, n.before);
@@ -227,6 +233,9 @@ pub fn element(g: *Gen, n: *dom.Node) Error!void {
         if (v.len > 0) try push(g, .{ .tag = .generated, .text = v, .style = st });
     } else try children(g, n, st, htag);
     try pseudo(g, n, n.after);
+    const own_slot = if (n.shadow_root != null) hostForwardsOuterSlot(n) else (g.saw_slot or (!n.is_shadow and (htag == .slot or (n.ns != .html and n.isTag("slot")))));
+    b.lay.has_slot = own_slot;
+    g.saw_slot = prev_slot or own_slot;
     try finish(g, b, base);
 }
 
@@ -307,9 +316,12 @@ fn children(g: *Gen, n: *dom.Node, s: *const Style, htag: HtmlTag) Error!void {
     // A shadow host renders its shadow tree; its own children go by its slots.
     if (n.shadow_root) |root| return element(g, root);
     if (htag == .details and !n.hasAttr("open")) return closedDetails(g, n, s);
-    if (!n.is_shadow and (htag == .slot or (n.ns != .html and n.isTag("slot")))) if (shadowHostOf(n)) |host| {
-        if (try slotted(g, n, host, s)) return;
-    };
+    if (!n.is_shadow and (htag == .slot or (n.ns != .html and n.isTag("slot")))) {
+        g.saw_slot = true;
+        if (shadowHostOf(n)) |host| {
+            if (try slotted(g, n, host, s)) return;
+        }
+    }
     var k = n.first_child;
     while (k) |x| : (k = x.next) try child(g, x, s);
 }
@@ -334,6 +346,15 @@ fn shadowHostOf(n: *const dom.Node) ?*dom.Node {
     var at = n.parent;
     while (at) |a| : (at = a.parent) if (a.is_shadow) return a.parent;
     return null;
+}
+
+fn hostForwardsOuterSlot(host: *const dom.Node) bool {
+    if (host.tree_scope == null) return false;
+    var at = host.first_child;
+    while (at) |x| : (at = x.nextInTree(host)) {
+        if (x.kind == .element and !x.is_shadow and (x.html_tag == .slot or (x.ns != .html and x.isTag("slot")))) return true;
+    }
+    return false;
 }
 
 /// The children of `host` this `<slot>` takes. False when none: it then shows its own.
@@ -544,11 +565,13 @@ pub fn rebuildAdoptedContents(c: *Ctx, b: *Box) Error!void {
     const is_btn_input = (htag == .input and isButtonInputType(inputType(n)));
     const is_button = (htag == .button or is_btn_input);
     if (is_button and st.text_align == .start) g.text_align = .center;
+    if (st.display == .list_item) try marker(&g, b, n, st);
     try pseudo(&g, n, n.before);
     if (is_btn_input) {
         const v = n.value orelse n.attr("value") orelse buttonDefault(n);
         if (v.len > 0) try push(&g, .{ .tag = .generated, .text = v, .style = st });
     } else try children(&g, n, st, htag);
     try pseudo(&g, n, n.after);
+    b.lay.has_slot = if (n.shadow_root != null) hostForwardsOuterSlot(n) else g.saw_slot;
     try finish(&g, b, 0);
 }

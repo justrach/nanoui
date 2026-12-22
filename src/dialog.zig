@@ -18,11 +18,14 @@ pub const PromptResult = dialog_types.PromptResult;
 pub const OpenCallback = dialog_types.OpenCallback;
 pub const SaveCallback = dialog_types.SaveCallback;
 pub const PromptCallback = dialog_types.PromptCallback;
+pub const MessageSheetResult = dialog_types.MessageSheetResult;
+pub const MessageCallback = dialog_types.MessageCallback;
 const filters = @import("dialog_filters.zig");
 const sheet = @import("dialog_sheet.zig");
 pub const openSheet = sheet.openSheet;
 pub const saveSheet = sheet.saveSheet;
 pub const promptSheet = sheet.promptSheet;
+pub const messageSheet = sheet.messageSheet;
 pub const cancelForWindow = sheet.cancel;
 // Before `App.run`, each finishes the app's launch first, so it comes up key.
 const ensureLaunched = @import("app_launch.zig").ensureLaunched;
@@ -90,30 +93,10 @@ pub fn message(opts: MessageOptions) MessageResult {
     const pool = objc.Pool.push();
     defer pool.pop();
     ensureLaunched();
-    const alert = objc.new("NSAlert");
+    const alert = sheet.makeMessageAlert(opts);
     defer objc.release(alert);
-    objc.msg(void, alert, "setMessageText:", .{objc.nsString(opts.title)});
-    if (opts.detail.len > 0) objc.msg(void, alert, "setInformativeText:", .{objc.nsString(opts.detail)});
-    const style: objc.NSUInteger = switch (opts.kind) {
-        .warning => 0,
-        .info => 1,
-        .critical => 2,
-    };
-    objc.msg(void, alert, "setAlertStyle:", .{style});
-    for (opts.buttons) |b| _ = objc.msg(objc.Object, alert, "addButtonWithTitle:", .{objc.nsString(b)});
-    if (opts.checkbox.len > 0) {
-        objc.msg(void, alert, "setShowsSuppressionButton:", .{objc.YES});
-        const cb = objc.msg(objc.Object, alert, "suppressionButton", .{});
-        objc.msg(void, cb, "setTitle:", .{objc.nsString(opts.checkbox)});
-    }
     const response = objc.msg(objc.NSInteger, alert, "runModal", .{});
-    var checked = false;
-    if (opts.checkbox.len > 0) {
-        const cb = objc.msg(objc.Object, alert, "suppressionButton", .{});
-        checked = objc.msg(objc.NSInteger, cb, "state", .{}) == 1;
-    }
-    // NSAlertFirstButtonReturn is 1000.
-    return .{ .button = @intCast(@max(0, response - 1000)), .checked = checked };
+    return sheet.messageAnswer(alert, response, opts.buttons.len, opts.checkbox.len > 0) orelse .{ .button = 0 };
 }
 
 /// Shows a modal prompt (optionally secure via `NSSecureTextField`) and

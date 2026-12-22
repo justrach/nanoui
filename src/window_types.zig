@@ -2,6 +2,8 @@
 //! a page's or a native view's content, and the files pages are served.
 const ui = @import("ui/ui.zig");
 
+pub const PageIpcPolicy = @import("page_ipc.zig").PageIpcPolicy;
+
 /// A file served to pages at `nanoui://localhost<path>`.
 pub const Asset = struct {
     path: []const u8,
@@ -86,7 +88,8 @@ pub const PageOptions = struct {
     /// Opt-in host file-drop callbacks over webview content (`null` preserves
     /// default browser drag/drop behavior).
     file_drop: ?PageFileDrop = null,
-    /// Track native gestures for app-initiated outbound file drags (macOS).
+    /// Track native gestures for app-initiated outbound file drags (macOS,
+    /// Windows, Linux). iOS and Android have no prepared-file drag session.
     file_drag: bool = false,
     /// Opt-in download policy and destination callbacks for eligible page
     /// downloads on WKWebView, WebKitGTK, and WebView2 (`null` preserves the engine's
@@ -99,6 +102,11 @@ pub const PageOptions = struct {
     /// redirects, subframes, and new-window actions across WKWebView, WebView2,
     /// and WebKitGTK while keeping NanoUI's scoped headers and downloads intact.
     navigation_policy: ?PageNavigationPolicy = null,
+    /// Opt-in policy on which documents may call bound services: listed
+    /// origins only, and the main frame only. Without one every call that
+    /// reaches the app is served; WebView2 passes on a subframe's only with
+    /// one. A refused subframe cannot act on the window either.
+    ipc_policy: ?PageIpcPolicy = null,
 };
 
 /// Host navigation decision returned from `PageNavigationPolicy.decide`.
@@ -235,8 +243,11 @@ pub const Content = union(enum) {
 };
 
 pub const TitleBar = enum {
+    /// The system's title bar and window buttons.
     default,
-    /// Content under a transparent title bar; the traffic lights stay.
+    /// Content reaches the top of the window, under its buttons. macOS
+    /// keeps its traffic lights, GTK places its buttons where the desktop
+    /// wants them, and on Windows nanoui draws them. See `hide_caption_buttons`.
     hidden,
     /// No frame at all: a panel with rounded corners and a shadow, above
     /// other windows, that takes keys without bringing its app forward and
@@ -395,20 +406,28 @@ pub fn Options(comptime Window: type) type {
         min_height: f64 = 150,
         resizable: bool = true,
         title_bar: TitleBar = .default,
+        /// Whether to leave the buttons off a title bar the app draws
+        /// (`title_bar = .hidden`). The frame and resize edges stay. The app
+        /// can draw its own buttons with `kit.captionButtons` or have none.
+        /// An app that draws its own must set this, or it shows two sets;
+        /// one that doesn't keeps clear of `ui.Context.title_bar_insets`.
+        hide_caption_buttons: bool = false,
         /// With `title_bar = .hidden`, macOS: where the close button's center
         /// goes, from the window's top left, the title bar grown to twice
         /// `y` to hold it; the other two follow at AppKit's spacing. Native
         /// views also center the lights automatically in `ui.Context.title_bar_height`
         /// (or place them explicitly with `ui.Context.traffic_lights`). When
         /// both are left default, AppKit keeps its standard placement; other
-        /// systems have none to move.
+        /// systems have none to move. Ignored with `hide_caption_buttons`.
         traffic_lights: ?ui.Point = null,
         /// Whether the window has a title bar and a resizable frame at all.
         /// `false` is a borderless window: no title bar, no border and no
         /// drag-to-resize — the application draws or moves it,
         /// `ui.Context.window_drag` moves one. On Windows that is `WS_POPUP`
         /// (no system shadow either); on macOS a borderless NSWindow that
-        /// still takes keys; on GTK an undecorated window.
+        /// still takes keys; on GTK an undecorated window (on X11, Motif
+        /// hints asking the window manager for no frame; a tiling one may
+        /// still draw its own border, see docs/desktop-parity.md).
         ///
         /// Independent of `title_bar`, which is about what the title bar looks
         /// like when there is one.
@@ -467,7 +486,8 @@ pub fn Options(comptime Window: type) type {
         transparent: bool = false,
         /// Keeps the window out of the taskbar and out of Alt-Tab
         /// (`WS_EX_TOOLWINDOW` on Windows; the skip-taskbar and skip-pager
-        /// hints on GTK 3, which GTK 4 no longer has). The Mac lists apps,
+        /// states on X11, GTK 3's or, GTK 4 having dropped them, nanoui's;
+        /// Wayland lets no window ask). The Mac lists apps,
         /// not windows, so there the window leaves Command-` and the Window
         /// menu. For a sidebar or a utility window that belongs to another
         /// application.
@@ -490,12 +510,20 @@ pub fn Options(comptime Window: type) type {
         /// then from that screen's top left, and without them it is
         /// centered there. A screen not connected is ignored. macOS.
         screen: ?u32 = null,
+        /// Above other windows (`Window.setAlwaysOnTop` changes it): the
+        /// floating level on macOS, `WS_EX_TOPMOST` on Windows, the EWMH's
+        /// above state on X11 (GTK 3's, or nanoui's under GTK 4). Wayland
+        /// lets no window ask; an undecorated one that also wants
+        /// `all_spaces` is a layer surface there instead, where
+        /// gtk4-layer-shell and the compositor allow (docs/desktop-parity.md).
         always_on_top: bool = false,
         /// Its stacking level (`Window.setLevel`), over `always_on_top`
         /// and `floating`. macOS.
         level: ?Level = null,
         /// Clicks and the pointer pass through it to what is behind (a
-        /// clean feed on a second display, an overlay). macOS.
+        /// clean feed on a second display, an overlay;
+        /// `Window.setIgnoresMouse` changes it). macOS, and Linux (an empty
+        /// input region: X11 and Wayland alike). Not Windows yet.
         ignores_mouse: bool = false,
         /// Shown at once; otherwise call `show`.
         visible: bool = true,
@@ -525,7 +553,9 @@ pub fn Options(comptime Window: type) type {
         kind: Kind = .window,
         /// Above other windows (a floating panel's level).
         floating: bool = false,
-        /// On every Space, and beside full-screen windows.
+        /// On every Space, and beside full-screen windows. On X11 on every
+        /// desktop (sticky, `_NET_WM_DESKTOP` all); on Wayland only as the
+        /// layer surface `always_on_top` describes. Not Windows.
         all_spaces: bool = false,
         /// Unaffected by Exposé / Mission Control (`NSWindowCollectionBehaviorStationary`),
         /// for a notch island or desktop overlay. macOS.

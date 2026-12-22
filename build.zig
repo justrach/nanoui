@@ -9,7 +9,7 @@ const helpers = @import("tools/build_helpers.zig");
 /// The object hot reloading loads: `@import("nanoui").hot.object(b, exe)`.
 pub const hot = @import("tools/hot/build.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "document-input", "custom-editor", "tv" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "frameless", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "clipboard", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "ios-open-urls", "document-input", "custom-editor", "pencil", "tv" };
 const frameworks = [_][]const u8{ "AppKit", "Carbon", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 /// tvOS: UIKit without the map and the location, which nanoui has on iOS alone.
@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "tester_shares_caches", b.option(bool, "tester-shares-caches", "Lend every Tester in a test binary one renderer and text system, kept warm (tests only)") orelse false);
 
     const os = target.result.os.tag;
+    const desktop = os == .macos or os == .windows or (os == .linux and !target.result.abi.isAndroid());
     const nanoui = b.addModule("nanoui", .{
         .root_source_file = b.path("src/nanoui.zig"),
         .target = target,
@@ -168,13 +169,17 @@ pub fn build(b: *std.Build) void {
     // An Apple TV's apps are bundled as iOS's are (`tools/ios/bundle.zig` writes tvOS's plist).
     if (os == .tvos) for (tvos_examples) |name| addIosExample(b, name, target, optimize, nanoui);
     if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
+    // Windows requires a compatibility manifest for the layered child
+    // window that carries the caption buttons over WebView2.
+    const manifest = if (os == .windows) b.path("examples/windows.manifest") else null;
     if (os != .tvos) for (examples ++ .{"presentation-probe"}) |name| {
+        if ((os == .ios or target.result.abi.isAndroid()) and std.mem.eql(u8, name, "frameless")) continue;
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
-        if (os != .ios and std.mem.eql(u8, name, "ios-url-result")) continue;
-        if (os != .macos and std.mem.eql(u8, name, "page-drag")) continue;
+        if (os != .ios and std.mem.startsWith(u8, name, "ios-")) continue;
+        if (!desktop and (std.mem.eql(u8, name, "page-drag") or std.mem.eql(u8, name, "clipboard"))) continue;
         // Pages (the hello and browser examples) need a webview: WKWebView on
         // macOS and iOS, WebView2 on Windows, WebKitGTK on Linux.
-        const has_pages = os == .macos or os == .ios or os == .windows or (os == .linux and !target.result.abi.isAndroid());
+        const has_pages = desktop or os == .ios;
         if (!has_pages and (std.mem.eql(u8, name, "hello") or std.mem.eql(u8, name, "browser") or std.mem.eql(u8, name, "page-auth") or std.mem.eql(u8, name, "page-drop"))) continue;
         if (os == .ios) {
             addIosExample(b, name, target, optimize, nanoui);
@@ -186,6 +191,7 @@ pub fn build(b: *std.Build) void {
         }
         const exe = b.addExecutable(.{
             .name = name,
+            .win32_manifest = manifest,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,
@@ -196,12 +202,16 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
         if (std.mem.eql(u8, name, "ruler"))
             b.step("ruler", "Build the native ruler example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "frameless"))
+            b.step("frameless", "Build the desktop frameless example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "counter"))
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "clipboard"))
+            b.step("clipboard", "Build the desktop clipboard example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drop"))
             b.step("page-drop", "Build the inbound webview file drop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drag"))
-            b.step("page-drag", "Build the Finder file drag example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+            b.step("page-drag", "Build the prepared-file page drag example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         // Hot reloading (docs/hot-reload.md): `zig build hot-gallery --watch`, and
         // `zig-out/bin/gallery --nanoui-hot=zig-out/hot/gallery.o`. `hot` is the counter's.
         if (os == .macos and target.result.cpu.arch == .aarch64) {
@@ -247,6 +257,7 @@ pub fn build(b: *std.Build) void {
     if (os == .ios) addIosExample(b, "ios-provider-acceptance", target, optimize, nanoui);
     const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{};
     const tests = b.addTest(.{ .root_module = nanoui, .use_llvm = use_llvm, .filters = filters });
+    tests.win32_manifest = manifest;
     tests.use_new_linker = new_linker;
     // On Android, the tests are a program for a device (`adb push`, run in `adb shell`).
     if (target.result.abi.isAndroid()) if (android.Sdk.find(b)) |sdk| {
@@ -282,7 +293,8 @@ pub fn build(b: *std.Build) void {
     }
 
     if (!target.result.abi.isAndroid()) {
-        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor" }) |name| {
+        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor", "clipboard" }) |name| {
+            if (!desktop and std.mem.eql(u8, name, "clipboard")) continue;
             const example_test = b.addTest(.{ .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,
@@ -291,6 +303,8 @@ pub fn build(b: *std.Build) void {
             }) });
             const run_example_test = b.addRunArtifact(example_test);
             test_step.dependOn(&run_example_test.step);
+            if (std.mem.eql(u8, name, "clipboard"))
+                b.step("test-clipboard", "Test the desktop clipboard example offscreen").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "custom-editor"))
                 b.step("test-custom-editor", "Test the custom editor text services fixture").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "document-input"))
@@ -370,6 +384,32 @@ pub fn build(b: *std.Build) void {
     const check = b.addRunArtifact(lines);
     check.setCwd(b.path("."));
     b.step("lines", "Check that every file is at most 600 lines").dependOn(&check.step);
+
+    const platform = b.addExecutable(.{
+        .name = "check-platform",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/check-platform.zig"),
+            .target = b.graph.host,
+            .imports = &.{.{ .name = "host_contract", .module = b.createModule(.{ .root_source_file = b.path("src/host_contract.zig"), .target = b.graph.host }) }},
+        }),
+    });
+    const check_platform = b.addRunArtifact(platform);
+    check_platform.setCwd(b.path("."));
+    const platform_step = b.step("platform", "Check the platform feature matrix, App/Options parity, stubs, and GetProcAddress alignCast");
+    platform_step.dependOn(&check_platform.step);
+    platform_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = platform.root_module })).step);
+
+    const new_feature = b.addExecutable(.{
+        .name = "new-feature",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/new_feature.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    const run_new_feature = b.addRunArtifact(new_feature);
+    run_new_feature.setCwd(b.path("."));
+    run_new_feature.addPassthruArgs();
+    b.step("new-feature", "Scaffold a cross-host App feature (contract, stubs, headless test)").dependOn(&run_new_feature.step);
 }
 
 /// An example as an iOS app: `zig-out/ios/<Name>.app`, and `run-<name>`
@@ -391,6 +431,8 @@ fn addIosExample(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         .id = b.fmt("dev.nanoui.{s}", .{name}),
         .multiple_windows = std.mem.eql(u8, name, "scenes"),
         .location_usage = if (std.mem.eql(u8, name, "basics") or std.mem.eql(u8, name, "map") or std.mem.eql(u8, name, "sgbus")) "The example shows where you are." else null,
+        // The scheme `on_open_urls` gets its links in.
+        .info = if (std.mem.eql(u8, name, "ios-open-urls")) "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>nanoui-open-urls-fixture</string></array></dict></array>" else "",
     };
     const bundle = ios.app(b, exe, opts);
     const install = b.addInstallDirectory(.{ .source_dir = bundle, .install_dir = .prefix, .install_subdir = b.fmt("ios/{s}.app", .{title}) });

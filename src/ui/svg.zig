@@ -37,12 +37,19 @@ pub fn size(src: []const u8) ?[2]f32 {
     return null;
 }
 
+pub const Scratch = render_mod.Scratch;
+
 /// The document drawn into premultiplied BGRA, `width` × `height`.
 pub fn render(gpa: std.mem.Allocator, src: []const u8, opts: Options) ![]u8 {
+    return renderWithScratch(gpa, null, src, opts);
+}
+
+/// As `render`, reusing `scratch`'s accumulation and coverage buffers across calls.
+pub fn renderWithScratch(gpa: std.mem.Allocator, scratch: ?*Scratch, src: []const u8, opts: Options) ![]u8 {
     const w: usize = opts.width;
     const h: usize = opts.height;
     if (w == 0 or h == 0 or w * h > 8192 * 8192) return error.BadSize;
-    const r = try render_mod.Renderer.init(gpa, src, w, h, opts.current);
+    const r = try render_mod.Renderer.initWithScratch(gpa, src, w, h, opts.current, scratch);
     defer r.deinit();
     if (!try r.run()) return error.NotSvg;
     return r.bytes(gpa);

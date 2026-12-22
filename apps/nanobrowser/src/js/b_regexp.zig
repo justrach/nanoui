@@ -314,7 +314,7 @@ fn execFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return builtinExec(vm, try thisRe(vm, this), try conv.toStr(vm, u.arg(args, 0)));
 }
 
-fn testFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn testFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     if (!this.isObject()) return vm.throwError(.TypeError, "RegExp.prototype.test called on non-object");
     const o = this.asObject();
     const s = try conv.toStr(vm, u.arg(args, 0));
@@ -486,6 +486,7 @@ pub fn init(vm: *Vm) Error!void {
     try u.method(vm, p, "exec", 1, execFn);
     vm.protos.regexp_exec = (try props.get(vm, p, vm.k.exec)).asObject();
     try u.method(vm, p, "test", 1, testFn);
+    try vm.setPropIntrinsic(p, "test", .regexp_test);
     try u.method(vm, p, "toString", 0, toStringFn);
     try u.method(vm, p, "compile", 2, compileFn);
     try u.getter(vm, p, "source", sourceGet);

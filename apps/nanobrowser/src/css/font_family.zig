@@ -124,7 +124,6 @@ pub fn faceFamily(d: *const sheet.Declarations) ?[]const u8 {
     return null;
 }
 
-
 /// A family name: a string or one ident; the parser made a string of several words.
 fn oneName(t: []const tk.Token) ?[]const u8 {
     var i: usize = 0;
@@ -196,7 +195,7 @@ pub fn resolve(a: std.mem.Allocator, n: ?*Names, gpa: std.mem.Allocator, t: []co
         }
         @memcpy(key_buf[key_len..][0..k.text.len], k.text);
         key_len += k.text.len;
-        key_buf[key_len] = @intFromEnum(k.kind);
+        key_buf[key_len] = @backingInt(k.kind);
         key_len += 1;
     }
     if (keyed) if (n.?.interned.get(key_buf[0..key_len])) |v| return v;

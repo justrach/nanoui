@@ -1,5 +1,5 @@
 //! Unsupported-platform global shortcut contract shared by hosts without OS
-//! system-wide shortcut registration (Linux, iOS, Android).
+//! system-wide shortcut registration (iOS, Android).
 const Shortcut = @import("ui/input.zig").Shortcut;
 
 pub const Callback = struct {

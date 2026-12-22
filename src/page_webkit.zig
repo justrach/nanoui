@@ -364,16 +364,31 @@ fn didReceiveScriptMessage(self_obj: objc.Object, _: objc.SEL, _: objc.Object, m
     const body = objc.msg(objc.Object, message, "body", .{});
     // The page that sent it, which need not be the window's `page`, and the
     // document in it that did: where the frame is now, not where it was sent.
-    ipc.handlePageMessage(self.queue.window, self, objc.fromNSString(body), messageSource(message));
+    // A frame WebKit doesn't name is the main frame, as navigations take it.
+    const frame = objc.msg(?objc.Object, message, "frameInfo", .{});
+    const is_main = if (frame) |f| objc.msg(objc.BOOL, f, "isMainFrame", .{}) != objc.NO else true;
+    var origin_buf: [512]u8 = undefined;
+    ipc.handlePageMessage(self.queue.window, self, objc.fromNSString(body), messageSource(message, &origin_buf), is_main);
 }
 
 /// The absolute URL of the frame a script message came from
-/// (`message.frameInfo.request.URL`), or "" when WebKit gives none.
-fn messageSource(message: objc.Object) []const u8 {
+/// (`message.frameInfo.request.URL`), or `securityOrigin` when the request
+/// has no URL (about:blank iframes), or "" when WebKit gives none.
+fn messageSource(message: objc.Object, buf: []u8) []const u8 {
     const frame = objc.msg(?objc.Object, message, "frameInfo", .{}) orelse return "";
-    const req = objc.msg(?objc.Object, frame, "request", .{}) orelse return "";
-    const url = objc.msg(?objc.Object, req, "URL", .{}) orelse return "";
-    return objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
+    if (objc.msg(?objc.Object, frame, "request", .{})) |req| {
+        if (objc.msg(?objc.Object, req, "URL", .{})) |url| {
+            const s = objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}));
+            if (s.len > 0) return s;
+        }
+    }
+    const origin = objc.msg(?objc.Object, frame, "securityOrigin", .{}) orelse return "";
+    const protocol = objc.fromNSString(objc.msg(?objc.Object, origin, "protocol", .{}));
+    const host = objc.fromNSString(objc.msg(?objc.Object, origin, "host", .{}));
+    const port = objc.msg(c_int, origin, "port", .{});
+    if (protocol.len == 0) return "";
+    if (port <= 0) return std.fmt.bufPrint(buf, "{s}://{s}", .{ protocol, host }) catch "";
+    return std.fmt.bufPrint(buf, "{s}://{s}:{d}", .{ protocol, host, port }) catch "";
 }
 
 fn startURLSchemeTask(self_obj: objc.Object, _: objc.SEL, _: objc.Object, task: objc.Object) callconv(.c) void {

@@ -69,9 +69,11 @@ pub fn makeClosure(vm: *Vm, fp: *bc.FuncProto, env: ?*heap.Env) Error!*Object {
     o.flags.lazy_fn = true;
     o.flags.constructor = fp.has_prototype and !fp.is_generator;
     if (fp.needs_home) {
+        try objmod.ensureExtCap(vm, o);
         const x = try vm.gpa.create(objmod.FnExtra);
         x.* = .{};
         o.host = x;
+        objmod.noteExtAssumeCap(vm, o);
     }
     return o;
 }
@@ -105,9 +107,11 @@ fn setHome(vm: *Vm, fnv: Value, home: *Object) Error!void {
     if (o.extra()) |x| {
         x.home = home;
     } else {
+        try objmod.ensureExtCap(vm, o);
         const x = try vm.gpa.create(objmod.FnExtra);
         x.* = .{ .home = home };
         o.host = x;
+        objmod.noteExtAssumeCap(vm, o);
     }
 }
 
@@ -128,7 +132,7 @@ pub fn defineMethod(vm: *Vm, target: *Object, key: PropKey, fnv: Value, flags: u
     }
 }
 
-fn privateKey(v: Value) PropKey {
+pub fn privateKey(v: Value) PropKey {
     return PropKey.fromSymbol(v.asSymbol());
 }
 
@@ -139,31 +143,78 @@ fn privateError(vm: *Vm, action: []const u8, key: PropKey) Error {
     return vm.throwError(.TypeError, m);
 }
 
-fn getPrivate(vm: *Vm, t: Value, key: PropKey) Error!Value {
+pub fn getPrivateFast(vm: *Vm, t: Value, key: PropKey) Error!Value {
     if (!t.isObject()) return privateError(vm, "read", key);
     const o = t.asObject();
-    const s = o.shape.find(key) orelse return privateError(vm, "read", key);
-    if (o.shape.flagsAt(s).accessor) {
+    const sh = o.shape;
+    if (!sh.is_dict) {
+        if (vm.megaLookup(sh, key.bits)) |me| {
+            if (me.holder == null and me.slot != @import("bytecode.zig").IC.missing_slot) {
+                if (!sh.flagsAt(me.slot).accessor) return o.slots[me.slot];
+            }
+        }
+    }
+    const s = sh.find(key) orelse return privateError(vm, "read", key);
+    const fl = sh.flagsAt(s);
+    if (fl.accessor) {
         const a: *heap.Accessor = @fieldParentPtr("cell", o.slots[s].asCell());
         if (a.get.isUndefined()) return vm.throwError(.TypeError, "'#accessor' was defined without a getter");
         return calls.call(vm, a.get, t, &.{});
     }
+    if (!sh.is_dict) {
+        vm.megaWrite(sh, key.bits, .{ .shape = sh, .key_bits = key.bits, .holder = null, .holder_shape = null, .slot = s, .epoch = @intFromBool(fl.writable) });
+    }
     return o.slots[s];
 }
 
-fn putPrivate(vm: *Vm, t: Value, key: PropKey, v: Value) Error!void {
+pub fn putPrivateFast(vm: *Vm, t: Value, key: PropKey, v: Value) Error!void {
     if (!t.isObject()) return privateError(vm, "write", key);
     const o = t.asObject();
-    const s = o.shape.find(key) orelse return privateError(vm, "write", key);
-    const f = o.shape.flagsAt(s);
-    if (f.accessor) {
+    const sh = o.shape;
+    if (!sh.is_dict) {
+        if (vm.megaLookup(sh, key.bits)) |me| {
+            if (me.holder == null and me.slot != @import("bytecode.zig").IC.missing_slot) {
+                const fl = sh.flagsAt(me.slot);
+                if (!fl.accessor and fl.writable) {
+                    if (o.flags.is_proto) o.flags.proto_dirty = true;
+                    o.slots[me.slot] = v;
+                    return;
+                }
+            }
+        }
+    }
+    const s = sh.find(key) orelse return privateError(vm, "write", key);
+    const fl = sh.flagsAt(s);
+    if (fl.accessor) {
         const a: *heap.Accessor = @fieldParentPtr("cell", o.slots[s].asCell());
         if (a.set.isUndefined()) return vm.throwError(.TypeError, "'#accessor' was defined without a setter");
         _ = try calls.call(vm, a.set, t, &.{v});
         return;
     }
-    if (!f.writable) return vm.throwError(.TypeError, "Private method is not writable");
+    if (!fl.writable) return vm.throwError(.TypeError, "Private method is not writable");
+    if (!sh.is_dict) {
+        vm.megaWrite(sh, key.bits, .{ .shape = sh, .key_bits = key.bits, .holder = null, .holder_shape = null, .slot = s, .epoch = 1 });
+    }
+    if (o.flags.is_proto) o.flags.proto_dirty = true;
     o.slots[s] = v;
+}
+
+pub fn definePrivateFast(vm: *Vm, o: *@import("object.zig").Object, key: PropKey, v: Value) Error!void {
+    const sh = o.shape;
+    const priv_flags = @import("shape.zig").PropFlags{ .enumerable = false, .configurable = false };
+    if (!sh.is_dict and !o.flags.is_proto) {
+        if (sh.single) |next| {
+            if (next.key.bits == key.bits and @as(u8, @bitCast(next.flags)) == @as(u8, @bitCast(priv_flags))) {
+                const slot = sh.count;
+                if (slot >= o.slot_cap) try @import("object.zig").growSlots(vm, o, slot + 1);
+                o.shape = next;
+                o.slots[slot] = v;
+                return;
+            }
+        }
+    }
+    if (sh.find(key) != null) return vm.throwError(.TypeError, "Cannot initialize private field twice on the same object");
+    try props.addProp(vm, o, key, v, priv_flags);
 }
 
 fn definePrivateMethod(vm: *Vm, o: *Object, key: PropKey, fnv: Value, kind: u8) Error!void {
@@ -211,9 +262,11 @@ fn makeClass(vm: *Vm, f: *Frame, fp: *bc.FuncProto, has_parent: bool, parent: Va
     ctor.flags.constructor = true;
     ctor.flags.class_ctor = true;
     ctor.flags.derived_ctor = fp.is_derived;
+    try objmod.ensureExtCap(vm, ctor);
     const x = try vm.gpa.create(objmod.FnExtra);
     x.* = .{ .home = proto, .inst_shape = try shape.rootFor(vm, proto) };
     ctor.host = x;
+    objmod.noteExtAssumeCap(vm, ctor);
     try props.addProp(vm, ctor, vm.k.length, Value.fromUsize(fp.length), PropFlags.config_only);
     try props.addProp(vm, ctor, vm.k.name, Value.fromString(fp.name), PropFlags.config_only);
     try props.addProp(vm, ctor, vm.k.prototype, proto.value(), PropFlags.readonly);
@@ -325,13 +378,13 @@ pub fn exec(vm: *Vm, f: *Frame, op: Op) Error!void {
             f.pc = pc + 1;
         },
         .get_private => {
-            (sp - 2)[0] = try getPrivate(vm, (sp - 2)[0], privateKey((sp - 1)[0]));
+            (sp - 2)[0] = try getPrivateFast(vm, (sp - 2)[0], privateKey((sp - 1)[0]));
             vm.sp = sp - 1;
             f.pc = pc + 1;
         },
         .put_private => {
             const v = (sp - 1)[0];
-            try putPrivate(vm, (sp - 3)[0], privateKey((sp - 2)[0]), v);
+            try putPrivateFast(vm, (sp - 3)[0], privateKey((sp - 2)[0]), v);
             (sp - 3)[0] = v;
             vm.sp = sp - 2;
             f.pc = pc + 1;
@@ -339,8 +392,7 @@ pub fn exec(vm: *Vm, f: *Frame, op: Op) Error!void {
         .define_private => {
             const key = privateKey((sp - 2)[0]);
             const o = (sp - 3)[0].asObject();
-            if (o.shape.find(key) != null) return vm.throwError(.TypeError, "Cannot initialize private field twice on the same object");
-            try props.addProp(vm, o, key, (sp - 1)[0], .{ .enumerable = false, .configurable = false });
+            try definePrivateFast(vm, o, key, (sp - 1)[0]);
             vm.sp = sp - 2;
             f.pc = pc + 1;
         },

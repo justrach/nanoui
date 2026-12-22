@@ -12,10 +12,12 @@ const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
 const skirt = @import("retain.zig").skirt;
+const icon_set = @import("icon_set.zig");
 
 pub fn paint(c: *Context, out: *std.ArrayList(metal.Instance)) void {
     out.clearRetainingCapacity();
-    if (out.capacity < 4096) out.ensureTotalCapacity(c.gpa, 4096) catch {};
+    const want = @max(@as(usize, 4096), c.nodes.items.len * 2);
+    if (out.capacity < want) out.ensureTotalCapacity(c.gpa, want) catch {};
     c.scrollbars.clearRetainingCapacity();
     c.text.images.beginPaint();
     c.layers.clearRetainingCapacity();
@@ -95,6 +97,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
     // its entire style and content for every row, including clipped ones.
     const n: *const ctx_mod.Node = c.node(index);
     const st = &n.style;
+    // Under Reduce Motion a spinner rests at its angle and a pulse is still.
+    const spin: f32 = if (c.reduce_motion or c.reduced_motion) 0 else st.spin;
     // A higher layer is drawn later, over the page.
     if (st.layer > 0 and index != c.layer_root) {
         c.layers.append(c.gpa, index) catch {};
@@ -178,7 +182,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         });
         switch (n.content) {
             .text => |*t| paintText(c, out, index, n, t, clip4, opacity, selectable, moving),
-            .icon => |ic| if (c.text.atlas.symbol(ic.name, ic.size, @backingInt(ic.weight))) |sp| {
+            .icon => |ic| if (icon_set.sprite(&c.text.atlas, ic.name, ic.size, @backingInt(ic.weight))) |sp| {
                 // Centered in its box, which may be larger (a fixed frame).
                 const inner = r.inset(st.padding);
                 const cx = inner.x + (inner.w - (sp.w + 2 * sp.x)) / 2;
@@ -216,7 +220,7 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
                 // map (`gpu.affine`), about the pivot set here, which the
                 // rotation below then leaves as it is.
                 .border_color = tx.affine,
-                .xf = if (std.mem.eql(f32, &tx.affine, &.{ 0, 0, 0, 0 })) .{ 0, 0, 0, 0 } else .{ st.rotation, st.spin, r.x + r.w * st.rotation_anchor.x, r.y + r.h * st.rotation_anchor.y },
+                .xf = if (std.mem.eql(f32, &tx.affine, &.{ 0, 0, 0, 0 })) .{ 0, 0, 0, 0 } else .{ st.rotation, spin, r.x + r.w * st.rotation_anchor.x, r.y + r.h * st.rotation_anchor.y },
             }),
             .hole => |radius| push(c, out, .{ .rect = rect4, .color = .{ 0, 0, 0, 1 }, .radius = radius, .kind = metal.Kind.hole, .clip = clip4 }),
             .canvas => |cv| paintCanvas(c, out, cv, r, visible, clip4, metal.clip4(painted), opacity),
@@ -277,8 +281,8 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
         };
     }
 
-    if (st.spin != 0) c.time_driven = .fast;
-    const pulse = if (c.reduce_motion) null else st.pulse;
+    if (spin != 0) c.time_driven = .fast;
+    const pulse = if (c.reduce_motion or c.reduced_motion) null else st.pulse;
     if (pulse != null and c.time_driven == .none) c.time_driven = .slow;
     if (st.face != .both) for (out.items[start..]) |*inst| {
         if (inst.vel[2] == 0) inst.vel = .{ inst.vel[0], inst.vel[1], @floatFromInt(@backingInt(st.face)), r.x + r.w * 0.5 };
@@ -290,14 +294,14 @@ fn paintNode(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, clip_
             if (std.mem.eql(f32, &inst.turn, &.{ 0, 0, 0, 0 })) inst.turn = t4;
         }
     }
-    if (st.rotation != 0 or st.spin != 0 or pulse != null) {
+    if (st.rotation != 0 or spin != 0 or pulse != null) {
         const px = r.x + r.w * st.rotation_anchor.x;
         const py = r.y + r.h * st.rotation_anchor.y;
         const p4: [4]f32 = if (pulse) |p| .{ p.period, p.scale_amp, p.alpha_low, 0 } else .{ 0, 0, 1, 0 };
         for (out.items[start..]) |*inst| {
             if (inst.kind == metal.Kind.layer_begin or inst.kind == metal.Kind.layer_end) continue;
             if (inst.xf[0] == 0 and inst.xf[1] == 0 and inst.xf[2] == 0 and inst.xf[3] == 0 and inst.pulse[0] == 0 and inst.pulse[1] == 0) {
-                inst.xf = .{ st.rotation, st.spin, px, py };
+                inst.xf = .{ st.rotation, spin, px, py };
                 inst.pulse = p4;
             }
         }
@@ -460,6 +464,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
     const base = metal.color4(t.color.alpha(opacity));
     if (sel) |s| if (y <= clip4[3] and y + lh >= clip4[1]) @import("selection.zig").line(c, out, s.id, s.index, t.str, start, end, lay, x, y, lh, s.x0, s.x1, clip4);
     if (t.spans.len > 0) @import("paint_decor.zig").decorations(c, out, &t, lay, start, end, x, .{ .top = y, .h = lh, .baseline = baseline }, f, clip4, opacity);
+    out.ensureUnusedCapacity(c.gpa, lay.glyphs.len) catch {};
     var span_i: usize = 0;
     for (lay.glyphs) |g| {
         const pen = (x + g.x) * scale;
@@ -507,18 +512,15 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
             continue;
         }
         const colored = if (!text_mod.portable) c.text.colorGlyph(g, bin) else null;
-        // Lighter text is drawn with thicker strokes, as macOS draws it.
-        const sp = colored orelse c.text.glyph(g, bin, @TypeOf(c.text.*).dilationFor(tone.r, tone.g, tone.b)) orelse continue;
-        var uv = sp.uv;
-        if (!text_mod.portable and colored == null and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5) {
-            const du = uv[2] - uv[0];
-            uv[0] += du;
-            uv[2] += du;
-        }
+        // Lighter text is drawn with thicker strokes, as macOS draws it;
+        // dark ink takes AppKit's own mask (`atlas.dark_ink`, CoreText only).
+        const dark = !text_mod.portable and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5;
+        const dilation: u8 = if (dark) 5 else @TypeOf(c.text.*).dilationFor(tone.r, tone.g, tone.b);
+        const sp = colored orelse c.text.glyph(g, bin, dilation) orelse continue;
         push(c, out, .{
             .rect = .{ px / scale + sp.x, baseline - g.y + sp.y, sp.w, sp.h },
             .color = color,
-            .uv = uv,
+            .uv = sp.uv,
             .kind = if (colored != null) metal.Kind.color_text else metal.Kind.text,
             // A fading line: its glyphs fade out toward `end`, and are
             // cut there (the shader reads these for glyphs).

@@ -39,6 +39,7 @@ comptime {
         @export(&nanoui_rt_hot_start, .{ .name = "nanoui_rt_hot_start" });
         @export(&nanoui_rt_hot_generation, .{ .name = "nanoui_rt_hot_generation" });
         @export(&nanoui_rt_hot_remap, .{ .name = "nanoui_rt_hot_remap" });
+        @export(&nanoui_rt_register_icons, .{ .name = "nanoui_rt_register_icons" });
     }
 }
 
@@ -77,7 +78,8 @@ fn nanoui_rt_panic(ptr: [*]const u8, len: usize, addr: usize, has_addr: u8) call
 
 // The app's settings that live in globals: this library's copy of each is
 // its own, so the app's setter forwards here as well (`ui.setFontSmoothing`,
-// `ui.setInlinePredictions`, `ui.suspendMenuKeyEquivalents`).
+// `ui.setInlinePredictions`, `ui.suspendMenuKeyEquivalents`,
+// `ui.registerIcons`).
 fn nanoui_rt_set_font_smoothing(on: u8) callconv(.c) void {
     ui.setFontSmoothing(on != 0);
 }
@@ -103,6 +105,10 @@ fn nanoui_rt_hot_generation() callconv(.c) usize {
 
 fn nanoui_rt_hot_remap(addr: usize) callconv(.c) usize {
     return if (nanoui.hot.supported) nanoui.hot.remapImpl(addr) else 0;
+}
+
+fn nanoui_rt_register_icons(set: *const []const ui.IconSource, opts: *const ui.IconSetOptions) callconv(.c) void {
+    ui.registerIcons(set.*, opts.*);
 }
 
 fn installSignalHandlers(options: nanoui.AppOptions) void {

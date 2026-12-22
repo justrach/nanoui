@@ -27,11 +27,6 @@ pub const ScrollOffset = struct {
 pub const State = struct {
     /// `applyScroll` moved an offset. A quiet next frame may shift the scene.
     scroll_delta: bool = false,
-    /// The app says this animation only moved a clip. The next frame may
-    /// reuse the last scene instead of rebuilding the window.
-    clip_shift: bool = false,
-    clip_dx: f32 = 0,
-    clip_slot: f32 = 0,
     /// `ui.list` built this frame: its rows are not all in the tree.
     virtual_list: bool = false,
     /// Last painted scene, for a scroll that only moved.
@@ -54,13 +49,19 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme)
     // as one rebuilds the window on every wheel event.
     // A picture left out (no room in the atlas) would show missing when shifted in.
     if (rs.virtual_list or c.animating or c.changed or c.text.images.skipped) return;
-    if (cannotRetain(c, 0)) return;
-    rs.scroll_scene.clearRetainingCapacity();
-    rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;
+    // Every node hangs from the root (`addNode`), so one pass over the nodes
+    // finds every scroll box; one that cannot be shifted keeps the whole
+    // scene from being stored. A window without one has nothing a later
+    // scroll could shift: it stores nothing, rather than copying every
+    // instance on every idle frame.
     var i: u32 = 0;
     while (i < c.nodes.items.len) : (i += 1) {
         const n = c.node(i);
         if (!n.style.scroll) continue;
+        if (scrollCannotRetain(c, i)) {
+            rs.scroll_offsets.clearRetainingCapacity();
+            return;
+        }
         const y = c.scroll.get(n.id) orelse 0;
         rs.scroll_offsets.append(c.gpa, .{
             .id = n.id,
@@ -69,6 +70,10 @@ pub fn store(c: *Context, instances: *std.ArrayList(gpu.Instance), theme: Theme)
             .view = n.rect,
         }) catch return;
     }
+    if (rs.scroll_offsets.items.len == 0) return;
+    rs.scroll_scene.clearRetainingCapacity();
+    rs.scroll_scene.appendSlice(c.gpa, instances.items) catch return;
+    c.work.scenes_stored += 1;
     rs.host_theme = theme;
     rs.scroll_scene_ok = true;
 }
@@ -83,6 +88,11 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
     const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
     if (quiet or c.input.a11y_press != 0 or c.input.a11y_step != null or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
+    // A reader's request is the view's to answer, and a published document's
+    // rectangles are the view's too: shifting the scene would leave them behind.
+    if (c.input.a11y_select != null or c.input.a11y_reveal != null or c.access.documents.len > 0) return false;
+    // A drop from another app is the view's to take (`Context.dropAt`).
+    if (c.input.drop != null) return false;
     const moved = changedOffset(c) orelse return false;
     // Past the end, or past the pre-shaped skirt, build a fresh frame.
     if (@abs(moved.next - moved.base) > skirt) return false;
@@ -122,6 +132,7 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     c.stats.nodes = c.nodes.items.len;
     c.stats.instances = instances.items.len;
     c.stats.passes = 0;
+    c.work.retained += 1;
     return true;
 }
 
@@ -196,14 +207,11 @@ fn clipInView(clip: [4]f32, view: types.Rect) bool {
     return @abs(clip[0] - view.x) < 0.6 and @abs(clip[1] - view.y) < 0.6 and clip[2] > view.x and clip[2] <= view.x + view.w + 0.6 and @abs(clip[3] - (view.y + view.h)) < 0.6;
 }
 
-fn cannotRetain(c: *Context, index: u32) bool {
+/// A scroll box whose scene cannot be shifted: it fades its edges, hides an
+/// idle bar, stands a spacer in for rows, or clips again inside.
+fn scrollCannotRetain(c: *Context, index: u32) bool {
     const n = c.node(index);
-    if (n.style.scroll and n.rect.h > 0 and (n.style.scroll_edge_fade > 0 or n.style.scroll_bar_idle > 0 or spacer(c, index, n.rect.h) or nestedClip(c, index))) return true;
-    var child = n.first_child;
-    while (child != none) : (child = c.node(child).next) {
-        if (cannotRetain(c, child)) return true;
-    }
-    return false;
+    return n.rect.h > 0 and (n.style.scroll_edge_fade > 0 or n.style.scroll_bar_idle > 0 or spacer(c, index, n.rect.h) or nestedClip(c, index));
 }
 
 fn nestedClip(c: *Context, root: u32) bool {
@@ -304,4 +312,34 @@ test "accessibility action during scroll rebuilds instead of retaining" {
     t.frame();
     try testing.expect(!t.ctx.stats.retained);
     try testing.expect(p.clicked);
+}
+
+test "a drop just after a scroll rebuilds instead of retaining" {
+    const testing = std.testing;
+    const ui = @import("ui.zig");
+    const Page = struct {
+        dropped: usize = 0,
+        fn view(p: *@This(), c: *ui.Context) void {
+            ui.scroll(c, .{ .width = .fill, .height = .fill, .gap = 4 });
+            defer ui.end(c);
+            for (0..30) |i| {
+                ui.keyInt(c, i);
+                const row = ui.div(c).w(200).h(24);
+                defer row.end();
+                c.acceptDrop(row.index);
+                if (c.dropAt(row.index) != null) p.dropped += 1;
+            }
+        }
+    };
+    var p: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&p, Page.view), .{ .width = 240, .height = 160 });
+    defer t.deinit();
+    t.ctx.input.mouse = .{ .x = 100, .y = 80 };
+    try testing.expect(t.ctx.applyScroll(-28));
+    // Row 2 spans y 56 to 80 in the last frame, which dropAt reads.
+    t.ctx.input.drop = .{ .point = .{ .x = 100, .y = 66 }, .urls = &.{"file:///tmp/a"} };
+    t.frame();
+    try testing.expect(!t.ctx.stats.retained);
+    try testing.expectEqual(1, p.dropped);
 }

@@ -179,6 +179,26 @@ test "studio folded tool timeline expands and composer appends note" {
     try testing.expect(t.hasText("Queued note: ship it"));
 }
 
+/// Scrolls the page until the text `s` is in the window: how far down the
+/// page it sits depends on the fonts, which differ by platform. The wheel
+/// goes to the page's right margin, which no card covers.
+fn scrollIntoView(t: *ui.Tester, s: []const u8) !void {
+    const x = t.size.w - 8;
+    const y = t.size.h / 2;
+    for (0..20) |_| {
+        const r = t.findText(s) orelse return error.TextNotFound;
+        // Room below for the row the text heads, a text field included.
+        if (r.y >= 0 and r.y + r.h + 64 <= t.size.h) return;
+        t.scroll(x, y, y - r.y);
+        t.settle(1);
+        const moved = t.findText(s) orelse return error.TextNotFound;
+        // At the end of the page: enough if the text itself is shown.
+        if (moved.y == r.y) break;
+    }
+    const r = t.findText(s) orelse return error.TextNotFound;
+    if (r.y < 0 or r.y + r.h > t.size.h) return error.NotInView;
+}
+
 test "controls password field has caption label and redacts value in accessibility tree" {
     var g: Gallery = .{ .page = 0 };
     defer g.deinit();
@@ -187,6 +207,7 @@ test "controls password field has caption label and redacts value in accessibili
     try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 960 });
     defer t.deinit();
     t.settle(1);
+    try scrollIntoView(&t, "Password");
 
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -222,6 +243,7 @@ test "controls scroll probe reports received and consumed deltas" {
     defer t.deinit();
     t.settle(1);
 
+    try scrollIntoView(&t, "Mouse wheel or two-finger trackpad.");
     const prompt = t.findText("Mouse wheel or two-finger trackpad.").?;
     const x = prompt.x + prompt.w / 2;
     const y = prompt.y + prompt.h / 2;
@@ -305,12 +327,20 @@ test "the foundations list the theme's colors and filter the icons" {
     try testing.expect(!t.hasText("trash"));
 }
 
-test "Windows Gallery keeps the icon search hit target below the caption buttons" {
-    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+const Captioned = struct {
+    g: *Gallery,
+    fn view(self: *@This(), c: *ui.Context) void {
+        c.title_bar_insets = .{ .right = 3 * kit.caption.width, .top = kit.caption.height };
+        Gallery.view(self.g, c);
+    }
+};
+
+test "Gallery uses the full width below the caption buttons for icon search" {
     var g: Gallery = .{ .page = catalog.icons };
     defer g.deinit();
+    var host: Captioned = .{ .g = &g };
     var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 700 });
+    try t.init(testing.allocator, .init(&host, Captioned.view), .{ .width = 1040, .height = 700 });
     defer t.deinit();
     for ([_]f32{ 1040, 600 }) |width| {
         g.foundations.icon_search.clear();
@@ -323,7 +353,8 @@ test "Windows Gallery keeps the icon search hit target below the caption buttons
         const field = for (tree.items) |el| {
             if (el.role == .text_field and std.mem.eql(u8, el.label, "Search icons")) break el.rect;
         } else return error.MissingIconSearch;
-        try testing.expect(field.y >= kit.caption.height);
+        try testing.expect(field.y >= t.ctx.title_bar_height);
+        try testing.expect(field.x + field.w > width - t.ctx.title_bar_insets.right);
         t.click(field.x + field.w - 2, field.y + 1);
         t.typeText("chevron");
         try testing.expectEqualStrings("chevron", g.foundations.icon_search.text());
@@ -440,4 +471,32 @@ test "gallery secure prompt hides secret from accessibility, cancels once, and w
     try testing.expectEqual(@as(usize, 0), g.components.dialogs.prompt_buf.text().len);
     try expectNoSecretLeak(&t, "my-api-key");
     try testing.expect(t.hasText("Submitted (10 bytes, redacted)"));
+}
+
+test "Tasks: Edit ▸ Undo Remove Task brings a removed task back, and Redo removes it again" {
+    var g: Gallery = .{ .page = 1 };
+    defer g.deinit();
+    initGallery(&g);
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 960, .height = 640 });
+    defer t.deinit();
+    t.settle(1);
+    try testing.expect(!t.ctx.undoItem(.undo).enabled);
+
+    try t.clickText("Remove");
+    t.settle(1);
+    try testing.expectEqual(@as(usize, 2), g.count);
+    const it = t.ctx.undoItem(.undo);
+    try testing.expect(it.enabled);
+    try testing.expectEqualStrings("Remove Task", it.name);
+
+    try testing.expect(t.chooseUndo(.undo));
+    try testing.expectEqual(@as(usize, 3), g.count);
+    try testing.expectEqualStrings("Write a UI toolkit in Zig", g.items[0].title[0..g.items[0].len]);
+    try testing.expect(!t.ctx.undoItem(.undo).enabled);
+    try testing.expectEqualStrings("Remove Task", t.ctx.undoItem(.redo).name);
+
+    try testing.expect(t.chooseUndo(.redo));
+    try testing.expectEqual(@as(usize, 2), g.count);
+    try testing.expectEqualStrings("Draw it with Metal", g.items[0].title[0..g.items[0].len]);
 }

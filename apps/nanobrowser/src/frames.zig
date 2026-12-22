@@ -93,6 +93,43 @@ fn parseSandbox(n: *const dom.Node) Sandbox {
     return out;
 }
 
+var dead_ctx: u8 = 0;
+
+const dead_host: Page.Host = .{
+    .ctx = &dead_ctx,
+    .navigate = struct {
+        fn f(_: *anyopaque, _: *Page, _: Page.Navigation) void {}
+    }.f,
+    .redraw = struct {
+        fn f(_: *anyopaque) void {}
+    }.f,
+    .loaded = struct {
+        fn f(_: *anyopaque, _: *Page) void {}
+    }.f,
+    .uiContext = struct {
+        fn f(_: *anyopaque) ?*nanoui.ui.Context {
+            return null;
+        }
+    }.f,
+    .viewport = struct {
+        fn f(_: *anyopaque) [2]f32 {
+            return .{ 0, 0 };
+        }
+    }.f,
+    .urlChanged = struct {
+        fn f(_: *anyopaque, _: *Page, _: bool) void {}
+    }.f,
+    .history = struct {
+        fn f(_: *anyopaque, _: *Page, _: i32) void {}
+    }.f,
+    .retire = struct {
+        fn f(_: *anyopaque, page: *Page) void {
+            page.busy -= 1;
+            page.maybeFree();
+        }
+    }.f,
+};
+
 /// The child's host: what it asks of the window goes through its owner.
 fn hostOf(f: *Frame) Page.Host {
     return .{ .ctx = f, .navigate = childNavigate, .redraw = childRedraw, .loaded = childLoaded, .uiContext = childUi, .viewport = childViewport, .urlChanged = childUrl, .history = childHistory, .retire = childRetire };
@@ -134,8 +171,7 @@ fn childUi(ctx: *anyopaque) ?*nanoui.ui.Context {
     return o.host.uiContext(o.host.ctx);
 }
 
-fn childViewport(ctx: *anyopaque) [2]f32 {
-    const f = frameFrom(ctx);
+fn frameViewport(f: *const Frame) [2]f32 {
     if (f.rect.w > 0 or f.rect.h > 0) return .{ f.rect.w, f.rect.h };
     // Measured from its box, for a frame not drawn yet.
     if (layout.boxOfNode(f.node)) |b| {
@@ -143,6 +179,10 @@ fn childViewport(ctx: *anyopaque) [2]f32 {
         return .{ r.w, r.h };
     }
     return .{ 0, 0 };
+}
+
+fn childViewport(ctx: *anyopaque) [2]f32 {
+    return frameViewport(frameFrom(ctx));
 }
 
 fn childUrl(_: *anyopaque, _: *Page, _: bool) void {}
@@ -172,9 +212,14 @@ fn detach(f: *Frame) void {
     }
     if (f.page) |c| {
         f.page = null;
+        c.frame = null;
         const o = f.owner;
         if (o.frames.focused == c) o.frames.focused = null;
+        c.busy += 1;
         c.destroy();
+        c.host = dead_host;
+        c.busy -= 1;
+        c.maybeFree();
     }
     f.loading = false;
 }
@@ -253,7 +298,26 @@ pub fn originOf(a: Allocator, p: *const Page) []const u8 {
 
 /// The scheme, host and port of an address; `null` for those that have none.
 pub fn urlOrigin(u: []const u8) []const u8 {
-    if (std.ascii.startsWithIgnoreCase(u, "data:") or std.ascii.startsWithIgnoreCase(u, "about:") or std.ascii.startsWithIgnoreCase(u, "blob:")) return "null";
+    if (u.len >= 5) switch (u[0]) {
+        'a', 'A' => if (std.ascii.startsWithIgnoreCase(u, "about:")) return "null",
+        'd', 'D' => if (std.ascii.startsWithIgnoreCase(u, "data:")) return "null",
+        'b', 'B' => if (std.ascii.startsWithIgnoreCase(u, "blob:")) return "null",
+        'h' => {
+            if (u.len >= 8 and std.mem.eql(u8, u[0..8], "https://")) {
+                const rest = u[8..];
+                const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+                const whole = u[0 .. 8 + end];
+                return if (std.mem.endsWith(u8, whole, ":443")) whole[0 .. whole.len - 4] else whole;
+            }
+            if (u.len >= 7 and std.mem.eql(u8, u[0..7], "http://")) {
+                const rest = u[7..];
+                const end = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
+                const whole = u[0 .. 7 + end];
+                return if (std.mem.endsWith(u8, whole, ":80")) whole[0 .. whole.len - 3] else whole;
+            }
+        },
+        else => {},
+    };
     const scheme_end = std.mem.indexOf(u8, u, "://") orelse return "null";
     const from = scheme_end + 3;
     const rest = u[from..];
@@ -280,6 +344,7 @@ fn originHome(p: *const Page) *const Page {
 }
 
 pub fn sameOrigin(a: *const Page, b: *const Page) bool {
+    if (a == b) return true;
     const x = originHome(a);
     const y = originHome(b);
     if (x == y) return true;
@@ -376,6 +441,13 @@ fn begin(f: *Frame, url: []const u8, req: Page.Load, srcdoc: ?[]const u8) void {
     const child = Page.create(o.gpa, hostOf(f)) catch return;
     child.frame = f;
     child.dark = o.dark;
+    const vp = frameViewport(f);
+    if (vp[0] > 0 and vp[1] > 0) {
+        child.viewport_w = vp[0];
+        child.viewport_h = vp[1];
+        child.engine.viewport.width = vp[0];
+        child.engine.viewport.height = vp[1];
+    }
     child.engine.scripting = f.sandbox.scripts;
     child.no_scripts = !f.sandbox.scripts;
     f.page = child;

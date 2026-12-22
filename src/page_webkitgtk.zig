@@ -8,7 +8,9 @@ const wk = @import("linux/webkit.zig");
 const page = @import("page.zig");
 const page_drop = @import("page_drop.zig");
 const page_request = @import("page_request.zig");
+const page_ipc = @import("page_ipc.zig");
 const linux_drop = @import("linux/page_drop.zig");
+const file_drag = @import("page_webkitgtk_file_drag.zig");
 const page_download = @import("linux/page_download.zig");
 const window_mod = @import("linux/window.zig");
 const app_mod = @import("linux/app.zig");
@@ -31,6 +33,7 @@ pub const Page = struct {
     scope_started: bool = false,
     drop_session: page_drop.Session = .{},
     drop_gtk: linux_drop.State(Page) = .{},
+    file_drag: file_drag.Host = .{},
     drop_busy: usize = 0,
     downloads: page_download.Tracker = .{},
     download_busy: usize = 0,
@@ -38,6 +41,9 @@ pub const Page = struct {
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
+    /// What marks the top frame's messages: the signal names no frame, and
+    /// one without this came from a subframe.
+    ipc_tag: page_ipc.Tag = undefined,
 
     pub fn enterDrop(self: *Page) void {
         self.drop_busy += 1;
@@ -93,12 +99,15 @@ pub const Page = struct {
             .view = view,
             .manager = manager,
             .drop_session = page_drop.Session.init(options.file_drop),
+            .ipc_tag = .init(app.io),
         };
         self.queue.send = &sendJs;
         self.queue.ctx = self;
 
         wk.api.webkit_settings_set_enable_developer_extras(wk.api.webkit_web_view_get_settings(view), @intFromBool(options.inspectable));
-        const script = wk.api.webkit_user_script_new(page.bridge_js, wk.top_frame, wk.document_start, null, null);
+        const src = try self.ipc_tag.script(gpa, page.bridge_js);
+        defer gpa.free(src);
+        const script = wk.api.webkit_user_script_new(src, wk.top_frame, wk.document_start, null, null);
         defer wk.api.webkit_user_script_unref(script);
         wk.api.webkit_user_content_manager_add_script(manager, script);
         _ = wk.api.webkit_user_content_manager_register_script_message_handler(manager, "nanoui", null);
@@ -108,6 +117,7 @@ pub const Page = struct {
         self.load_changed_signal = gtk.api.g_signal_connect_data(view, "load-changed", @ptrCast(&onLoadChanged), self, null, 0);
         self.load_failed_signal = gtk.api.g_signal_connect_data(view, "load-failed", @ptrCast(&onLoadFailed), self, null, 0);
         self.drop_gtk.attach(self, view);
+        file_drag.attach(self);
         page_download.connect(self);
 
         if (!options.defer_initial_load) self.load(options.url);
@@ -117,6 +127,7 @@ pub const Page = struct {
     pub fn destroy(self: *Page) void {
         self.drop_session.onClose();
         self.drop_gtk.detach();
+        file_drag.detach(self);
         page_download.close(self);
         if (self.flush_source != 0) _ = gtk.api.g_source_remove(self.flush_source);
         // The manager can outlive the view for a moment: it must not call
@@ -152,34 +163,26 @@ pub const Page = struct {
 
     pub fn domReady(self: *Page) void {
         self.queue.domReady();
+        if (self.queue.window.controls) |*controls| controls.sendInsets(self);
         self.queue.sendPageBar();
         if (self.queue.outbox.items.len > 0 and self.queue.schedule())
             self.flush_source = gtk.api.g_timeout_add(0, onFlush, self);
     }
 
-    /// `--app-region: drag`: the window follows the pointer. The press was
-    /// seen by the web process, so where it is comes from the pointer now.
+    /// WebKit identified a drag region. GTK may already have seen motion.
     pub fn startDrag(self: *Page) void {
-        const win = self.queue.window.gtkwindow orelse return;
-        const display = gtk.api.gdk_display_get_default() orelse return;
-        const pointer = gtk.api.gdk_seat_get_pointer(gtk.api.gdk_display_get_default_seat(display)) orelse return;
-        if (gtk.v4) {
-            const surface = gtk.v4api.gtk_native_get_surface(win) orelse return;
-            var x: f64 = 0;
-            var y: f64 = 0;
-            _ = gtk.v4api.gdk_surface_get_device_position(surface, pointer, &x, &y, null);
-            gtk.v4api.gdk_toplevel_begin_move(surface, pointer, 1, x, y, 0);
-        } else {
-            var x: c_int = 0;
-            var y: c_int = 0;
-            gtk.v3.gdk_device_get_position(pointer, null, &x, &y);
-            gtk.v3.gtk_window_begin_move_drag(win, 1, x, y, 0);
-        }
+        const window = self.queue.window;
+        window.drag.request(window);
     }
+
+    pub const fileDragGesture = file_drag.gesture;
+    pub const startFileDrag = file_drag.start;
+    pub const invalidateFileDragGesture = file_drag.invalidate;
 
     /// Points the view at `url`: a path from the assets, or an absolute one.
     pub fn load(self: *Page, url: []const u8) void {
         self.drop_session.onNavigate();
+        file_drag.invalidate(self);
         self.scope.clear(self.queue.gpa);
         self.scope_started = false;
         var buf: [2048]u8 = undefined;
@@ -216,6 +219,7 @@ pub const Page = struct {
             wk.req_api.soup_message_headers_replace(hdrs, z_name, z_val);
         }
         self.drop_session.onNavigate();
+        file_drag.invalidate(self);
         self.scope.set(gpa, full, req.headers);
         self.scope_started = false;
         self.queue.setCurrent(req.url);
@@ -316,8 +320,11 @@ fn onMessage(_: *anyopaque, value: *anyopaque, data: ?*anyopaque) callconv(.c) v
     const js_value = if (wk.six) value else wk.v4x.webkit_javascript_result_get_js_value(value);
     const text = wk.api.jsc_value_to_string(js_value) orelse return;
     defer gtk.api.g_free(text);
+    const message = self.ipc_tag.parse(std.mem.span(text));
+    const uri = if (wk.api.webkit_web_view_get_uri(self.view)) |u| std.mem.span(u) else "";
+    const source = if (message.main) page_ipc.documentUrl(message.origin, uri) else "";
     // The page may close its window here: `self` is not used after this.
-    ipc.handleMessage(self.queue.window, std.mem.span(text));
+    ipc.handlePageMessage(self.queue.window, self, message.body, source, message.main);
 }
 
 /// The web process died, by a crash (0) or out of memory (1), and the window
@@ -403,6 +410,8 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
 fn onLoadChanged(_: *anyopaque, load_event: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Page = @ptrCast(@alignCast(data));
     if (load_event == 0) {
+        file_drag.invalidate(self);
+        self.queue.window.drag.cancel();
         if (self.scope.origin_url != null) self.scope_started = true;
         return;
     }

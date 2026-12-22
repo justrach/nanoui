@@ -22,6 +22,8 @@ pub const Options = struct {
     cff: bool = false,
     /// Outlines in a `CFF2` table whose charstrings blend over one region.
     cff2: bool = false,
+    /// Says it has color glyphs: an empty version 1 `COLR` table.
+    colr: bool = false,
     /// A `liga` turning this text into one glyph with this advance.
     ligature: ?[]const u8 = null,
     ligature_advance: u16 = 1000,
@@ -405,6 +407,12 @@ pub fn build(gpa: std.mem.Allocator, o: Options) ![]u8 {
     try add(&tables, a, "name", &name);
     try add(&tables, a, "OS/2", &os2);
     try add(&tables, a, "post", &post);
+    var colr: Buf = .{ .a = a };
+    if (o.colr) {
+        try colr.u16be(1);
+        for (0..8) |_| try colr.u32be(0);
+        try add(&tables, a, "COLR", &colr);
+    }
     var gsub: Buf = .{ .a = a };
     if (o.ligature) |text| {
         try gsubTable(&gsub, o, text, num_glyphs - 1);

@@ -316,7 +316,7 @@ pub const Params = extern struct {
     frame_height: i32 = 0,
     radius: i32 = 0,
     sigma: f32 = 0,
-    pad0: f32 = 0,
+    time: f32 = 0,
     dir: [2]i32 = .{ 0, 0 },
     /// The first instance this draw reads: `SV_InstanceID` starts at 0, and
     /// DrawInstanced's StartInstanceLocation only offsets vertex-buffer reads,

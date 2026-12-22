@@ -24,7 +24,7 @@ pub const Url = struct { scheme: []const u8, host: []const u8, path: []const u8 
 /// The parts of `url` a cookie cares about.
 pub fn parts(url: []const u8) ?Url {
     const i = std.mem.indexOf(u8, url, "://") orelse return null;
-    const rest = url[i + 3..];
+    const rest = url[i + 3 ..];
     const slash = std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len;
     var host = rest[0..slash];
     if (std.mem.lastIndexOfScalar(u8, host, '@')) |at| host = host[at + 1 ..];
@@ -44,7 +44,7 @@ fn domainMatches(c: *const Cookie, host: []const u8) bool {
     if (c.host_only) return std.ascii.eqlIgnoreCase(c.domain, host);
     if (std.ascii.eqlIgnoreCase(c.domain, host)) return true;
     if (host.len <= c.domain.len) return false;
-    const tail = host[host.len - c.domain.len..];
+    const tail = host[host.len - c.domain.len ..];
     return host[host.len - c.domain.len - 1] == '.' and std.ascii.eqlIgnoreCase(tail, c.domain);
 }
 
@@ -82,7 +82,7 @@ pub fn store(url: []const u8, line: []const u8, from_script: bool, now_ms: f64) 
         if (std.ascii.eqlIgnoreCase(key, "domain") and val.len > 0) {
             const d = if (val[0] == '.') val[1..] else val;
             // A cookie may only be for its own host or above it.
-            const ok = std.ascii.eqlIgnoreCase(d, u.host) or (u.host.len > d.len and u.host[u.host.len - d.len - 1] == '.' and std.ascii.eqlIgnoreCase(u.host[u.host.len - d.len..], d));
+            const ok = std.ascii.eqlIgnoreCase(d, u.host) or (u.host.len > d.len and u.host[u.host.len - d.len - 1] == '.' and std.ascii.eqlIgnoreCase(u.host[u.host.len - d.len ..], d));
             if (!ok) return;
             domain = d;
             host_only = false;

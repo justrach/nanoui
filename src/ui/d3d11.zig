@@ -155,6 +155,8 @@ pub const Renderer = struct {
     bound_texture: ?*Com = null,
     groups: std.ArrayList(Target) = .empty,
     group_depth: usize = 0,
+    /// The shaders' `time` uniform, as Metal's `Renderer.time`.
+    time: f32 = 0,
     /// Draw into an RGBA16F target as an extended (scRGB) surface does
     /// (`d3d11_hdr.zig`): the UI decoded and scaled by `sdr_white_scale`,
     /// the `.surface_linear` textures in a plane under it.
@@ -530,6 +532,7 @@ pub const Renderer = struct {
         var p: Params = extra;
         p.viewport = .{ size.w, size.h };
         p.scale = scale;
+        p.time = r.time;
         p.rgb_text = if (!r.rgb_text) 0 else if (r.group_depth > 0) -1 else 1;
         p.gamma = r.text_params.gamma;
         p.contrast = r.text_params.contrast;

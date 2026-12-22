@@ -8,18 +8,8 @@ const document = $.document;
 
 Object.setPrototypeOf(g, Window.prototype);
 // Elements by id, as globals: the "named properties object" of the window's
-// prototype chain, so anything a script declares wins over them.
-const names = Object.create(EventTarget.prototype);
-Object.setPrototypeOf(Window.prototype, new Proxy(names, {
-  get(t, k, r) {
-    if (typeof k === "string" && !(k in t)) {
-      const e = $.document.getElementById(k);
-      if (e) return e;
-    }
-    return Reflect.get(t, k, r);
-  },
-  has(t, k) { return k in t || (typeof k === "string" && $.document.getElementById(k) !== null); },
-}));
+// prototype chain, so anything a script or its prototype declares wins over them.
+Object.setPrototypeOf(Window.prototype, $.windowProperties(EventTarget.prototype));
 for (const name of ["window", "self"]) Object.defineProperty(g, name, { value: g, writable: true, configurable: true, enumerable: true });
 // Above a frame are other windows (`api_frames.zig`); the top is its own parent.
 const nearWindow = (name) => Object.defineProperty(g, name, { get() { return $.isFramed() ? $.relative(name) : g; }, set(v) { Object.defineProperty(g, name, { value: v, writable: true, configurable: true, enumerable: true }); }, configurable: true, enumerable: true });
@@ -36,7 +26,6 @@ const framesList = () => {
 };
 Object.defineProperty(g, "frames", { get() { return $.framesCount() ? framesList() : g; }, set(v) { Object.defineProperty(g, "frames", { value: v, writable: true, configurable: true, enumerable: true }); }, configurable: true, enumerable: true });
 Object.defineProperty(g, "document", { value: document, enumerable: true, configurable: true });
-def(g, "event", undefined);
 g.name = $.frameName();
 Object.defineProperty(g, "length", { get() { return $.framesCount(); }, set(v) { Object.defineProperty(g, "length", { value: v, writable: true, configurable: true, enumerable: true }); }, configurable: true, enumerable: true });
 g.opener = null;
