@@ -16,6 +16,14 @@ pub fn theme(self: *Surface) Theme {
     return self.theme_override orelse self.theme_chosen orelse self.cached_theme;
 }
 
+pub fn updateBackground(self: *Surface) void {
+    const active = self.window.backdrop.isMaterial() and !self.ctx.access.reduce_transparency;
+    const alpha = self.transparent or active;
+    if (self.ctx.transparent_root != alpha) self.renderer.setOpaque(!alpha);
+    self.ctx.transparent_root = alpha;
+    self.ctx.root_alpha = if (active) self.window.backdrop_tint.opacity else 0;
+}
+
 /// Keeps the title bar and AppKit controls in sync; auto inherits again.
 pub fn apply(self: *Surface) void {
     const forced = self.theme_override orelse self.theme_chosen;
