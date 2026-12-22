@@ -79,12 +79,13 @@ fn setState(p: *Page, slot: *?*dom.Node, to: ?*dom.Node) void {
         const n = maybe orelse continue;
         const flip: css.Flip = if (slot == &p.doc.focus) .focus else if (slot == &p.doc.active) .active else .hover;
         const top = p.engine.invalidatedByState(n, flip) orelse if (always) n else continue;
+        p.doc.non_style_gen +%= 1;
         const change = p.engine.restyleSubtree(top) catch continue;
         switch (change) {
             .none => {},
             // Boxes hold the very styles that changed.
             .paint => p.list_dirty = true,
-            .layout => p.doc.touchLayout(),
+            .layout => p.doc.touchNodeLayout(top),
         }
     }
 }
@@ -262,7 +263,9 @@ fn inputClick(p: *Page, n: *dom.Node) void {
 }
 
 fn changed(p: *Page, n: *dom.Node) void {
-    p.doc.markStyle(n.parent orelse n);
+    @import("dom_flags.zig").markSubtreeLayoutDirty(n);
+    @import("dom_flags.zig").touchStateScoped(p.doc, n);
+    p.list_dirty = true;
     web.simpleEvent(p, n, "input");
     web.simpleEvent(p, n, "change");
 }
@@ -279,8 +282,12 @@ pub fn uncheckGroup(root: *dom.Node, n: *dom.Node) void {
         if (x.attr("name")) |v| if (std.mem.eql(u8, v, name)) {
             const kind = x.attr("type") orelse "";
             if (std.ascii.eqlIgnoreCase(kind, "radio")) {
-                if (isChecked(x)) x.doc.markStyle(x.parent orelse x);
+                const was_checked = isChecked(x);
                 x.checked = false;
+                if (was_checked) {
+                    @import("dom_flags.zig").markSubtreeLayoutDirty(x);
+                    @import("dom_flags.zig").touchStateScoped(x.doc, x);
+                }
             }
         };
     }

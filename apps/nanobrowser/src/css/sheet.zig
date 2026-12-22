@@ -132,6 +132,7 @@ pub const Sheet = struct {
     /// host may set it.
     media: ?*const media.List = null,
     base_url: []const u8 = "",
+    source: []const u8 = "",
 
     pub fn active(s: *const Sheet, v: media.Viewport) bool {
         const m = s.media orelse return true;

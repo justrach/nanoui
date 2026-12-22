@@ -2,6 +2,7 @@
 //! and JSON object initialization. JSON.stringify lives in `b_json_stringify.zig`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vm_mod = @import("vm.zig");
 const Vm = vm_mod.Vm;
 const Error = vm_mod.Error;
@@ -11,6 +12,7 @@ const PropKey = u.PropKey;
 const Object = u.Object;
 const PropFlags = u.PropFlags;
 const objmod = @import("object.zig");
+const shape_mod = @import("shape.zig");
 const props = @import("props.zig");
 const conv = @import("conv.zig");
 const str = @import("string.zig");
@@ -25,6 +27,10 @@ const Parser = struct {
     s: []const u8,
     i: usize = 0,
     buf: std.ArrayList(u8) = .empty,
+
+    inline fn transIdx(sh: *const shape_mod.Shape, b0: u8, b1: u8, b2: u8) usize {
+        return (((@intFromPtr(sh) >> 4) ^ (@intFromPtr(sh) >> 12)) ^ (@as(usize, b0) *% 131) ^ (@as(usize, b1) *% 37) ^ (@as(usize, b2) *% 17)) & 127;
+    }
 
     fn ws(p: *Parser) void {
         while (p.i < p.s.len) : (p.i += 1) {
@@ -43,7 +49,6 @@ const Parser = struct {
     }
 
     fn value(p: *Parser) Error!Value {
-        try p.vm.checkNativeStack();
         p.ws();
         if (p.i >= p.s.len) return p.fail();
         switch (p.s[p.i]) {
@@ -114,15 +119,56 @@ const Parser = struct {
         const s = p.s;
         p.i += 1;
         const start = p.i;
+        var ascii = true;
+        if (comptime builtin.cpu.arch.endian() == .little) {
+            const ones: u64 = 0x0101_0101_0101_0101;
+            const highs: u64 = 0x8080_8080_8080_8080;
+            const qm: u64 = ones * '"';
+            const bm: u64 = ones * '\\';
+            const c20: u64 = ones * 0x20;
+            while (p.i + 8 <= s.len) {
+                const w = @as(*align(1) const u64, @ptrCast(s.ptr + p.i)).*;
+                const qx = w ^ qm;
+                const bx = w ^ bm;
+                const spec = ((w -% c20) & ~w & highs) | ((qx -% ones) & ~qx & highs) | ((bx -% ones) & ~bx & highs);
+                if (spec != 0) {
+                    const off = @ctz(spec) >> 3;
+                    const prefix_mask = (@as(u64, 1) << @intCast(off * 8)) -% 1;
+                    if ((w & highs & prefix_mask) != 0) ascii = false;
+                    p.i += off;
+                    break;
+                }
+                if ((w & highs) != 0) ascii = false;
+                p.i += 8;
+            }
+        }
         while (p.i < s.len) : (p.i += 1) {
             const c = s[p.i];
             if (c == '"') {
                 const t = s[start..p.i];
                 p.i += 1;
-                return if (intern_short and t.len <= 64) try str.intern(p.vm, t) else try str.fromUtf8(p.vm, t);
+                if (ascii and !intern_short) {
+                    if (t.len == 0) return p.vm.empty;
+                    if (t.len == 1) return p.vm.char_strs[t[0]];
+                    if (t.len > str.max_length) return p.vm.throwError(.RangeError, "Invalid string length");
+                    if (t.len <= str.inline_bytes) {
+                        const out_s = try str.allocSlabOnly(p.vm, true, undefined, t.len, t.len);
+                        @memcpy(out_s.inline_buf[0..t.len], t);
+                        out_s.ptr = &out_s.inline_buf;
+                        return out_s;
+                    }
+                    const copy = try p.vm.gpa.dupe(u8, t);
+                    errdefer p.vm.gpa.free(copy);
+                    const out_s = try str.allocHeap(p.vm, true, copy.ptr, t.len, t.len);
+                    out_s.owns = true;
+                    return out_s;
+                }
+                if (intern_short and t.len <= 64) return if (ascii) try str.internAscii(p.vm, t) else try str.intern(p.vm, t);
+                return try str.fromUtf8(p.vm, t);
             }
             if (c == '\\') break;
             if (c < 0x20) return p.fail();
+            if (c >= 0x80) ascii = false;
         }
         p.buf.clearRetainingCapacity();
         const gpa = p.vm.gpa;
@@ -175,6 +221,7 @@ const Parser = struct {
     }
 
     fn array(p: *Parser) Error!Value {
+        try p.vm.checkNativeStack();
         p.i += 1;
         const a = try objmod.newArray(p.vm, &.{});
         p.ws();
@@ -199,6 +246,7 @@ const Parser = struct {
     }
 
     fn object(p: *Parser) Error!Value {
+        try p.vm.checkNativeStack();
         p.i += 1;
         const o = try objmod.newPlain(p.vm);
         p.ws();
@@ -209,7 +257,15 @@ const Parser = struct {
         while (true) {
             p.ws();
             if (p.i >= p.s.len or p.s[p.i] != '"') return p.fail();
-            if (o.shape.single) |next| if (next.all_plain_str and next.count < 512) {
+            var cand_next = o.shape.single;
+            if (cand_next == null and p.i + 3 < p.s.len) {
+                const b0 = p.s[p.i + 1];
+                const b1: u8 = if (b0 == '"') 0 else p.s[p.i + 2];
+                const b2: u8 = if (b0 == '"' or b1 == '"') 0 else p.s[p.i + 3];
+                const ts = p.vm.json_trans[Parser.transIdx(o.shape, b0, b1, b2)];
+                if (ts.from == o.shape) cand_next = ts.next;
+            }
+            if (cand_next) |next| if (next.all_plain_str and next.count < 4096) {
                 const ks = next.key.atom();
                 const klen = ks.byte_len;
                 if (ks.is_ascii and !ks.is_rope and p.i + 1 + klen < p.s.len and p.s[p.i + 1 + klen] == '"') {
@@ -251,8 +307,20 @@ const Parser = struct {
             if (p.i >= p.s.len or p.s[p.i] != ':') return p.fail();
             p.i += 1;
             const v = try p.value();
-            if (!k.isIndex() and !o.shape.is_dict and o.shape.count < 512 and o.shape.find(k) == null) {
+            if (!k.isIndex() and !o.shape.is_dict and o.shape.count < 4096 and o.shape.find(k) == null) {
+                const prev_shape = o.shape;
                 try props.addProp(p.vm, o, k, v, PropFlags.all);
+                if (o.shape.all_plain_str and k.isAtom()) {
+                    const ks = k.atom();
+                    if (ks.is_ascii and !ks.is_rope) {
+                        const klen = ks.byte_len;
+                        const kb = ks.ptr[0..klen];
+                        const b0: u8 = if (klen >= 1) kb[0] else '"';
+                        const b1: u8 = if (klen >= 2) kb[1] else if (klen == 1) '"' else 0;
+                        const b2: u8 = if (klen >= 3) kb[2] else if (klen == 2) '"' else 0;
+                        p.vm.json_trans[Parser.transIdx(prev_shape, b0, b1, b2)] = .{ .from = prev_shape, .next = o.shape };
+                    }
+                }
             } else {
                 try props.defineData(p.vm, o, k, v, PropFlags.all);
             }

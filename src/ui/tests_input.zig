@@ -271,3 +271,13 @@ test "a one-shot requestClose survives the rebuild it asked for" {
     try testing.expect(s.builds >= 2);
     try testing.expect(t.ctx.close_request);
 }
+
+test "title_bar_insets is cleared at the start of a frame" {
+    var s: CloseOnce = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, CloseOnce.view), .{});
+    defer t.deinit();
+    t.ctx.title_bar_insets = .{ .right = 138, .top = 32 };
+    t.frame();
+    try testing.expectEqual(ui.Edges{}, t.ctx.title_bar_insets);
+}

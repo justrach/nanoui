@@ -23,30 +23,78 @@ fn inLightDocument(root: *const Node) bool {
 const SubjectFilter = struct {
     active: bool = false,
     req_tag: ?[]const u8 = null,
+    tag_bits: u64 = 0,
     class_bits: u64 = 0,
     attr_bits: u64 = 0,
+    any_tag_mask: u64 = 0,
+    any_class_mask: u64 = 0,
+    any_attr_mask: u64 = 0,
 
     fn fromList(root: *const Node, list: []const selectors.Selector) SubjectFilter {
         var sf: SubjectFilter = .{};
-        if (list.len != 1 or root.doc.quirks) return sf;
-        const s = &list[0];
-        if (s.pseudo != .none or s.compounds.len == 0) return sf;
-        const subj = &s.compounds[s.compounds.len - 1];
-        for (subj.simples) |*sim| switch (sim.*) {
-            .tag => |t| {
-                sf.req_tag = t;
-                sf.active = true;
-            },
-            .class => |c| {
-                sf.class_bits |= perf.classBit(c);
-                sf.active = true;
-            },
-            .attr => |a| {
-                sf.attr_bits |= perf.attrBit(a.lower);
-                sf.active = true;
-            },
-            else => {},
-        };
+        if (root.doc.quirks or list.len == 0 or list.len > 8) return sf;
+        if (list.len == 1) {
+            const s = &list[0];
+            if (s.pseudo != .none or s.compounds.len == 0) return sf;
+            const subj = &s.compounds[s.compounds.len - 1];
+            for (subj.simples) |*sim| switch (sim.*) {
+                .tag => |t| {
+                    sf.req_tag = t;
+                    sf.tag_bits |= perf.attrBit(t);
+                    sf.active = true;
+                },
+                .class => |c| {
+                    sf.class_bits |= perf.classBit(c);
+                    sf.active = true;
+                },
+                .attr => |a| {
+                    sf.attr_bits |= perf.attrBit(a.lower);
+                    sf.active = true;
+                },
+                else => {},
+            };
+            return sf;
+        }
+        var u_tags: u64 = 0;
+        var u_cls: u64 = 0;
+        var u_att: u64 = 0;
+        var all_tag = true;
+        var all_cls = true;
+        var all_att = true;
+        for (list) |*s| {
+            if (s.pseudo != .none or s.compounds.len == 0) return sf;
+            const subj = &s.compounds[s.compounds.len - 1];
+            var b_tag: u64 = 0;
+            var b_cls: u64 = 0;
+            var b_att: u64 = 0;
+            for (subj.simples) |*sim| switch (sim.*) {
+                .tag => |t| if (b_tag == 0) {
+                    b_tag = perf.attrBit(t);
+                },
+                .class => |c| if (b_cls == 0) {
+                    b_cls = perf.classBit(c);
+                },
+                .attr => |a| if (b_att == 0) {
+                    b_att = perf.attrBit(a.lower);
+                },
+                else => {},
+            };
+            if (b_tag == 0) all_tag = false else u_tags |= b_tag;
+            if (b_cls == 0) all_cls = false else u_cls |= b_cls;
+            if (b_att == 0) all_att = false else u_att |= b_att;
+        }
+        if (all_tag and u_tags != 0) {
+            sf.any_tag_mask = u_tags;
+            sf.active = true;
+        }
+        if (all_cls and u_cls != 0) {
+            sf.any_class_mask = u_cls;
+            sf.active = true;
+        }
+        if (all_att and u_att != 0) {
+            sf.any_attr_mask = u_att;
+            sf.active = true;
+        }
         return sf;
     }
 
@@ -54,6 +102,9 @@ const SubjectFilter = struct {
         if (!sf.active) return true;
         if ((n.class_filter & sf.class_bits) != sf.class_bits) return false;
         if ((n.attr_filter & sf.attr_bits) != sf.attr_bits) return false;
+        if (sf.any_class_mask != 0 and (n.class_filter & sf.any_class_mask) == 0) return false;
+        if (sf.any_attr_mask != 0 and (n.attr_filter & sf.any_attr_mask) == 0) return false;
+        if (sf.any_tag_mask != 0 and (perf.attrBit(n.tag) & sf.any_tag_mask) == 0) return false;
         if (sf.req_tag) |t| if (!fastTagMatches(t, n)) return false;
         return true;
     }
@@ -62,21 +113,33 @@ const SubjectFilter = struct {
         if (!sf.active) return true;
         if ((n.subtree_class_bloom & sf.class_bits) != sf.class_bits) return false;
         if ((n.subtree_attr_bloom & sf.attr_bits) != sf.attr_bits) return false;
+        if ((n.subtree_tag_bloom & sf.tag_bits) != sf.tag_bits) return false;
+        if (sf.any_tag_mask != 0 and (n.subtree_tag_bloom & sf.any_tag_mask) == 0) return false;
+        if (sf.any_class_mask != 0 and (n.subtree_class_bloom & sf.any_class_mask) == 0) return false;
+        if (sf.any_attr_mask != 0 and (n.subtree_attr_bloom & sf.any_attr_mask) == 0) return false;
         return true;
     }
 };
+
+const invalid_sel_len: u32 = std.math.maxInt(u32);
 
 fn parse(doc: *dom.Document, arena: Allocator, trimmed: []const u8) Error![]const selectors.Selector {
     if (trimmed.len > 0 and trimmed.len <= 256) {
         const idx = std.hash.Fnv1a_32.hash(trimmed) & 127;
         if (doc.sel_cache_ptrs[idx]) |ptr| {
             if (std.mem.eql(u8, doc.sel_cache_keys[idx], trimmed)) {
+                if (doc.sel_cache_lens[idx] == invalid_sel_len) return error.InvalidSelector;
                 const p: [*]const selectors.Selector = @ptrCast(@alignCast(ptr));
                 return p[0..doc.sel_cache_lens[idx]];
             }
         }
         const key_copy = try doc.arena.dupe(u8, trimmed);
-        const list = (try selectors.parseText(doc.arena, key_copy)) orelse return error.InvalidSelector;
+        const list = (try selectors.parseText(doc.arena, key_copy)) orelse {
+            doc.sel_cache_keys[idx] = key_copy;
+            doc.sel_cache_ptrs[idx] = key_copy.ptr;
+            doc.sel_cache_lens[idx] = invalid_sel_len;
+            return error.InvalidSelector;
+        };
         doc.sel_cache_keys[idx] = key_copy;
         doc.sel_cache_ptrs[idx] = list.ptr;
         doc.sel_cache_lens[idx] = @intCast(list.len);
@@ -87,7 +150,7 @@ fn parse(doc: *dom.Document, arena: Allocator, trimmed: []const u8) Error![]cons
 }
 
 const TagClass = struct { tag: []const u8, cls: []const u8 };
-const AttrFast = struct { tag: ?[]const u8, attr: []const u8, val: ?[]const u8, attr_bit: u64, ci_html: bool };
+const AttrFast = struct { tag: ?[]const u8, attr: []const u8, val: ?[]const u8, tag_bit: u64, attr_bit: u64, ci_html: bool };
 
 fn parseTagClass(trimmed: []const u8) ?TagClass {
     const dot = std.mem.indexOfScalar(u8, trimmed, '.') orelse return null;
@@ -108,9 +171,10 @@ fn parseAttrFast(trimmed: []const u8) ?AttrFast {
     const inner = std.mem.trim(u8, trimmed[lb + 1 .. trimmed.len - 1], " \t\r\n\x0c");
     if (inner.len == 0) return null;
     const eq = std.mem.indexOfScalar(u8, inner, '=');
+    const tag_bit: u64 = if (tag) |t| perf.attrBit(t) else 0;
     if (eq == null) {
         if (!isPlainLowerIdent(inner)) return null;
-        return .{ .tag = tag, .attr = inner, .val = null, .attr_bit = perf.attrBit(inner), .ci_html = false };
+        return .{ .tag = tag, .attr = inner, .val = null, .tag_bit = tag_bit, .attr_bit = perf.attrBit(inner), .ci_html = false };
     }
     const eq_i = eq.?;
     const aname = std.mem.trimEnd(u8, inner[0..eq_i], " \t\r\n\x0c");
@@ -127,7 +191,7 @@ fn parseAttrFast(trimmed: []const u8) ?AttrFast {
         if (!isPlainIdent(rhs)) return null;
         val = rhs;
     }
-    return .{ .tag = tag, .attr = aname, .val = val, .attr_bit = perf.attrBit(aname), .ci_html = match.isCiHtmlAttr(aname) };
+    return .{ .tag = tag, .attr = aname, .val = val, .tag_bit = tag_bit, .attr_bit = perf.attrBit(aname), .ci_html = match.isCiHtmlAttr(aname) };
 }
 
 inline fn fastAttrMatches(af: AttrFast, el: *const Node) bool {
@@ -259,10 +323,11 @@ pub fn querySelector(root: *Node, selector: []const u8, arena: Allocator) Error!
         }
         if (parseTagClass(trimmed)) |tc| {
             const bit = perf.classBit(tc.cls);
-            if ((root.subtree_class_bloom & bit) == 0) return null;
+            const tag_bit = perf.attrBit(tc.tag);
+            if ((root.subtree_class_bloom & bit) == 0 or (root.subtree_tag_bloom & tag_bit) == 0) return null;
             var at = root.first_child;
             while (at) |n| {
-                if ((n.subtree_class_bloom & bit) == 0) {
+                if ((n.subtree_class_bloom & bit) == 0 or (n.subtree_tag_bloom & tag_bit) == 0) {
                     at = n.nextSkippingChildren(root);
                     continue;
                 }
@@ -272,10 +337,10 @@ pub fn querySelector(root: *Node, selector: []const u8, arena: Allocator) Error!
             return null;
         }
         if (parseAttrFast(trimmed)) |af| {
-            if ((root.subtree_attr_bloom & af.attr_bit) == 0) return null;
+            if ((root.subtree_attr_bloom & af.attr_bit) == 0 or (af.tag_bit != 0 and (root.subtree_tag_bloom & af.tag_bit) == 0)) return null;
             var at = root.first_child;
             while (at) |n| {
-                if ((n.subtree_attr_bloom & af.attr_bit) == 0) {
+                if ((n.subtree_attr_bloom & af.attr_bit) == 0 or (af.tag_bit != 0 and (n.subtree_tag_bloom & af.tag_bit) == 0)) {
                     at = n.nextSkippingChildren(root);
                     continue;
                 }
@@ -286,9 +351,16 @@ pub fn querySelector(root: *Node, selector: []const u8, arena: Allocator) Error!
         }
     }
     if (isPlainLowerIdent(trimmed)) {
+        const tag_bit = perf.attrBit(trimmed);
+        if ((root.subtree_tag_bloom & tag_bit) == 0) return null;
         var at = root.first_child;
-        while (at) |n| : (at = n.nextInTree(root)) {
+        while (at) |n| {
+            if ((n.subtree_tag_bloom & tag_bit) == 0) {
+                at = n.nextSkippingChildren(root);
+                continue;
+            }
             if (n.kind == .element and fastTagMatches(trimmed, n)) return n;
+            at = n.nextInTree(root);
         }
         return null;
     }
@@ -337,10 +409,11 @@ pub fn querySelectorAll(root: *Node, selector: []const u8, arena: Allocator, out
         }
         if (parseTagClass(trimmed)) |tc| {
             const bit = perf.classBit(tc.cls);
-            if ((root.subtree_class_bloom & bit) == 0) return;
+            const tag_bit = perf.attrBit(tc.tag);
+            if ((root.subtree_class_bloom & bit) == 0 or (root.subtree_tag_bloom & tag_bit) == 0) return;
             var at = root.first_child;
             while (at) |n| {
-                if ((n.subtree_class_bloom & bit) == 0) {
+                if ((n.subtree_class_bloom & bit) == 0 or (n.subtree_tag_bloom & tag_bit) == 0) {
                     at = n.nextSkippingChildren(root);
                     continue;
                 }
@@ -350,10 +423,10 @@ pub fn querySelectorAll(root: *Node, selector: []const u8, arena: Allocator, out
             return;
         }
         if (parseAttrFast(trimmed)) |af| {
-            if ((root.subtree_attr_bloom & af.attr_bit) == 0) return;
+            if ((root.subtree_attr_bloom & af.attr_bit) == 0 or (af.tag_bit != 0 and (root.subtree_tag_bloom & af.tag_bit) == 0)) return;
             var at = root.first_child;
             while (at) |n| {
-                if ((n.subtree_attr_bloom & af.attr_bit) == 0) {
+                if ((n.subtree_attr_bloom & af.attr_bit) == 0 or (af.tag_bit != 0 and (n.subtree_tag_bloom & af.tag_bit) == 0)) {
                     at = n.nextSkippingChildren(root);
                     continue;
                 }
@@ -364,9 +437,16 @@ pub fn querySelectorAll(root: *Node, selector: []const u8, arena: Allocator, out
         }
     }
     if (isPlainLowerIdent(trimmed)) {
+        const tag_bit = perf.attrBit(trimmed);
+        if ((root.subtree_tag_bloom & tag_bit) == 0) return;
         var at = root.first_child;
-        while (at) |n| : (at = n.nextInTree(root)) {
+        while (at) |n| {
+            if ((n.subtree_tag_bloom & tag_bit) == 0) {
+                at = n.nextSkippingChildren(root);
+                continue;
+            }
             if (n.kind == .element and fastTagMatches(trimmed, n)) try out.append(arena, n);
+            at = n.nextInTree(root);
         }
         return;
     }

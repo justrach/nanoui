@@ -10,6 +10,7 @@
 //!     }
 const std = @import("std");
 const builtin = @import("builtin");
+pub const host_contract = @import("host_contract.zig");
 
 // Zig 0.17.0 and 0.17.1's std can't build for iOS as they ship (`tools/ios/zig-lib.sh`).
 comptime {
@@ -106,6 +107,18 @@ pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
+comptime {
+    if (builtin.os.tag != .wasi) {
+        const host: host_contract.Host = switch (builtin.os.tag) {
+            .macos => .macos,
+            .ios => .ios,
+            .windows => .windows,
+            .linux => if (is_android) .android else .linux,
+            else => unreachable,
+        };
+        host_contract.checkHost(plat.app.App, plat.app.Options, host);
+    }
+}
 /// Foreground state reported by the iOS and Android App options.
 pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
@@ -137,6 +150,7 @@ pub const PageDownload = @import("window_types.zig").PageDownload;
 pub const PageNavigationDecision = @import("window_types.zig").PageNavigationDecision;
 pub const PageNavigationRequest = @import("window_types.zig").PageNavigationRequest;
 pub const PageNavigationPolicy = @import("window_types.zig").PageNavigationPolicy;
+pub const PageIpcPolicy = @import("window_types.zig").PageIpcPolicy;
 /// How high a window stacks (`WindowOptions.level`, `Window.setLevel`).
 pub const WindowLevel = @import("window_types.zig").Level;
 /// A connected screen (`App.screens`), the About panel's options
@@ -231,6 +245,8 @@ test {
     // `shell.openUrlResult`'s answer, handed over once.
     _ = @import("open_url.zig");
     _ = @import("mobile_activity.zig");
+    // Linux's and Windows' launch URLs (hostile ones too) and app activity.
+    _ = @import("app_hooks.zig");
     _ = @import("document_read_model.zig");
     // Hot reloading's parts that need no program to reload.
     _ = @import("hot/object.zig");
@@ -251,25 +267,31 @@ test {
     if (builtin.os.tag != .ios) _ = @import("windows/automation_model.zig");
     // The Linux tray's menu tree and its pixels, platform-free too.
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
+    // Linux global shortcuts: the session's path, X11 keysyms, portal triggers.
+    _ = @import("linux/global_shortcuts_model.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
     // An HDR output's display info, worked out on any host.
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.
     _ = @import("linux/renderer.zig");
+    // Linux widget-style windows (above, every workspace, click-through):
+    // what each toolkit and session is asked, platform-free.
+    _ = @import("linux/widget_model.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
     _ = @import("android/ui_jobs.zig");
     _ = @import("android/lifecycle_model.zig");
     _ = @import("android/share_text_model.zig");
     _ = @import("android/ime_sync_model.zig");
+    _ = @import("android/glyphs_model.zig");
     _ = @import("android/ime_mode.zig");
     _ = @import("android/access_text.zig");
     _ = @import("ui/access_selection.zig");
     _ = @import("ui/text_services.zig");
     _ = @import("ios/access_model.zig");
     if (is_android) {
-        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/window_timer.zig"), @import("android/document_read.zig"), @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig") }) |m| std.testing.refAllDecls(m);
+        inline for (.{ plat.app, plat.window, plat.dialog, plat.desktop, plat.fdwatch, @import("android/window_timer.zig"), @import("android/document_read.zig"), @import("android/surface.zig"), @import("android/keys.zig"), @import("android/touch.zig"), @import("android/activity.zig"), @import("android/bars.zig"), @import("android/access.zig"), @import("android/egl.zig"), @import("android/jni.zig"), @import("android/glyphs.zig") }) |m| std.testing.refAllDecls(m);
         inline for (.{ plat.app.App, plat.window.Window, plat.desktop.clipboard, plat.desktop.shell, @import("android/surface.zig").Surface }) |T| std.testing.refAllDecls(T);
         return;
     }
@@ -319,6 +341,10 @@ test {
             _ = @import("windows/tests_webview2_download_unit.zig");
             _ = @import("windows/tests_webview2_drop.zig");
             _ = @import("windows/tests_webview2_drop_unit.zig");
+            _ = @import("page_file_drag.zig");
+            _ = @import("page_webview2_file_drag.zig");
+            _ = @import("page_webview2_file_drag_ole.zig");
+            _ = @import("windows/tests_webview2_frame.zig");
             _ = @import("windows/app.zig");
             // The notification area's icon: the shell calls and the popup.
             std.testing.refAllDecls(@import("windows/tray.zig").Tray);
@@ -326,6 +352,7 @@ test {
             // File drops: path/URL conversion and one HDROP as one event.
             _ = @import("windows/drop_files.zig");
             _ = @import("windows/tests_drop_files.zig");
+            _ = @import("windows/tests_clipboard.zig");
             // The input method: its own tests, and the file itself for the
             // decode/mapping units.
             _ = @import("windows/ime.zig");
@@ -338,14 +365,34 @@ test {
             _ = @import("windows/tests_task_dialog.zig");
             _ = @import("windows/automation.zig");
             _ = @import("windows/tests_automation.zig");
+            _ = @import("windows/tests_automation_caret.zig");
+            _ = @import("windows/tests_automation_spelling.zig");
+            _ = @import("windows/tests_automation_runs.zig");
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        // `on_open_urls` from the launch, `on_active` from the windows' focus.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
+        // Above, every desktop, click-through: read back from the X server.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
+        _ = @import("windows/caption_pixels.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
+        _ = @import("windows/clipboard_image.zig");
+        _ = @import("ui/clipboard.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_clipboard.zig");
         // A tray on a private session bus, when the suite has one.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_tray.zig");
+        // X11 grabs: collisions, once per press, release on teardown (Xvfb in CI).
+        if (builtin.os.tag == .linux) _ = @import("linux/global_shortcuts.zig");
+        // Wayland GlobalShortcuts portal: a D-Bus fixture answers CreateSession
+        // and BindShortcuts and emits Activated; GNOME's portal is introspected.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_global_shortcuts_portal.zig");
         // A page in WebKitGTK, end to end, where one is installed.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page.zig");
+        if (builtin.os.tag == .linux) _ = @import("page_file_drag.zig");
+        if (builtin.os.tag == .linux) _ = @import("page_webkitgtk_file_drag.zig");
         // `PageOptions.download` in WebKitGTK, end to end.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
@@ -374,6 +421,7 @@ test {
     _ = @import("apple_window_timer.zig");
     _ = @import("tests_mac_keys.zig");
     _ = @import("tests_mac_layout.zig");
+    _ = @import("tests_mac_spin.zig");
     _ = @import("tests_mac_a11y.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");
@@ -393,4 +441,5 @@ test {
 
 test {
     if (builtin.os.tag == .macos) _ = @import("page_webkit_file_drag.zig");
+    if (builtin.os.tag == .macos) _ = @import("page_file_drag.zig");
 }

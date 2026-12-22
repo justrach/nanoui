@@ -27,11 +27,13 @@ pub fn throwTdzKey(vm: *Vm, key: PropKey) Error {
 }
 
 fn fillGlobal(vm: *Vm, ic: *bc.IC, holder: *Object, slot: u32) void {
+    if (vm.global_lex.shape.is_dict or vm.global_obj.shape.is_dict) return;
     ic.shape = vm.global_lex.shape;
     ic.holder_shape = vm.global_obj.shape;
     ic.holder = holder;
     ic.slot = slot;
     ic.epoch = vm.proto_epoch;
+    ic.fast_own_data = false;
 }
 
 /// Reads a global. typeof uses getGlobalOrUndefined instead, which never throws for a missing name.
@@ -48,6 +50,41 @@ pub fn getGlobal(vm: *Vm, ic: *bc.IC) Error!Value {
         if (!g.shape.flagsAt(slot).accessor) {
             fillGlobal(vm, ic, g, slot);
             return g.slots[slot];
+        }
+        return props.callGetter(vm, g.slots[slot], g.value());
+    }
+    if (!g.shape.is_dict and !ic.key.isIndex()) {
+        var cur = g.shape.proto;
+        var named_obj: ?*Object = null;
+        var clean_walk = true;
+        while (cur) |h| : (cur = h.shape.proto) {
+            if (h.flags.exotic) {
+                if (h.class == .host_exotic and h.payload.hooks.proto_wins_over_named) {
+                    if (named_obj == null) named_obj = h;
+                } else {
+                    clean_walk = false;
+                    break;
+                }
+            }
+            if (h.class == .array and ic.key.eql(vm.k.length)) {
+                clean_walk = false;
+                break;
+            }
+            if (h.flags.lazy_fn) try props.touchLazy(vm, h, ic.key);
+            h.flags.is_proto = true;
+            if (h.shape.find(ic.key)) |slot| {
+                if (h.shape.flagsAt(slot).accessor) {
+                    return props.callGetter(vm, h.slots[slot], g.value());
+                }
+                if (!h.shape.is_dict) fillGlobal(vm, ic, h, slot);
+                return h.slots[slot];
+            }
+        }
+        if (clean_walk) {
+            if (named_obj) |no| {
+                if (try @import("props_exotic.zig").get(vm, no, ic.key, g.value())) |v| return v;
+            }
+            return notDefined(vm, ic.key);
         }
     }
     if (!try props.has(vm, g, ic.key)) return notDefined(vm, ic.key);
@@ -71,6 +108,7 @@ pub fn putGlobal(vm: *Vm, ic: *bc.IC, v: Value, strict: bool) Error!void {
         if (!lex.shape.flagsAt(slot).writable) return vm.throwError(.TypeError, "Assignment to constant variable.");
         lex.slots[slot] = v;
         fillGlobal(vm, ic, lex, slot);
+        if (!lex.shape.is_dict and !vm.global_obj.shape.is_dict) ic.fast_own_data = true;
         return;
     }
     const g = vm.global_obj;
@@ -79,6 +117,7 @@ pub fn putGlobal(vm: *Vm, ic: *bc.IC, v: Value, strict: bool) Error!void {
         if (f.writable and !f.accessor) {
             g.slots[slot] = v;
             fillGlobal(vm, ic, g, slot);
+            if (!lex.shape.is_dict and !g.shape.is_dict) ic.fast_own_data = true;
             return;
         }
     } else if (strict and !try props.has(vm, g, ic.key)) {

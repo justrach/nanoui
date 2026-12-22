@@ -14,7 +14,7 @@ const main = @import("main.zig");
 const scenes = @import("scenes.zig");
 
 /// What Clay's measure function reads: nanoui's text system.
-const TextSystem = @FieldType(ui.Tester, "text");
+const TextSystem = @typeInfo(@FieldType(ui.Tester, "text")).pointer.child;
 var text_system: *TextSystem = undefined;
 
 fn measure(s: c.Clay_StringSlice, config: [*c]c.Clay_TextElementConfig, _: ?*anyopaque) callconv(.c) c.Clay_Dimensions {
@@ -108,7 +108,7 @@ fn declare(arena: std.mem.Allocator, scene: scenes.Scene, frame: usize, t: f32) 
             for (first..first + @as(usize, @intFromFloat(main.height)) / 28 + 1) |i| row(arena, i);
             close();
         },
-        .springs, .letters => {},
+        .springs, .letters, .tree => {},
         .dashboard => {
             open(.{ .layout = .{ .sizing = .{ .width = grow(), .height = grow() }, .padding = pad(16, 16), .childGap = 12, .layoutDirection = c.CLAY_TOP_TO_BOTTOM } });
             for (0..3) |r| {
@@ -153,7 +153,7 @@ pub fn run(gpa: std.mem.Allocator, scene: scenes.Scene, frames: usize) !main.Res
         fn v(_: *u8, _: *ui.Context) void {}
     }.v), .{ .width = main.width, .height = main.height, .scale = main.scale });
     defer t.deinit();
-    text_system = &t.text;
+    text_system = t.text;
 
     c.Clay_SetMaxElementCount(16384);
     const size = c.Clay_MinMemorySize();

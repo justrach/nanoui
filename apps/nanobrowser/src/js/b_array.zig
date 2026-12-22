@@ -231,9 +231,13 @@ fn unshift(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.fromUsize(n + args.len);
 }
 
+pub inline fn isDefaultSpecies(vm: *Vm, o: *const Object) bool {
+    return o.class == .array and o.shape == vm.array_root and !vm.protos.array.flags.proto_dirty and !vm.protos.array_ctor.flags.proto_dirty;
+}
+
 /// ArraySpeciesCreate.
 pub fn speciesCreate(vm: *Vm, o: *Object, n: usize) Error!*Object {
-    if (o.class == .array and o.shape == vm.array_root and !vm.protos.array.flags.proto_dirty and !vm.protos.array_ctor.flags.proto_dirty) {
+    if (isDefaultSpecies(vm, o)) {
         return newWithLength(vm, n);
     }
     if (!try isArrayValue(vm, o.value())) return newWithLength(vm, n);
@@ -252,7 +256,7 @@ fn newWithLength(vm: *Vm, n: usize) Error!*Object {
     if (n > std.math.maxInt(u32)) return vm.throwError(.RangeError, "Invalid array length");
     const a = try objmod.newArray(vm, &.{});
     if (n > 0 and n <= 65536) {
-        try objmod.growElems(vm, a, n);
+        if (n > a.elems_cap) try objmod.growElems(vm, a, n);
         @memset(a.elems[0..n], Value.hole);
         a.elems_len = @intCast(n);
     }
@@ -552,11 +556,14 @@ pub fn init(vm: *Vm) Error!void {
     const c = try u.ctor(vm, "Array", 1, arrayCtor, p);
     vm.protos.array_ctor = c;
     try u.method(vm, c, "isArray", 1, isArrayFn);
+    try vm.setPropIntrinsic(c, "isArray", .array_is_array);
     try u.method(vm, c, "of", 0, ofFn);
     try u.method(vm, c, "from", 1, fromFn);
     try u.symGetter(vm, c, vm.sym.species, "get [Symbol.species]", u.returnThis);
     try u.method(vm, p, "push", 1, push);
+    try vm.setPropIntrinsic(p, "push", .array_push);
     try u.method(vm, p, "pop", 0, pop);
+    try vm.setPropIntrinsic(p, "pop", .array_pop);
     try u.method(vm, p, "shift", 0, shift);
     try u.method(vm, p, "unshift", 1, unshift);
     try u.method(vm, p, "slice", 2, slice);

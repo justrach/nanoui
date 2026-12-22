@@ -150,10 +150,10 @@ const svg_classes = std.StaticStringMap(u16).initComptime(.{
 
 /// Tags that are simply HTMLElement: known and with no class of their own.
 const plain_tags = std.StaticStringMap(void).initComptime(.{
-    .{"abbr"},    .{"address"}, .{"article"}, .{"aside"},  .{"b"},       .{"bdi"},  .{"bdo"},    .{"cite"},  .{"code"},  .{"dd"},   .{"dfn"},     .{"dt"},
-    .{"em"},      .{"figcaption"}, .{"figure"}, .{"footer"}, .{"header"}, .{"hgroup"}, .{"i"}, .{"kbd"}, .{"main"}, .{"mark"}, .{"nav"}, .{"noscript"},
-    .{"rp"},      .{"rt"},      .{"ruby"},    .{"s"},      .{"samp"},    .{"search"}, .{"section"}, .{"small"}, .{"strong"}, .{"sub"}, .{"summary"}, .{"sup"},
-    .{"u"},       .{"var"},     .{"wbr"},     .{"center"}, .{"tt"},      .{"big"},  .{"strike"}, .{"nobr"},
+    .{"abbr"}, .{"address"},    .{"article"}, .{"aside"},  .{"b"},      .{"bdi"},    .{"bdo"},     .{"cite"},  .{"code"},   .{"dd"},   .{"dfn"},     .{"dt"},
+    .{"em"},   .{"figcaption"}, .{"figure"},  .{"footer"}, .{"header"}, .{"hgroup"}, .{"i"},       .{"kbd"},   .{"main"},   .{"mark"}, .{"nav"},     .{"noscript"},
+    .{"rp"},   .{"rt"},         .{"ruby"},    .{"s"},      .{"samp"},   .{"search"}, .{"section"}, .{"small"}, .{"strong"}, .{"sub"},  .{"summary"}, .{"sup"},
+    .{"u"},    .{"var"},        .{"wbr"},     .{"center"}, .{"tt"},     .{"big"},    .{"strike"},  .{"nobr"},
 });
 
 pub const Protos = struct {

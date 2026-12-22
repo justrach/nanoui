@@ -553,13 +553,7 @@ fn openURLs(self_obj: objc.Object, _: objc.SEL, _: objc.Object, urls: objc.Objec
     const f = app.options.on_open_urls orelse return;
     var arena: std.heap.ArenaAllocator = .init(app.gpa);
     defer arena.deinit();
-    const n = objc.msg(objc.NSUInteger, urls, "count", .{});
-    const list = arena.allocator().alloc([]const u8, n) catch return;
-    for (list, 0..) |*s, i| {
-        const url = objc.msg(objc.Object, urls, "objectAtIndex:", .{@as(objc.NSUInteger, i)});
-        s.* = arena.allocator().dupe(u8, objc.fromNSString(objc.msg(?objc.Object, url, "absoluteString", .{}))) catch "";
-    }
-    f(app.options.ctx, list);
+    f(app.options.ctx, objc.urlStrings(arena.allocator(), urls) catch return);
 }
 
 fn dockMenu(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) ?objc.Object {

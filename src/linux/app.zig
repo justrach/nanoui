@@ -4,8 +4,10 @@
 //! window: which GTK depends on whether it shows a page (`webkit.zig`).
 const std = @import("std");
 
+const app_hooks = @import("../app_hooks.zig");
 const appearance = @import("appearance.zig");
 const dev = @import("../dev.zig");
+const global_shortcuts = @import("global_shortcuts.zig");
 const gtk = @import("gtk.zig");
 const ipc = @import("../ipc.zig").ipc(window_mod.Window, App);
 const menu_mod = @import("../menu_accel.zig");
@@ -21,9 +23,15 @@ pub const Options = struct {
     name: []const u8 = "nanoui",
     /// Quit when the last window closes.
     quit_on_last_window_closed: bool = true,
-    // The macOS app's hooks, accepted here and not called yet.
+    /// Given to the hooks below.
     ctx: ?*anyopaque = null,
+    /// The URLs the app was launched with (a scheme handler's desktop
+    /// entry runs `app %u`), delivered once, as `run` starts. Only at launch:
+    /// nanoui keeps no single instance, so a second launch is a second
+    /// app with URLs of its own. Paths stay the app's to read.
     on_open_urls: ?*const fn (ctx: ?*anyopaque, urls: []const []const u8) void = null,
+    /// The Mac's Dock reopen: with no single instance and no Dock, nothing
+    /// here is one, so never called.
     on_reopen: ?*const fn (ctx: ?*anyopaque) void = null,
     /// A menu bar app with no Dock icon, on the Mac.
     activation: enum { regular, accessory } = .regular,
@@ -31,7 +39,15 @@ pub const Options = struct {
     /// False vetoes `quit` before it changes state or stops the event loop.
     should_terminate: ?*const fn (ctx: ?*anyopaque) bool = null,
     on_terminate: ?*const fn (ctx: ?*anyopaque) void = null,
+    /// Handoff, Apple's alone: never called here.
     on_continue_activity: ?*const fn (ctx: ?*anyopaque, url: []const u8) void = null,
+    /// The app became active (true: one of its windows, or a dialog GTK
+    /// shows for it in process, has the focus, GTK's `is-active`, where none
+    /// had) or stopped being (none has, or its last window closed). Moving
+    /// between the app's own windows and dialogs changes nothing: they are
+    /// asked once they have all said what changed. With
+    /// `quit_on_last_window_closed`, the last window's closing quits the app
+    /// first, and that `false` is not reported.
     on_active: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// A `.settings` item of the menu (`setMenu`) calls it when its
     /// accelerator is pressed; on the Mac it is the app menu's Settings….
@@ -40,6 +56,16 @@ pub const Options = struct {
 
 /// GTK 4's main loop, while it runs.
 var main_loop: ?*anyopaque = null;
+
+/// The app whose windows were made last: dialogs, which have no app of
+/// their own, tell it when their focus changes (`noticeActive`).
+var watched: ?*App = null;
+
+/// A dialog's focus changed, or a dialog answered: the app asks whether it
+/// is still active (`Options.on_active`).
+pub fn noticeActive() void {
+    if (watched) |app| app.activeNoticed();
+}
 
 pub const App = struct {
     gpa: std.mem.Allocator,
@@ -50,6 +76,12 @@ pub const App = struct {
     main_menu: ?*menu_mod.Menu = null,
     /// Icons published on the session bus (`newTray`), destroyed with the app.
     trays: std.ArrayList(*tray_mod.Tray) = .empty,
+    /// System-wide shortcuts, and the session's way of making them.
+    global_shortcuts: global_shortcuts.Registry = .{},
+    shortcut_session: global_shortcuts.Session = .none,
+    /// The thread that created the app: global shortcuts are made and
+    /// released only there.
+    main_thread: ?std.Thread.Id = null,
     flags: dev.Flags = .{},
     /// The services pages call (`bind`) and the events they listen for.
     services: std.StringHashMapUnmanaged(ipc.Service) = .empty,
@@ -59,6 +91,13 @@ pub const App = struct {
     /// The WebKitWebContext every page shares, and 6.0's network session.
     web_context: ?*anyopaque = null,
     web_session: ?*anyopaque = null,
+    /// The command line's URLs, for `on_open_urls`; delivered once, as
+    /// `run` starts.
+    launch_urls: [][]u8 = &.{},
+    /// Whether the app is active, as its windows last said (`on_active`),
+    /// and the idle source that will ask them again, while one waits.
+    active: app_hooks.Active = .{},
+    active_source: c_uint = 0,
     /// A run that needs no display: GTK never starts.
     headless: bool = false,
     /// GTK runs: windows show on a display.
@@ -114,7 +153,11 @@ pub const App = struct {
             .cpu_only = decision.backend == .cpu,
             .set_gsk_cairo = decision.set_gsk_cairo,
             .headless = headless,
+            .shortcut_session = @import("global_shortcuts_model.zig").session(init.environ_map.get("WAYLAND_DISPLAY"), init.environ_map.get("DISPLAY")),
+            .main_thread = std.Thread.getCurrentId(),
+            .launch_urls = app_hooks.urlArgs(gpa, try init.minimal.args.toSlice(init.arena.allocator())) catch &.{},
         };
+        errdefer app_hooks.freeUrls(gpa, self.launch_urls);
         // `kv.standard()` kept between launches, in the app's data
         // directory; never for headless runs (tests, snapshots).
         if (!headless and !flags.hidden) if (@import("desktop.zig").path(gpa, .data, options.name)) |dir| {
@@ -156,10 +199,15 @@ pub const App = struct {
     }
 
     pub fn destroyImpl(self: *App) void {
+        // Closing its windows makes the app inactive; the app is going, and
+        // its hooks are not told.
+        self.options.on_active = null;
+        if (watched == self) watched = null;
         while (self.windows.items.len > 0) self.windows.items[self.windows.items.len - 1].destroyNow();
         self.windows.deinit(self.gpa);
         while (self.trays.items.len > 0) self.trays.items[self.trays.items.len - 1].destroy();
         self.trays.deinit(self.gpa);
+        self.global_shortcuts.deinit(self.gpa);
         if (self.main_menu) |m| m.destroy();
         self.services.deinit(self.gpa);
         self.events.deinit(self.gpa);
@@ -167,6 +215,9 @@ pub const App = struct {
         @import("page_download.zig").sweepOrphans();
         if (self.web_session) |s| gtk.api.g_object_unref(s);
         if (self.web_context) |c| gtk.api.g_object_unref(c);
+        // A wait for the windows' word must not run into a freed app.
+        if (self.active_source != 0) _ = gtk.api.g_source_remove(self.active_source);
+        app_hooks.freeUrls(self.gpa, self.launch_urls);
         self.gpa.destroy(self);
     }
 
@@ -255,6 +306,7 @@ pub const App = struct {
         const w = try Window.create(self, options);
         errdefer w.close();
         try self.windows.append(self.gpa, w);
+        watched = self;
         self.updateChrome();
         return w;
     }
@@ -265,7 +317,37 @@ pub const App = struct {
             break;
         };
         self.updateChrome();
+        // The window that goes may have been the one with the focus.
+        self.activeNoticed();
         if (self.windows.items.len == 0 and self.options.quit_on_last_window_closed and self.running) self.quit();
+    }
+
+    /// A window's or a dialog's `is-active` changed, or a window went. Focus
+    /// moving between two of the app's windows leaves one and enters the
+    /// other apart: the windows are asked once both have, when GLib is idle.
+    pub fn activeNoticed(self: *App) void {
+        if (self.options.on_active == null or self.active_source != 0 or !self.gui) return;
+        self.active_source = gtk.api.g_idle_add(settleActive, self);
+    }
+
+    fn settleActive(data: ?*anyopaque) callconv(.c) c_int {
+        const self: *App = @ptrCast(@alignCast(data));
+        self.active_source = 0;
+        // Any of the process's windows: a message box or a chooser GTK
+        // draws in process is the app's as much as its windows are.
+        const now = self.active.set(gtk.anyToplevelActive()) orelse return 0;
+        if (self.options.on_active) |f| f(self.options.ctx, now);
+        return 0; // G_SOURCE_REMOVE
+    }
+
+    /// The launch's URLs to `on_open_urls`, once.
+    pub fn deliverLaunchUrls(self: *App) void {
+        if (self.launch_urls.len == 0) return;
+        const f = self.options.on_open_urls orelse return;
+        const urls: []const []const u8 = @ptrCast(self.launch_urls);
+        f(self.options.ctx, urls);
+        app_hooks.freeUrls(self.gpa, self.launch_urls);
+        self.launch_urls = &.{};
     }
 
     /// Vote for shared GTK chrome only when all our windows agree.
@@ -298,6 +380,9 @@ pub const App = struct {
         if (self.flags.snapshot) |path| return dev.snapshot(self, path);
         try self.startGtk(false);
         if (self.stopping or !self.gui) return;
+        // Before the loop: a hook that quits stops it before it starts.
+        self.deliverLaunchUrls();
+        if (self.stopping) return;
         // `--nanoui-eval` drives the page rather than waiting on anyone: the
         // loop runs while the web process answers, then the app quits.
         if (self.flags.eval != null) {
@@ -434,14 +519,24 @@ pub const App = struct {
         return true;
     }
 
-    pub const GlobalShortcut = @import("../global_shortcuts_stub.zig").Registration;
-    pub const GlobalShortcutCallback = @import("../global_shortcuts_stub.zig").Callback;
+    pub const GlobalShortcut = global_shortcuts.Registration;
+    pub const GlobalShortcutCallback = global_shortcuts.Callback;
 
-    pub fn registerGlobalShortcut(_: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
-        return @import("../global_shortcuts_stub.zig").registerUnsupported(shortcut, callback);
+    /// Registers a system shortcut, on the main thread: an X11 grab, or the
+    /// GlobalShortcuts portal on Wayland (the person confirms the binding).
+    /// The callback context remains owned by the caller through cancellation
+    /// or app destruction. A collision returns error.ShortcutUnavailable.
+    pub fn registerGlobalShortcut(self: *App, shortcut: ui.Shortcut, callback: GlobalShortcutCallback) !GlobalShortcut {
+        if (self.main_thread != std.Thread.getCurrentId()) return error.WrongThread;
+        if (self.headless or self.flags.hidden or self.stopping) return error.GlobalShortcutsUnavailable;
+        // A portal bind waits on the person; a quit meanwhile ends the wait.
+        self.global_shortcuts.portal.quitting = &self.stopping;
+        return self.global_shortcuts.register(self.gpa, self.shortcut_session, shortcut, callback);
     }
 
-    pub fn unregisterGlobalShortcut(_: *App, registration: GlobalShortcut) !void {
-        return @import("../global_shortcuts_stub.zig").unregisterUnsupported(registration);
+    /// Releases the registration on the main thread. Repeated calls are safe.
+    pub fn unregisterGlobalShortcut(self: *App, registration: GlobalShortcut) !void {
+        if (self.main_thread != std.Thread.getCurrentId()) return error.WrongThread;
+        self.global_shortcuts.unregister(registration);
     }
 };

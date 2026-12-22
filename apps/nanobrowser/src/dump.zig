@@ -56,7 +56,7 @@ pub fn eval(p: *Page, source: []const u8) void {
     };
     std.debug.print("eval: {s}\n", .{w.vm.toStringSlice(v) catch "?"});
     const pr = @import("perf_rules.zig");
-    std.debug.print("prof(ms): jstask={d:.1} gc={d:.1} replay={d:.1} style={d:.1}(shared={d}/{d} cand={d} rec={d} has={d} unsh={d}/{d}) layout={d:.1}(runs={d} adopted={d} gen={d:.1} size={d:.1} fin={d:.1}) list={d:.1} svg={d:.1} html={d:.1} query={d:.1} compile={d:.1}({d}) js(calls={d} nat={d}/{d:.1}ms slow={d} ic={d} dis={d} iops={d})\n", .{
+    std.debug.print("prof(ms): jstask={d:.1} gc={d:.1} replay={d:.1} style={d:.1}(shared={d}/{d} cand={d} rec={d} has={d} unsh={d}/{d} r_all={d}) layout={d:.1}(runs={d} adopted={d} gen={d:.1} size={d:.1} fin={d:.1}) list={d:.1} svg={d:.1} html={d:.1} query={d:.1} compile={d:.1}({d}) js(calls={d} nat={d}/{d:.1}ms slow={d} ic={d} dis={d}/{d} iops={d})\n", .{
         @as(f64, @floatFromInt(pr.prof_js_task_ns)) / 1e6,
         @as(f64, @floatFromInt(pr.prof_gc_ns)) / 1e6,
         @as(f64, @floatFromInt(pr.prof_replay_ns)) / 1e6,
@@ -68,6 +68,7 @@ pub fn eval(p: *Page, source: []const u8) void {
         pr.prof_ss_has,
         pr.prof_ss_unshare,
         pr.prof_ss_univ,
+        pr.prof_restyle_all,
         @as(f64, @floatFromInt(pr.prof_layout_ns)) / 1e6,
         pr.prof_layout_runs,
         pr.prof_lay_adopted,
@@ -86,16 +87,18 @@ pub fn eval(p: *Page, source: []const u8) void {
         pr.prof_slow_ops,
         pr.prof_ic_helpers,
         pr.prof_jit_disabled,
+        pr.prof_jit_dis_sync,
         pr.prof_interp_ops,
     });
     std.debug.print("  ic_detail: acc={d} miss_slot={d} prim={d} exotic={d} | ss_rej: style={d} id={d} state={d} val={d} rh={d} tag={d} | ss_miss: gen={d} pstyle={d} cousin={d} key={d}\n  slow_ops:", .{
-        pr.prof_ic_acc, pr.prof_ic_miss_slot, pr.prof_ic_prim, pr.prof_ic_exotic,
-        pr.prof_ss_rej_style, pr.prof_ss_rej_id, pr.prof_ss_rej_state, pr.prof_ss_rej_val, pr.prof_ss_rej_root_host, pr.prof_ss_rej_tag,
-        pr.prof_ss_miss_gen, pr.prof_ss_miss_pstyle, pr.prof_ss_miss_cousin, pr.prof_ss_miss_key,
+        pr.prof_ic_acc,           pr.prof_ic_miss_slot, pr.prof_ic_prim,      pr.prof_ic_exotic,
+        pr.prof_ss_rej_style,     pr.prof_ss_rej_id,    pr.prof_ss_rej_state, pr.prof_ss_rej_val,
+        pr.prof_ss_rej_root_host, pr.prof_ss_rej_tag,   pr.prof_ss_miss_gen,  pr.prof_ss_miss_pstyle,
+        pr.prof_ss_miss_cousin,   pr.prof_ss_miss_key,
     });
     const Op = @import("js/bytecode.zig").Op;
     for (pr.prof_slow_hist, 0..) |cnt, idx| {
-        if (cnt >= 50_000) std.debug.print(" {s}={d}", .{ @tagName(@as(Op, @enumFromInt(idx))), cnt });
+        if (cnt >= 2_000) std.debug.print(" {s}={d}", .{ @tagName(@as(Op, @fromBackingInt(@intCast(idx)))), cnt });
     }
     std.debug.print("\n", .{});
 }

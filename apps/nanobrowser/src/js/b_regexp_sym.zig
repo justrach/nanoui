@@ -15,6 +15,7 @@ const ops = @import("ops.zig");
 const str = @import("string.zig");
 const JSString = str.JSString;
 const calls = @import("interp_call.zig");
+const cb_runner = @import("cb_runner.zig");
 const coroutine = @import("coroutine.zig");
 const re = @import("b_regexp.zig");
 
@@ -54,6 +55,7 @@ pub fn matchFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
         defer if (total > stack_regs.len) vm.gpa.free(regs);
         var pos: usize = 0;
         while (pos <= s.len16) {
+            if (prog.must_consume and pos >= s.len16) break;
             if (!try re.matchAt(vm, prog, s, pos, pf.sticky, regs)) break;
             const a: usize = @intCast(regs[0]);
             const b: usize = @intCast(regs[1]);
@@ -89,16 +91,13 @@ fn matchAllFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const li = try conv.toLength(vm, try props.get(vm, o, vm.k.lastIndex));
     try props.put(vm, m.asObject(), vm.k.lastIndex, Value.fromUsize(li));
     const f = try fs.flat(vm);
-    const data = try vm.gpa.create(objmod.IterData);
+    const data = try vm.heap.allocAux(objmod.IterData);
     data.* = .{
         .target = m,
         .aux = Value.fromString(s),
         .kind = @as(u8, @intFromBool(hasFlag(f, 'g'))) | (@as(u8, @intFromBool(hasFlag(f, 'u') or hasFlag(f, 'v'))) << 1),
     };
-    const it = objmod.create(vm, vm.protos.regexp_string_iter, .regexp_string_iter) catch |e| {
-        vm.gpa.destroy(data);
-        return e;
-    };
+    const it = try objmod.create(vm, vm.protos.regexp_string_iter, .regexp_string_iter);
     it.payload = .{ .iter = data };
     return it.value();
 }
@@ -257,6 +256,100 @@ pub fn replaceFn(vm: *Vm, this: Value, args: []const Value) Error!Value {
                 if (pos > s.len16 or !try re.matchAt(vm, prog, s, pos, pf.sticky, regs)) {
                     o.slots[0] = Value.fromInt(0);
                     break;
+                }
+            }
+            if (next < s.len16) try b.sub(s, next, s.len16);
+            return Value.fromString(try b.finish());
+        } else if (functional and prog.names.len == 0 and prog.ncaps <= 32) {
+            const Span = struct { start: usize, end: usize };
+            const CapPair = struct { a: i32, b: i32 };
+            const ncap = prog.ncaps - 1;
+            var stack_matches: [32]Span = undefined;
+            var extra_matches: std.ArrayList(Span) = .empty;
+            defer extra_matches.deinit(vm.gpa);
+            var stack_cap_pairs: [128]CapPair = undefined;
+            var extra_cap_pairs: std.ArrayList(CapPair) = .empty;
+            defer extra_cap_pairs.deinit(vm.gpa);
+            var match_count: usize = 0;
+
+            while (true) {
+                const m_start: usize = @intCast(regs[0]);
+                const m_end: usize = @intCast(regs[1]);
+                const span: Span = .{ .start = m_start, .end = m_end };
+                if (extra_matches.items.len > 0) {
+                    try extra_matches.append(vm.gpa, span);
+                } else if (match_count < stack_matches.len) {
+                    stack_matches[match_count] = span;
+                } else {
+                    try extra_matches.ensureTotalCapacity(vm.gpa, stack_matches.len * 2);
+                    extra_matches.appendSliceAssumeCapacity(&stack_matches);
+                    extra_matches.appendAssumeCapacity(span);
+                }
+                if (ncap > 0) {
+                    const pair_base = match_count * ncap;
+                    if (extra_cap_pairs.items.len == 0 and pair_base + ncap <= stack_cap_pairs.len) {
+                        for (0..ncap) |ci| {
+                            stack_cap_pairs[pair_base + ci] = .{ .a = regs[(ci + 1) * 2], .b = regs[(ci + 1) * 2 + 1] };
+                        }
+                    } else {
+                        if (extra_cap_pairs.items.len == 0 and pair_base > 0) {
+                            try extra_cap_pairs.ensureTotalCapacity(vm.gpa, pair_base + ncap * 2);
+                            extra_cap_pairs.appendSliceAssumeCapacity(stack_cap_pairs[0..pair_base]);
+                        }
+                        try extra_cap_pairs.ensureUnusedCapacity(vm.gpa, ncap);
+                        for (0..ncap) |ci| {
+                            extra_cap_pairs.appendAssumeCapacity(.{ .a = regs[(ci + 1) * 2], .b = regs[(ci + 1) * 2 + 1] });
+                        }
+                    }
+                }
+                match_count += 1;
+                if (!pf.global) {
+                    if (pf.sticky) o.slots[0] = Value.fromUsize(m_end);
+                    break;
+                }
+                pos = if (m_start == m_end) try advance(s, m_end, full, vm) else m_end;
+                if (pos > s.len16 or !try re.matchAt(vm, prog, s, pos, pf.sticky, regs)) {
+                    o.slots[0] = Value.fromInt(0);
+                    break;
+                }
+            }
+
+            const protect_s = !u.arg(args, 0).isString();
+            if (protect_s) try vm.protect(Value.fromString(s));
+            defer if (protect_s) vm.unprotect(Value.fromString(s));
+
+            var b = str.Builder.init(vm);
+            defer b.deinit();
+            var next: usize = 0;
+            const matches = if (extra_matches.items.len > 0) extra_matches.items else stack_matches[0..match_count];
+            const cap_pairs = if (extra_cap_pairs.items.len > 0) extra_cap_pairs.items else stack_cap_pairs[0 .. match_count * ncap];
+            var cb_args: [35]Value = undefined;
+            const arg_count = 3 + ncap;
+            const closure: ?*Object = if (rv.isObject()) blk: {
+                const rvo = rv.asObject();
+                break :blk if (rvo.class == .closure and !rvo.payload.fp.is_generator and !rvo.payload.fp.is_async) rvo else null;
+            } else null;
+            for (matches, 0..) |m, mi| {
+                cb_args[0] = Value.fromString(try str.substring(vm, s, m.start, m.end));
+                if (ncap > 0) {
+                    const base_p = mi * ncap;
+                    for (0..ncap) |ci| {
+                        const cp = cap_pairs[base_p + ci];
+                        cb_args[1 + ci] = if (cp.a < 0 or cp.b < 0) Value.undefined else Value.fromString(try str.substring(vm, s, @intCast(cp.a), @intCast(cp.b)));
+                    }
+                }
+                cb_args[1 + ncap] = Value.fromUsize(m.start);
+                cb_args[2 + ncap] = Value.fromString(s);
+                const arg_slice = cb_args[0..arg_count];
+                const raw_rep = if (closure) |cl|
+                    try cb_runner.callClosureDirect(vm, cl, Value.undefined, arg_slice)
+                else
+                    try calls.call(vm, rv, Value.undefined, arg_slice);
+                const rep = try conv.toStr(vm, raw_rep);
+                if (m.start >= next) {
+                    if (m.start > next) try b.sub(s, next, m.start);
+                    try b.str(rep);
+                    next = m.end;
                 }
             }
             if (next < s.len16) try b.sub(s, next, s.len16);

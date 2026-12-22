@@ -178,7 +178,7 @@ pub fn parseProgram(vm: *Vm, arena: Allocator, source: []const u8, opts: Options
     }
     func.strict = p.strict;
     func.body = body.items;
-    func.is_async = opts.is_module;
+    func.is_async = opts.is_module and p.has_tla;
     return .{
         .func = func,
         .is_module = opts.is_module,

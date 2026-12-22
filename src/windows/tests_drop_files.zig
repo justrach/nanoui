@@ -15,7 +15,7 @@ const DROPFILES = extern struct {
 
 /// The shell's HDROP layout: DROPFILES, then null-terminated UTF-16 paths,
 /// with one more null to end the list. The receiver's DragFinish owns it next.
-fn makeHDrop(paths: []const []const u8, point: w.POINT) !w.HDROP {
+pub fn makeHDrop(paths: []const []const u8, point: w.POINT) !w.HDROP {
     var units: usize = 1;
     for (paths) |path| units += (try std.unicode.calcUtf16LeLen(path)) + 1;
     const mem = w.GlobalAlloc(w.GMEM_MOVEABLE, @sizeOf(DROPFILES) + units * 2) orelse return error.GlobalAlloc;

@@ -7,6 +7,7 @@
 //! Time is the frame's: a Tester's is simulated, and so is everything here.
 const std = @import("std");
 const dom = @import("../dom.zig");
+const dom_flags = @import("../dom_flags.zig");
 const style = @import("style.zig");
 const sheet = @import("sheet.zig");
 const prop = @import("prop.zig");
@@ -136,8 +137,11 @@ pub const Animator = struct {
     }
 
     pub inline fn hasNode(a: *const Animator, n: *const dom.Node) bool {
-        const m = @constCast(n);
-        return a.states.count() > 0 and (a.states.contains(.{ .node = m, .pseudo = .none }) or a.states.contains(.{ .node = m, .pseudo = .before }) or a.states.contains(.{ .node = m, .pseudo = .after }));
+        return a.states.count() > 0 and n.has_anim_state;
+    }
+
+    fn syncHasNode(a: *const Animator, m: *dom.Node) void {
+        m.has_anim_state = a.states.count() > 0 and (a.states.contains(.{ .node = m, .pseudo = .none }) or a.states.contains(.{ .node = m, .pseudo = .before }) or a.states.contains(.{ .node = m, .pseudo = .after }));
     }
 
     /// The cascade has `fresh` for an element or pseudo-element: what starts,
@@ -160,6 +164,7 @@ pub const Animator = struct {
             const made = try a.gpa.create(State);
             made.* = .{ .base = fresh.*, .generation = e.generation };
             try a.states.put(a.gpa, key, made);
+            if (key.pseudo == .none or key.pseudo == .before or key.pseudo == .after) n.has_anim_state = true;
             break :blk made;
         };
         const before: ?*const Style = if (had != null) &s.base else prior;
@@ -172,13 +177,14 @@ pub const Animator = struct {
         try a.syncAnimations(e, s, key, parent, scope, unchanged, e.now);
         if (s.animations.items.len == 0 and s.moving.items.len == 0) {
             _ = a.states.remove(key);
+            a.syncHasNode(key.node);
             a.freeState(s);
             return;
         }
         a.overlay(s, key, fresh, e.now, null);
     }
 
-    fn hasTransitionChange(before: *const Style, fresh: *const Style) bool {
+    pub fn hasTransitionChange(before: *const Style, fresh: *const Style) bool {
         if (diff.compare(before, fresh) == .none) return false;
         for (std.enums.values(Smooth)) |what| {
             if (!v.equal(v.get(before, what), v.get(fresh, what))) {
@@ -204,6 +210,7 @@ pub const Animator = struct {
         while (it.next()) |x| if (x.value_ptr.*.generation != generation) gone.append(a.gpa, x.key_ptr.*) catch {};
         for (gone.items) |k| if (a.states.get(k)) |s| {
             _ = a.states.remove(k);
+            a.syncHasNode(k.node);
             a.freeState(s);
         };
     }
@@ -214,6 +221,7 @@ pub const Animator = struct {
         }
         for (s.moving.items) |m| a.tell(key, .transitioncancel, m.name, @floatCast(now - m.start));
         _ = a.states.remove(key);
+        a.syncHasNode(key.node);
         a.freeState(s);
     }
 
@@ -445,7 +453,7 @@ pub const Animator = struct {
             // Always: what it holds was blended in an arena that is going away.
             @constCast(slot).* = out;
             if (change != .none) {
-                if (key.node.ns == .svg) e.doc.svg_style_version +%= 1;
+                if (key.node.ns == .svg) dom_flags.bumpSvgStyle(key.node);
                 if (change == .layout) out_plan.layout = true else out_plan.paint = true;
                 if (inherited and key.pseudo == .none and hasElementChild(key.node)) e.doc.markStyle(key.node);
             }
@@ -453,6 +461,7 @@ pub const Animator = struct {
         }
         for (gone.items) |k| if (a.states.get(k)) |s| {
             _ = a.states.remove(k);
+            a.syncHasNode(k.node);
             a.freeState(s);
         };
         return out_plan;
@@ -574,7 +583,11 @@ fn applyAt(s: *const State, an: *const Running, out: *Style, at: f32, arena: All
 
 fn skipsFrames(comptime f: []const u8) bool {
     @setEvalBranchQuota(100000);
-    const skip = [_][]const u8{ "anim_raw", "trans_raw", "animations", "transitions" };
+    const skip = [_][]const u8{
+        "anim_raw",           "trans_raw",       "animations",      "transitions",
+        "font_flags_cached",  "font_family_ptr", "font_family_len", "font_hash",
+        "unscoped_font_hash", "font_scoped",
+    };
     for (skip) |x| if (std.mem.eql(u8, f, x)) return true;
     return false;
 }

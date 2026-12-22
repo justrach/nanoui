@@ -52,17 +52,25 @@ pub const Node = struct {
     attr_filter: u64 = 0,
     subtree_class_bloom: u64 = 0,
     subtree_attr_bloom: u64 = 0,
+    subtree_tag_bloom: u64 = 0,
     ancestor_bloom: u64 = 0,
     ancestor_hash: u64 = 0,
     class_src: [*]const u8 = "".ptr,
     class_src_len: usize = 0,
     class_single: bool = false,
     subtree_layout_dirty: bool = true,
+    subtree_has_inline_inherit: bool = false,
+    style_self_only: bool = false,
+    style_was_cutoff: bool = false,
+    is_focus_anc: bool = false,
+    has_anim_state: bool = false,
 
     /// A shadow root's stand-in: an element whose parent is its host, though it
     /// is none of the host's children, so walks of the host's tree stay out of it.
     /// What is in it is what the host renders.
     is_shadow: bool = false,
+    /// On a shadow root: whether its stylesheet scope has any `:host` / `:host-context` rules.
+    has_host_rules: bool = true,
     /// On a shadow root: scripts don't get to it through its host. Made by the parser.
     shadow_closed: bool = false,
     shadow_declarative: bool = false,
@@ -88,6 +96,7 @@ pub const Node = struct {
     modal: bool = false,
     /// Upward-closed summary: this element or a descendant is a resource/sheet tag.
     has_resource: bool = false,
+    svg_sub_ver: u32 = 0,
     has_id: bool = false,
     has_insertion_work: bool = false,
     has_on_attr: bool = false,
@@ -96,7 +105,9 @@ pub const Node = struct {
     has_js_listeners: bool = false,
     children_gen: u32 = 0,
     style_shared_gen: u32 = 0,
+    style_pos_epoch: u32 = 0,
     box_gen: u32 = 0,
+    style_pos_key: u64 = 0,
     style_canon: ?*const style.Style = null,
     /// An inline split around blocks: its boxes, whose union its rect is.
     box_parts: []const *anyopaque = &.{},
@@ -104,6 +115,8 @@ pub const Node = struct {
     js_object: ?*anyopaque = null,
     js_style: ?*anyopaque = null,
     js_class_list: ?*anyopaque = null,
+    js_child_nodes: ?*anyopaque = null,
+    js_children: ?*anyopaque = null,
     box: ?*anyopaque = null,
     text_cache: ?*anyopaque = null,
 
@@ -119,10 +132,20 @@ pub const Node = struct {
     /// Its `srcset` candidate's density: file pixels to a CSS pixel.
     image_density: f32 = 1,
 
-    pub fn isElement(n: *const Node) bool { return n.kind == .element; }
-    pub inline fn liveBox(n: *const Node) ?*anyopaque { return if (n.box_gen == n.doc.box_generation) n.box else null; }
-    pub inline fn liveBoxParts(n: *const Node) []const *anyopaque { return if (n.box_gen == n.doc.box_generation) n.box_parts else &.{}; }
-    pub inline fn setBox(n: *Node, b: ?*anyopaque) void { n.box = b; n.box_parts = &.{}; n.box_gen = n.doc.box_generation; }
+    pub fn isElement(n: *const Node) bool {
+        return n.kind == .element;
+    }
+    pub inline fn liveBox(n: *const Node) ?*anyopaque {
+        return if (n.box_gen == n.doc.box_generation) n.box else null;
+    }
+    pub inline fn liveBoxParts(n: *const Node) []const *anyopaque {
+        return if (n.box_gen == n.doc.box_generation) n.box_parts else &.{};
+    }
+    pub inline fn setBox(n: *Node, b: ?*anyopaque) void {
+        n.box = b;
+        n.box_parts = &.{};
+        n.box_gen = n.doc.box_generation;
+    }
 
     pub inline fn isTag(n: *const Node, tag: []const u8) bool {
         return n.kind == .element and n.tag.len == tag.len and (n.tag.len == 0 or (n.tag[0] == tag[0] and std.mem.eql(u8, n.tag, tag)));
@@ -136,17 +159,21 @@ pub const Node = struct {
         return null;
     }
 
-    pub fn hasAttr(n: *const Node, name: []const u8) bool { return n.attr(name) != null; }
+    pub fn hasAttr(n: *const Node, name: []const u8) bool {
+        return n.attr(name) != null;
+    }
 
     /// Sets an attribute; `name` and `value` are copied.
     pub fn setAttr(n: *Node, name: []const u8, value: []const u8) Allocator.Error!void {
         const gpa = n.doc.arena;
+        const old_cls = n.class_filter;
+        const old_att = n.attr_filter;
+        const old_id = n.id_attr;
         for (n.attrs.items) |*a| if (std.mem.eql(u8, a.name, name)) {
             if (std.mem.eql(u8, a.value, value)) return;
             a.value = try gpa.dupe(u8, value);
             perf.syncNodeAttr(n, name, a.value);
-            dom_flags.markSubtreeLayoutDirty(n);
-            n.doc.touchAttr(n, name);
+            dom_flags.touchAttrScoped(n.doc, n, name, old_cls, old_att, old_id);
             if (changesBoxes(n, name)) n.doc.touchNodeLayout(n);
             return;
         };
@@ -154,27 +181,32 @@ pub const Node = struct {
         try n.attrs.append(gpa, .{ .name = try gpa.dupe(u8, name), .value = v });
         if (name.len > 2 and name[0] == 'o' and name[1] == 'n') n.has_on_attr = true;
         perf.syncNodeAttr(n, name, v);
-        dom_flags.markSubtreeLayoutDirty(n);
-        n.doc.touchAttr(n, name);
+        dom_flags.touchAttrScoped(n.doc, n, name, old_cls, old_att, old_id);
         if (changesBoxes(n, name)) n.doc.touchNodeLayout(n);
     }
 
     pub fn removeAttr(n: *Node, name: []const u8) void {
+        const old_cls = n.class_filter;
+        const old_att = n.attr_filter;
+        const old_id = n.id_attr;
         for (n.attrs.items, 0..) |a, i| if (std.mem.eql(u8, a.name, name)) {
             _ = n.attrs.orderedRemove(i);
             perf.syncNodeAttr(n, name, null);
-            dom_flags.markSubtreeLayoutDirty(n);
-            n.doc.touchAttr(n, name);
+            dom_flags.touchAttrScoped(n.doc, n, name, old_cls, old_att, old_id);
             if (changesBoxes(n, name)) n.doc.touchNodeLayout(n);
             return;
         };
     }
 
     /// An attribute that decides what boxes there are, with no style changing.
-    fn changesBoxes(n: *const Node, name: []const u8) bool { return n.isTag("details") and std.mem.eql(u8, name, "open"); }
+    fn changesBoxes(n: *const Node, name: []const u8) bool {
+        return n.isTag("details") and std.mem.eql(u8, name, "open");
+    }
 
     /// Whether the `class` attribute lists `name` (Theorem 35).
-    pub fn hasClass(n: *const Node, name: []const u8) bool { return perf.hasNodeClass(n, name); }
+    pub fn hasClass(n: *const Node, name: []const u8) bool {
+        return perf.hasNodeClass(n, name);
+    }
 
     pub fn firstElementChild(n: *const Node) ?*Node {
         var c = n.first_child;
@@ -215,48 +247,12 @@ pub const Node = struct {
     /// Takes `child` from where it is and puts it before `ref` (at the end
     /// when null). A fragment gives its children. `child` must not contain `n`.
     pub fn insertBefore(n: *Node, child: *Node, ref: ?*Node) void {
-        if (child.kind == .fragment) {
-            const first = child.first_child orelse return;
-            const last = child.last_child.?;
-            child.first_child = null;
-            child.last_child = null;
-            child.children_gen +%= 1;
-            n.children_gen +%= 1;
-            var has_res = n.isTag("style");
-            var has_id = false;
-            var has_work = false;
-            var sub_cls: u64 = 0;
-            var sub_att: u64 = 0;
-            var k: ?*Node = first;
-            while (k) |x| : (k = x.next) {
-                x.parent = n;
-                if (x.has_resource) has_res = true;
-                if (x.has_id) has_id = true;
-                if (x.has_insertion_work) has_work = true;
-                sub_cls |= x.subtree_class_bloom;
-                sub_att |= x.subtree_attr_bloom;
-            }
-            const prev = if (ref) |r| r.prev else n.last_child;
-            first.prev = prev;
-            last.next = ref;
-            if (prev) |p| p.next = first else n.first_child = first;
-            if (ref) |r| r.prev = last else n.last_child = last;
-            dom_flags.propagateInsert(n, has_res, has_id, has_work, sub_cls, sub_att);
-            dom_flags.touchTreeInsert(n.doc, n, first, last, has_id);
-            return;
-        }
-        child.remove();
-        child.parent = n;
-        child.next = ref;
-        child.prev = if (ref) |r| r.prev else n.last_child;
-        if (child.prev) |p| p.next = child else n.first_child = child;
-        if (ref) |r| r.prev = child else n.last_child = child;
-        n.children_gen +%= 1;
-        dom_flags.propagateInsert(n, child.has_resource or n.isTag("style"), child.has_id, child.has_insertion_work, child.subtree_class_bloom, child.subtree_attr_bloom);
-        dom_flags.touchTreeInsert(n.doc, n, child, child, child.has_id);
+        dom_flags.insertBefore(n, child, ref);
     }
 
-    pub fn appendChild(n: *Node, child: *Node) void { n.insertBefore(child, null); }
+    pub fn appendChild(n: *Node, child: *Node) void {
+        n.insertBefore(child, null);
+    }
 
     /// Links a freshly created node into `n` during parsing or cloning without `touchTree`.
     pub fn parserInsert(n: *Node, child: *Node, ref: ?*Node) void {
@@ -266,46 +262,18 @@ pub const Node = struct {
         if (child.prev) |p| p.next = child else n.first_child = child;
         if (ref) |r| r.prev = child else n.last_child = child;
         n.children_gen +%= 1;
-        dom_flags.propagateInsert(n, child.has_resource or n.isTag("style"), child.has_id, child.has_insertion_work, child.subtree_class_bloom, child.subtree_attr_bloom);
+        n.doc.tree_generation +%= 1;
+        n.doc.class_generation +%= 1;
+        dom_flags.propagateInsert(n, child.has_resource or n.isTag("style"), child.has_id, child.has_insertion_work, child.subtree_has_inline_inherit, child.subtree_class_bloom, child.subtree_attr_bloom, child.subtree_tag_bloom);
     }
 
     /// Takes the node out of its parent.
     pub fn remove(n: *Node) void {
-        const p = n.parent orelse return;
-        const prev_el = if (n.kind == .element) n.prevElement() else null;
-        const next_el = if (n.kind == .element) n.nextElement() else null;
-        if (n.prev) |a| a.next = n.next else p.first_child = n.next;
-        if (n.next) |b| b.prev = n.prev else p.last_child = n.prev;
-        n.parent = null;
-        n.prev = null;
-        n.next = null;
-        n.subtree_layout_dirty = true;
-        p.children_gen +%= 1;
-        dom_flags.markSubtreeLayoutDirty(p);
-        if (n.has_resource or p.isTag("style")) n.doc.scan_dirty = true;
-        dom_flags.touchTreeRemove(n.doc, p, n.kind == .element, prev_el, next_el, n.has_id);
+        dom_flags.removeNode(n);
     }
 
     pub fn removeChildren(n: *Node) void {
-        var c = n.first_child orelse return;
-        n.first_child = null;
-        n.last_child = null;
-        n.children_gen +%= 1;
-        dom_flags.markSubtreeLayoutDirty(n);
-        var scan = n.isTag("style");
-        var had_id = false;
-        while (true) {
-            const next = c.next;
-            if (c.has_resource) scan = true;
-            if (c.has_id) had_id = true;
-            c.parent = null;
-            c.prev = null;
-            c.next = null;
-            c.subtree_layout_dirty = true;
-            c = next orelse break;
-        }
-        if (scan) n.doc.scan_dirty = true;
-        dom_flags.touchTreeClear(n.doc, n, had_id);
+        dom_flags.removeChildren(n);
     }
 
     /// The next node in document order; stays inside `root`.
@@ -327,26 +295,12 @@ pub const Node = struct {
     /// The next node in the tree with shadow trees in it: a host's shadow tree
     /// comes before its children. Stays inside `root`.
     pub fn nextDeep(n: *Node, root: *const Node) ?*Node {
-        if (n.shadow_root) |r| return r;
-        if (n.first_child) |c| return c;
-        return n.nextDeepSkipping(root);
+        return dom_flags.nextDeep(n, root);
     }
 
     /// As `nextDeep`, past what is in this node.
     pub fn nextDeepSkipping(n: *Node, root: *const Node) ?*Node {
-        var at: *Node = n;
-        while (at != root) {
-            if (at.is_shadow) {
-                // A shadow tree is over: its host's own children are next.
-                const host = at.parent orelse return null;
-                if (host.first_child) |c| return c;
-                at = host;
-                continue;
-            }
-            if (at.next) |s| return s;
-            at = at.parent orelse return null;
-        }
-        return null;
+        return dom_flags.nextDeepSkipping(n, root);
     }
 
     /// Gives the element a shadow root.
@@ -364,13 +318,7 @@ pub const Node = struct {
 
     /// Appends the text of the node and everything in it to `out`.
     pub fn collectText(n: *Node, gpa: Allocator, out: *std.ArrayList(u8)) Allocator.Error!void {
-        if (n.kind == .text) return out.appendSlice(gpa, n.data);
-        if (n.kind == .comment or n.kind == .doctype) return;
-        var at = n.first_child;
-        while (at) |k| {
-            if (k.kind == .text) try out.appendSlice(gpa, k.data);
-            at = k.nextInTree(n);
-        }
+        return dom_flags.collectText(n, gpa, out);
     }
 
     /// The text within the node, in `gpa`.
@@ -391,6 +339,7 @@ pub const Node = struct {
     /// Sets a text's characters; `s` is copied.
     pub fn setData(n: *Node, s: []const u8) Allocator.Error!void {
         if (std.mem.eql(u8, n.data, s)) return;
+        const was_empty = n.data.len == 0;
         n.data = try n.doc.arena.dupe(u8, s);
         if (n.parent) |p| {
             if (p.isTag("style")) {
@@ -398,11 +347,11 @@ pub const Node = struct {
                 n.doc.markStyle(p);
             }
             if (p.ns == .svg) {
-                n.doc.svg_version +%= 1;
-                n.doc.svg_dirty = true;
+                dom_flags.bumpSvgRoot(p);
                 return;
             }
         }
+        if (was_empty != (s.len == 0) and n.kind == .text and (n.doc.rule_flags & 64) != 0) dom_flags.touchTextEmptyFlip(n.doc, n);
         n.doc.touchNodeLayout(n);
     }
 };
@@ -421,14 +370,20 @@ pub const Document = struct {
     hover: ?*Node = null,
     active: ?*Node = null,
     focus: ?*Node = null,
+    focus_anc_ready: bool = false,
     /// No doctype: quirks mode.
     quirks: bool = false,
     /// Goes up as style is touched: what live collections know themselves by.
     generation: u32 = 0,
+    /// Goes up when tree structure changes (node insert/remove).
+    tree_generation: u32 = 0,
+    /// Goes up when tree structure or a `class` attribute changes.
+    class_generation: u32 = 0,
     /// Goes up when non-SVG-interior tree structure changes (outermost `<svg>` roots).
     svg_roots_generation: u32 = 0,
     box_generation: u32 = 1,
     layout_cache_gen: u32 = 1,
+    non_style_gen: u32 = 1,
     /// Goes up when tree structure or an `id` attribute changes (Theorem 16).
     id_generation: u32 = 1,
     id_map_gen: u32 = 0,
@@ -441,6 +396,8 @@ pub const Document = struct {
     sel_cache_keys: [128][]const u8 = @splat(""),
     sel_cache_ptrs: [128]?*const anyopaque = @splat(null),
     sel_cache_lens: [128]u32 = @splat(0),
+    /// Per-document 16-entry parsed HTML fragment cache (`html/fragment_cache.zig`).
+    frag_cache: ?*anyopaque = null,
     svg_version: u32 = 0,
     svg_style_version: u32 = 0,
     font_epoch: u32 = 0,
@@ -448,6 +405,7 @@ pub const Document = struct {
     rule_flags: u8 = 0x7f,
     rule_attr_filter: u64 = std.math.maxInt(u64),
     rule_id_bloom: u64 = std.math.maxInt(u64),
+    rule_meta: dom_flags.RuleMeta = .{},
     /// What a restyle has to look at: everything, or under just these.
     dirty_all: bool = true,
     dirty_nodes: std.ArrayList(*Node) = .empty,
@@ -471,6 +429,7 @@ pub const Document = struct {
     /// Everything's style may have changed.
     pub fn touchStyle(d: *Document) void {
         d.generation +%= 1;
+        d.non_style_gen +%= 1;
         d.svg_roots_generation +%= 1;
         d.style_dirty = true;
         d.layout_dirty = true;
@@ -486,25 +445,25 @@ pub const Document = struct {
     }
 
     /// `n` and what's under it restyle.
-    pub fn markStyle(d: *Document, n: *Node) void { d.touchUnder(n); }
-
-    /// The style of what's under `n` may have changed: only that restyles.
-    pub fn touchUnder(d: *Document, n: *Node) void { perf.touchUnder(d, n); }
-
-    /// An attribute of `n` changed. Layout follows only if style did. What
-    /// selects by it reaches its siblings at most, unless it is the inline style.
-    fn touchAttr(d: *Document, n: *Node, name: []const u8) void { perf.touchAttr(d, n, name); }
+    pub fn markStyle(d: *Document, n: *Node) void {
+        d.touchUnder(n);
+    }
+    pub fn touchUnder(d: *Document, n: *Node) void {
+        perf.touchUnder(d, n);
+    }
 
     /// `n`'s children changed.
     fn touchTree(d: *Document, n: *Node, id_changed: bool) void {
         d.generation +%= 1;
+        d.non_style_gen +%= 1;
+        d.tree_generation +%= 1;
+        d.class_generation +%= 1;
         if (!d.inDocument(n)) return;
         if (id_changed) d.id_generation +%= 1;
         const disp_contents = n.computed != null and n.computed.?.display == .contents;
         if (!perf.isSvgInterior(n.ns == .svg, false, disp_contents)) {
-            d.layout_dirty = true;
-            d.oof_dirty_node = null;
             d.svg_roots_generation +%= 1;
+            @import("layout/layout.zig").recordInteriorOofOrDirty(d, n);
         }
         d.touchUnder(n);
     }
@@ -512,16 +471,27 @@ pub const Document = struct {
     /// The top modal dialog: what's outside it takes no input.
     pub fn modalDialog(d: *const Document) ?*Node {
         var i = d.top_layer.items.len;
-        while (i > 0) { i -= 1; if (d.top_layer.items[i].modal) return d.top_layer.items[i]; }
+        while (i > 0) {
+            i -= 1;
+            if (d.top_layer.items[i].modal) return d.top_layer.items[i];
+        }
         return null;
     }
 
     /// Raises `n`, or lowers it when `up` is false.
     pub fn setTopLayer(d: *Document, n: *Node, up: bool) void {
-        for (d.top_layer.items, 0..) |x, i| if (x == n) { _ = d.top_layer.orderedRemove(i); break; };
+        for (d.top_layer.items, 0..) |x, i| if (x == n) {
+            _ = d.top_layer.orderedRemove(i);
+            break;
+        };
         n.in_top_layer = up;
-        if (up) d.top_layer.append(d.arena, n) catch { n.in_top_layer = false; };
-        d.touchStyle();
+        if (up) d.top_layer.append(d.arena, n) catch {
+            n.in_top_layer = false;
+        };
+        @import("perf_rules.zig").touchUnder(d, n);
+        dom_flags.markSubtreeLayoutDirty(n);
+        d.oof_dirty_node = null;
+        d.layout_dirty = true;
     }
 
     pub fn touchLayout(d: *Document) void {
@@ -531,19 +501,20 @@ pub const Document = struct {
     }
 
     pub fn touchNodeLayout(d: *Document, n: *Node) void {
-        d.layout_dirty = true;
-        d.oof_dirty_node = null;
         dom_flags.markSubtreeLayoutDirty(n);
+        @import("layout/layout.zig").recordInteriorOofOrDirty(d, n);
     }
 
-    pub fn createElement(d: *Document, tag: []const u8) Allocator.Error!*Node { return d.createElementNs(tag, .html); }
+    pub fn createElement(d: *Document, tag: []const u8) Allocator.Error!*Node {
+        return d.createElementNs(tag, .html);
+    }
 
     /// `tag` is copied, lowercased unless the namespace keeps case (SVG).
     pub fn createElementNs(d: *Document, tag: []const u8, ns: Ns) Allocator.Error!*Node {
         const n = try d.arena.create(Node);
         const name = try d.arena.dupe(u8, tag);
         if (ns == .html) _ = std.ascii.lowerString(name, name);
-        n.* = .{ .kind = .element, .doc = d, .tag = name, .ns = ns, .html_tag = if (ns == .html) perf.classifyHtmlTag(name) else .other, .has_resource = perf.isResourceTag(name), .has_insertion_work = perf.isInsertionWorkTag(name) };
+        n.* = .{ .kind = .element, .doc = d, .tag = name, .ns = ns, .html_tag = if (ns == .html) perf.classifyHtmlTag(name) else .other, .has_resource = perf.isResourceTag(name), .has_insertion_work = perf.isInsertionWorkTag(name), .subtree_tag_bloom = dom_flags.tagBloom(name) };
         return n;
     }
 
@@ -565,7 +536,9 @@ pub const Document = struct {
         return n;
     }
 
-    pub fn documentElement(d: *const Document) ?*Node { return d.node.firstElementChild(); }
+    pub fn documentElement(d: *const Document) ?*Node {
+        return d.node.firstElementChild();
+    }
 
     fn childOfRoot(d: *const Document, tag: []const u8) ?*Node {
         const root = d.documentElement() orelse return null;
@@ -574,9 +547,15 @@ pub const Document = struct {
         return null;
     }
 
-    pub fn head(d: *const Document) ?*Node { return d.childOfRoot("head"); }
-    pub fn body(d: *const Document) ?*Node { return d.childOfRoot("body") orelse d.childOfRoot("frameset"); }
-    pub fn getElementById(d: *const Document, id: []const u8) ?*Node { return perf.getElementById(d, id); }
+    pub fn head(d: *const Document) ?*Node {
+        return d.childOfRoot("head");
+    }
+    pub fn body(d: *const Document) ?*Node {
+        return d.childOfRoot("body") orelse d.childOfRoot("frameset");
+    }
+    pub fn getElementById(d: *const Document, id: []const u8) ?*Node {
+        return perf.getElementById(d, id);
+    }
 
     /// The first `<title>`'s text, whitespace collapsed by the caller.
     pub fn title(d: *const Document, gpa: Allocator) Allocator.Error![]const u8 {

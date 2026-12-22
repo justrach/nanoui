@@ -14,6 +14,7 @@ const jit = @import("jit.zig");
 const enc = @import("jit_arm64_enc.zig");
 const Emitter = enc.Emitter;
 const Cond = enc.Cond;
+const str_jit = @import("jit_arm64_str.zig");
 
 pub const BranchTarget = struct {
     word: u32,
@@ -21,12 +22,11 @@ pub const BranchTarget = struct {
     pass: u1,
 };
 
-inline fn branchToTarget(e: *Emitter, cond: Cond, bt: BranchTarget) void {
-    const rel: i32 = if (bt.pass == 1) @as(i32, @intCast(bt.word)) - @as(i32, @intCast(e.len)) else 0;
-    e.bCond(cond, rel);
+pub inline fn branchToTarget(e: *Emitter, cond: Cond, bt: BranchTarget) void {
+    e.emitBCondTo(cond, bt.word, bt.pass);
 }
 
-inline fn jumpToTarget(e: *Emitter, bt: BranchTarget) void {
+pub inline fn jumpToTarget(e: *Emitter, bt: BranchTarget) void {
     const rel: i32 = if (bt.pass == 1) @as(i32, @intCast(bt.word)) - @as(i32, @intCast(e.len)) else 0;
     e.bImm(rel);
 }
@@ -95,7 +95,7 @@ pub fn emitBinaryRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pa
             e.stpOffset64(0, 1, 22, 0);
             e.addImm64(22, 22, 16);
         }
-        e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+        e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @backingInt(op), epilogue_idx, pass);
         if (!on_stack) e.subImm64(22, 22, 16);
         e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
         return;
@@ -135,11 +135,26 @@ pub fn emitBinaryRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pa
             e.ubfm64(0, 2, 0, 31);
             e.orrReg64(0, 0, 25);
         },
-        .bit_and => { e.andReg32(0, 0, 1); e.orrReg64(0, 0, 25); },
-        .bit_or => { e.orrReg32(0, 0, 1); e.orrReg64(0, 0, 25); },
-        .bit_xor => { e.eorReg32(0, 0, 1); e.orrReg64(0, 0, 25); },
-        .shl => { e.lslvReg32(0, 0, 1); e.orrReg64(0, 0, 25); },
-        .sar => { e.asrvReg32(0, 0, 1); e.orrReg64(0, 0, 25); },
+        .bit_and => {
+            e.andReg32(0, 0, 1);
+            e.orrReg64(0, 0, 25);
+        },
+        .bit_or => {
+            e.orrReg32(0, 0, 1);
+            e.orrReg64(0, 0, 25);
+        },
+        .bit_xor => {
+            e.eorReg32(0, 0, 1);
+            e.orrReg64(0, 0, 25);
+        },
+        .shl => {
+            e.lslvReg32(0, 0, 1);
+            e.orrReg64(0, 0, 25);
+        },
+        .sar => {
+            e.asrvReg32(0, 0, 1);
+            e.orrReg64(0, 0, 25);
+        },
         .shr => {
             e.lsrvReg32(0, 0, 1);
             b_ovf = e.len;
@@ -202,7 +217,7 @@ pub fn emitBinaryRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pa
             e.stpOffset64(0, 1, 22, 0);
             e.addImm64(22, 22, 16);
         }
-        e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+        e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @backingInt(op), epilogue_idx, pass);
         if (!on_stack) e.subImm64(22, 22, 16);
         e.buf[b_ovf_done] |= @as(u32, @intCast(e.len - b_ovf_done)) & 0x03FF_FFFF;
         e.buf[b_fp_done] |= @as(u32, @intCast(e.len - b_fp_done)) & 0x03FF_FFFF;
@@ -225,7 +240,7 @@ pub fn emitBinaryRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pa
             e.stpOffset64(0, 1, 22, 0);
             e.addImm64(22, 22, 16);
         }
-        e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+        e.callHelper5(@intFromPtr(&jit.jitBinaryOp), pc_addr, @backingInt(op), epilogue_idx, pass);
         if (!on_stack) e.subImm64(22, 22, 16);
     }
     e.buf[b_done1] |= @as(u32, @intCast(e.len - b_done1)) & 0x03FF_FFFF;
@@ -262,24 +277,11 @@ pub fn emitCompareRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, p
         e.bCond(.lo, 0);
         const b_not_str = e.len;
         e.bCond(.hi, 0);
-        e.ubfm64(2, 0, 0, 47);
-        e.ubfm64(3, 1, 0, 47);
-        e.ldrImm32(4, 2, @intCast(@offsetOf(JSString, "byte_len") / 4));
-        e.ldrImm32(5, 3, @intCast(@offsetOf(JSString, "byte_len") / 4));
-        e.cmpReg32(4, 5);
-        const b_ne3 = e.len;
-        e.bCond(.ne, 0);
-        e.ldrImm64(4, 2, @intCast(@offsetOf(JSString, "key") / 8));
-        const b_slow3 = e.len;
-        e.cbz64(4, 0);
-        e.ldrImm64(5, 3, @intCast(@offsetOf(JSString, "key") / 8));
-        const b_slow4 = e.len;
-        e.cbz64(5, 0);
-        e.cmpReg64(4, 5);
-        const b_eq2 = e.len;
-        e.bCond(.eq, 0);
-        const b_ne4 = e.len;
-        e.bImm(0);
+        const str_ex = str_jit.emitFlatStrEq(e);
+        const b_ne3 = str_ex.b_ne3;
+        const b_slow3 = str_ex.b_slow;
+        const b_eq2 = str_ex.b_eq2;
+        const b_ne4 = str_ex.b_ne4;
 
         e.buf[b_not_str] |= (@as(u32, @intCast(e.len - b_not_str)) & 0x7FFFF) << 5;
         e.cmpImm64(2, 4);
@@ -328,13 +330,12 @@ pub fn emitCompareRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, p
 
         const slow_idx = e.len;
         e.buf[b_slow3] |= (@as(u32, @intCast(slow_idx - b_slow3)) & 0x7FFFF) << 5;
-        e.buf[b_slow4] |= (@as(u32, @intCast(slow_idx - b_slow4)) & 0x7FFFF) << 5;
         e.buf[b_slow5] |= (@as(u32, @intCast(slow_idx - b_slow5)) & 0x7FFFF) << 5;
         if (!on_stack) {
             e.stpOffset64(0, 1, 22, 0);
             e.addImm64(22, 22, 16);
         }
-        e.callHelper5(@intFromPtr(&jit.jitCompareOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+        e.callHelper5(@intFromPtr(&jit.jitCompareOp), pc_addr, @backingInt(op), epilogue_idx, pass);
         if (!on_stack) e.subImm64(22, 22, 16);
         if (bt) |b| {
             e.cmpReg64(0, 26);
@@ -378,7 +379,7 @@ pub fn emitCompareRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, p
         e.lsrImm64(3, 2, 48);
         const b_ne_null1 = e.len;
         e.cbnz64(3, 0);
-        e.ldrbImm(3, 2, @intCast(@offsetOf(Object, "flags")));
+        e.ldrhImm(3, 2, @intCast(@offsetOf(Object, "flags") / 2));
         const b_ne_null2 = e.len;
         e.tbz32(3, @bitOffsetOf(objmod.Flags, "html_dda"), 0);
         const b_eq_dda = e.len;
@@ -421,7 +422,7 @@ pub fn emitCompareRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, p
             e.stpOffset64(0, 1, 22, 0);
             e.addImm64(22, 22, 16);
         }
-        e.callHelper5(@intFromPtr(&jit.jitCompareOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+        e.callHelper5(@intFromPtr(&jit.jitCompareOp), pc_addr, @backingInt(op), epilogue_idx, pass);
         if (!on_stack) e.subImm64(22, 22, 16);
         if (bt) |b| {
             e.cmpReg64(0, 26);
@@ -433,10 +434,20 @@ pub fn emitCompareRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, p
         return;
     }
 
-    const int_true: Cond = switch (op) { .lt => .lt, .le => .le, .gt => .gt, else => .ge };
-    const int_false: Cond = @enumFromInt(@intFromEnum(int_true) ^ 1);
-    const fp_true: Cond = switch (op) { .lt => .mi, .le => .ls, .gt => .gt, else => .ge };
-    const fp_false: Cond = @enumFromInt(@intFromEnum(fp_true) ^ 1);
+    const int_true: Cond = switch (op) {
+        .lt => .lt,
+        .le => .le,
+        .gt => .gt,
+        else => .ge,
+    };
+    const int_false: Cond = @fromBackingInt(@intCast(@backingInt(int_true) ^ 1));
+    const fp_true: Cond = switch (op) {
+        .lt => .mi,
+        .le => .ls,
+        .gt => .gt,
+        else => .ge,
+    };
+    const fp_false: Cond = @fromBackingInt(@intCast(@backingInt(fp_true) ^ 1));
 
     e.eorReg64(2, 0, 25);
     e.eorReg64(3, 1, 25);
@@ -475,7 +486,7 @@ pub fn emitCompareRegs(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, p
         e.stpOffset64(0, 1, 22, 0);
         e.addImm64(22, 22, 16);
     }
-    e.callHelper5(@intFromPtr(&jit.jitCompareOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
+    e.callHelper5(@intFromPtr(&jit.jitCompareOp), pc_addr, @backingInt(op), epilogue_idx, pass);
     if (!on_stack) e.subImm64(22, 22, 16);
     if (bt) |b| {
         e.cmpReg64(0, 26);
@@ -491,105 +502,4 @@ pub fn emitCompareOp(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pas
     emitCompareRegs(e, op, pc_addr, epilogue_idx, pass, true, null);
     e.stur64(0, 22, -16);
     e.subImm64(22, 22, 8);
-}
-
-pub fn emitUnaryFast(e: *Emitter, op: Op, pc_addr: usize, epilogue_idx: u32, pass: u1) void {
-    e.ldur64(0, 22, -8);
-    switch (op) {
-        .bit_not => {
-            e.eorReg64(2, 0, 25);
-            e.lsrImm64(2, 2, 48);
-            const b_slow = e.len;
-            e.cbnz64(2, 0);
-            e.mvn32(0, 0);
-            e.orrReg64(0, 0, 25);
-            e.stur64(0, 22, -8);
-            const b_done = e.len;
-            e.bImm(0);
-            e.buf[b_slow] |= (@as(u32, @intCast(e.len - b_slow)) & 0x7FFFF) << 5;
-            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
-            e.mov64(22, 0);
-            e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
-        },
-        .neg => {
-            e.eorReg64(2, 0, 25);
-            e.lsrImm64(2, 2, 48);
-            const b_not_int = e.len;
-            e.cbnz64(2, 0);
-            const b_zero = e.len;
-            e.cbz32(0, 0);
-            e.subsReg32(2, 31, 0);
-            const b_ovf = e.len;
-            e.bCond(.vs, 0);
-            e.orrReg64(0, 2, 25);
-            const b_done1 = e.len;
-            e.bImm(0);
-
-            e.buf[b_zero] |= (@as(u32, @intCast(e.len - b_zero)) & 0x7FFFF) << 5;
-            e.movz(0, 0x8000, 3);
-            const b_done2 = e.len;
-            e.bImm(0);
-
-            e.buf[b_ovf] |= (@as(u32, @intCast(e.len - b_ovf)) & 0x7FFFF) << 5;
-            e.movz(0, 0x41E0, 3);
-            const b_done3 = e.len;
-            e.bImm(0);
-
-            e.buf[b_not_int] |= (@as(u32, @intCast(e.len - b_not_int)) & 0x7FFFF) << 5;
-            e.cmpReg64(0, 25);
-            const b_slow = e.len;
-            e.bCond(.hs, 0);
-            e.fmovToD(0, 0);
-            e.fnegD(0, 0);
-            emitBoxNumberFromD0(e);
-            const b_done4 = e.len;
-            e.bImm(0);
-
-            e.buf[b_slow] |= (@as(u32, @intCast(e.len - b_slow)) & 0x7FFFF) << 5;
-            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
-            e.mov64(22, 0);
-            const b_end = e.len;
-            e.bImm(0);
-
-            const store_idx = e.len;
-            e.buf[b_done1] |= @as(u32, @intCast(store_idx - b_done1)) & 0x03FF_FFFF;
-            e.buf[b_done2] |= @as(u32, @intCast(store_idx - b_done2)) & 0x03FF_FFFF;
-            e.buf[b_done3] |= @as(u32, @intCast(store_idx - b_done3)) & 0x03FF_FFFF;
-            e.buf[b_done4] |= @as(u32, @intCast(store_idx - b_done4)) & 0x03FF_FFFF;
-            e.stur64(0, 22, -8);
-            e.buf[b_end] |= @as(u32, @intCast(e.len - b_end)) & 0x03FF_FFFF;
-        },
-        .to_propkey => {
-            e.subReg64(2, 0, 25);
-            e.lsrImm64(2, 2, 48);
-            const b_int = e.len;
-            e.cbz64(2, 0);
-            e.subImm64(3, 2, 3);
-            e.cmpImm64(3, 1);
-            const b_str_sym = e.len;
-            e.bCond(.ls, 0);
-            e.callHelper5(@intFromPtr(&jit.jitSlowOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
-            e.mov64(22, 0);
-            e.buf[b_int] |= (@as(u32, @intCast(e.len - b_int)) & 0x7FFFF) << 5;
-            e.buf[b_str_sym] |= (@as(u32, @intCast(e.len - b_str_sym)) & 0x7FFFF) << 5;
-        },
-        else => {
-            e.eorReg64(2, 0, 25);
-            e.lsrImm64(2, 2, 48);
-            const b_slow1 = e.len;
-            e.cbnz64(2, 0);
-            if (op == .inc) e.addsImm32(0, 0, 1) else e.subsImm32(0, 0, 1);
-            const b_slow2 = e.len;
-            e.bCond(.vs, 0);
-            e.orrReg64(0, 0, 25);
-            const b_done = e.len;
-            e.bImm(0);
-            const slow_idx = e.len;
-            e.buf[b_slow1] |= (@as(u32, @intCast(slow_idx - b_slow1)) & 0x7FFFF) << 5;
-            e.buf[b_slow2] |= (@as(u32, @intCast(slow_idx - b_slow2)) & 0x7FFFF) << 5;
-            e.callHelper5(@intFromPtr(&jit.jitUnaryOp), pc_addr, @intFromEnum(op), epilogue_idx, pass);
-            e.buf[b_done] |= @as(u32, @intCast(e.len - b_done)) & 0x03FF_FFFF;
-            e.stur64(0, 22, -8);
-        },
-    }
 }

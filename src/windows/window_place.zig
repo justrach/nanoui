@@ -108,12 +108,14 @@ pub fn center(self: *Window) void {
 }
 
 pub fn setResizable(self: *Window, on: bool) void {
+    self.resizable = on;
     const h = self.hwnd orelse return;
     const style = w.GetWindowLongPtrW(h, w.GWL_STYLE);
     const bits: isize = w.WS_THICKFRAME | w.WS_MAXIMIZEBOX;
     const next = if (on) style | bits else style & ~bits;
     if (next == style) return;
     _ = w.SetWindowLongPtrW(h, w.GWL_STYLE, next);
+    if (self.auto_caption) self.redraw();
     // The frame is recomputed from the style: without this the border a
     // resizable frame needs only appears at the next resize.
     _ = w.SetWindowPos(h, null, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0020);

@@ -8,6 +8,7 @@ const std = @import("std");
 const font = @import("tt/font.zig");
 const tt_raster = @import("tt/raster.zig");
 const icons = @import("icons.zig");
+const icon_set = @import("icon_set.zig");
 const windows = @import("dwrite.zig");
 
 const initial_size: u32 = 512;
@@ -275,21 +276,26 @@ pub const Atlas = struct {
         return sp;
     }
 
+    /// An app's icon (`icon_set`), cached by `key`.
+    pub fn appIcon(a: *Atlas, key: u64, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
+        const k: SymbolKey = .{ .name = key, .size_bits = @bitCast(point_size), .weight = weight };
+        if (a.symbols.get(k)) |sp| return sp;
+        const sp = a.rasterizeArt(art, point_size, weight);
+        a.symbols.put(a.gpa, k, sp) catch {};
+        return sp;
+    }
+
     fn rasterizeSymbol(a: *Atlas, name: []const u8, point_size: f32, weight: u8) ?Sprite {
         const icon = icons.find(name) orelse return null;
-        // Icons are drawn on a 24-unit grid, a little larger than the
-        // text they sit beside, as SF Symbols are.
-        const side_pt = point_size * 1.2;
-        const side: u32 = @intFromFloat(@ceil(side_pt * a.scale));
+        return a.rasterizeArt(.{ .ops = icon.ops }, point_size, weight);
+    }
+
+    fn rasterizeArt(a: *Atlas, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
+        const side = icon_set.side(point_size, a.scale);
+        if (side == 0 or side > max_size - 2 * pad) return null;
         const dw = side + 2 * pad;
-        var r = tt_raster.Raster.init(a.gpa, dw, dw) catch return null;
-        defer r.deinit(a.gpa);
-        const k = @as(f32, @floatFromInt(side)) / 24;
-        var part = tt_raster.Raster.init(a.gpa, dw, dw) catch return null;
-        defer part.deinit(a.gpa);
-        icons.draw(icon, &r, &part, k, @floatFromInt(pad), 1.6 + 0.35 * @as(f32, @floatFromInt(weight)));
         a.scratch.resize(a.gpa, dw * dw) catch return null;
-        r.coverage(a.scratch.items);
+        icon_set.coverage(a.gpa, art, dw, pad, weight, a.scratch.items) catch return null;
         const at = a.place(dw, dw) orelse return null;
         a.blit(at, dw, dw, a.scratch.items);
         const pp = @as(f32, pad) / a.scale;

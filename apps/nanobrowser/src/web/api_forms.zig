@@ -29,13 +29,13 @@ fn typeIs(n: *const Node, kind: []const u8) bool {
     return std.ascii.eqlIgnoreCase(n.attr("type") orelse "text", kind);
 }
 
-fn inputValue(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn inputValue(vm: *Vm, this: Value, _: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     if (typeIs(n, "checkbox") or typeIs(n, "radio")) return vm.newString(n.attr("value") orelse "on");
     return vm.newString(n.value orelse n.attr("value") orelse "");
 }
 
-fn setInputValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn setInputValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const w = bind.world(vm);
     const s = try bind.strNullEmpty(vm, args, 0);
@@ -46,8 +46,11 @@ fn setInputValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const old_val = n.value orelse n.attr("value") orelse "";
     if (std.mem.eql(u8, old_val, s)) return Value.undefined;
     n.value = try bind.dupe(w, s);
-    if (n.hasAttr("placeholder") and (old_val.len == 0) != (s.len == 0)) n.doc.markStyle(n.parent orelse n);
-    if (typeIs(n, "button") or typeIs(n, "submit") or typeIs(n, "reset")) n.doc.touchLayout();
+    if (n.hasAttr("placeholder") and (old_val.len == 0) != (s.len == 0)) {
+        @import("../dom_flags.zig").markSubtreeLayoutDirty(n);
+        @import("../dom_flags.zig").touchStateScoped(n.doc, n);
+    }
+    if (typeIs(n, "button") or typeIs(n, "submit") or typeIs(n, "reset")) n.doc.touchNodeLayout(n);
     w.changed();
     return Value.undefined;
 }
@@ -73,7 +76,10 @@ fn setTextareaValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const s = try bind.strNullEmpty(vm, args, 0);
     if (n.value) |old| if (std.mem.eql(u8, old, s)) return Value.undefined;
     n.value = try bind.dupe(w, s);
-    if (n.hasAttr("placeholder")) n.doc.markStyle(n.parent orelse n);
+    if (n.hasAttr("placeholder")) {
+        @import("../dom_flags.zig").markSubtreeLayoutDirty(n);
+        @import("../dom_flags.zig").touchStateScoped(n.doc, n);
+    }
     w.changed();
     return Value.undefined;
 }
@@ -88,11 +94,11 @@ fn setTextareaDefault(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.undefined;
 }
 
-fn checked(vm: *Vm, this: Value, _: []const Value) Error!Value {
+pub fn checked(vm: *Vm, this: Value, _: []const Value) Error!Value {
     return Value.fromBool(page_input.isChecked(try nodeOf(vm, this)));
 }
 
-fn setChecked(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn setChecked(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     const on = vm.toBoolean(bind.arg(args, 0));
     const was = page_input.isChecked(n);
@@ -102,7 +108,8 @@ fn setChecked(vm: *Vm, this: Value, args: []const Value) Error!Value {
     n.checked = on;
     if (was != on) {
         // `:checked` and what follows it.
-        n.doc.markStyle(n.parent orelse n);
+        @import("../dom_flags.zig").markSubtreeLayoutDirty(n);
+        @import("../dom_flags.zig").touchStateScoped(n.doc, n);
         bind.world(vm).changed();
     }
     return Value.undefined;
@@ -136,7 +143,7 @@ fn chooseOption(select: *Node, chosen: ?*Node) void {
     while (at) |x| : (at = x.nextInTree(select)) {
         if (x.isTag("option")) x.selected = x == chosen;
     }
-    select.doc.touchLayout();
+    select.doc.touchNodeLayout(select);
 }
 
 fn setOptionSelected(vm: *Vm, this: Value, args: []const Value) Error!Value {
@@ -146,7 +153,7 @@ fn setOptionSelected(vm: *Vm, this: Value, args: []const Value) Error!Value {
         if (selectOf(n)) |s| if (!s.hasAttr("multiple")) chooseOption(s, n);
     }
     n.selected = on;
-    n.doc.touchLayout();
+    n.doc.touchNodeLayout(selectOf(n) orelse n);
     bind.world(vm).changed();
     return Value.undefined;
 }
@@ -307,8 +314,7 @@ fn click(vm: *Vm, this: Value, _: []const Value) Error!Value {
     const n = try nodeOf(vm, this);
     if (n.hasAttr("disabled") and (n.isTag("button") or n.isTag("input") or n.isTag("select") or n.isTag("textarea"))) return Value.undefined;
     const w = bind.world(vm);
-    const args = [_]Value{ this, try vm.newString("click") };
-    const ok = try vm.call(w.h.fireClick, Value.undefined, &args);
+    const ok = try vm.call(w.h.fireClick, Value.undefined, &.{this});
     if (vm.toBoolean(ok) and !w.page.dead) page_input.activate(w.page, n, 0, 0, .{}, false);
     return Value.undefined;
 }
@@ -316,9 +322,9 @@ fn click(vm: *Vm, this: Value, _: []const Value) Error!Value {
 pub fn install(w: *World) Error!void {
     const vm = w.vm;
     try bind.accessors(vm, classes.proto(w, "HTMLInputElement"), &.{
-        .{ .name = "value", .get = inputValue, .set = setInputValue },
+        .{ .name = "value", .get = inputValue, .set = setInputValue, .intr = .dom_input_value, .set_intr = .dom_set_input_value },
         .{ .name = "defaultValue", .get = defaultValue, .set = setDefaultValue },
-        .{ .name = "checked", .get = checked, .set = setChecked },
+        .{ .name = "checked", .get = checked, .set = setChecked, .intr = .dom_input_checked, .set_intr = .dom_set_input_checked },
         .{ .name = "defaultChecked", .get = defaultChecked, .set = setDefaultChecked },
     });
     try bind.accessors(vm, classes.proto(w, "HTMLTextAreaElement"), &.{

@@ -11,7 +11,6 @@ const Frame = fr.Frame;
 const objmod = @import("object.zig");
 const Object = objmod.Object;
 const Value = @import("value.zig").Value;
-const b_fn = @import("b_function.zig");
 const jit = @import("jit.zig");
 const jit_calls = @import("jit_calls.zig");
 const enc = @import("jit_arm64_enc.zig");
@@ -77,10 +76,10 @@ pub fn getOrBuildStub() ?*const anyopaque {
 
     const check_obj = e.len;
     e.ldrbImm(0, 7, @intCast(@offsetOf(Object, "class")));
-    e.cmpImm64(0, @intFromEnum(objmod.Class.closure));
+    e.cmpImm64(0, @backingInt(objmod.Class.closure));
     const b_is_closure = e.len;
     e.bCond(.eq, 0);
-    e.cmpImm64(0, @intFromEnum(objmod.Class.bound));
+    e.cmpImm64(0, @backingInt(objmod.Class.bound));
     const b_not_bound = e.len;
     e.bCond(.ne, 0);
     e.ldrImm64(0, 7, @intCast(@offsetOf(Object, "payload") / 8));
@@ -142,15 +141,30 @@ pub fn getOrBuildStub() ?*const anyopaque {
     e.bImm(@as(i32, @intCast(check_obj)) - @as(i32, @intCast(e.len)));
 
     e.buf[b_not_bound] |= (@as(u32, @intCast(e.len - b_not_bound)) & 0x7FFFF) << 5;
-    e.cmpImm64(0, @intFromEnum(objmod.Class.native));
+    e.cmpImm64(0, @backingInt(objmod.Class.native));
     const b_not_native = e.len;
     e.bCond(.ne, 0);
-    e.ldrImm64(0, 7, @intCast(@offsetOf(Object, "payload") / 8));
-    e.ldrImm64(0, 0, @intCast(@offsetOf(objmod.NativeData, "func") / 8));
-    e.movImm64(1, @intFromPtr(&b_fn.fnCall));
-    e.cmpReg64(0, 1);
-    const b_not_fncall = e.len;
-    e.bCond(.ne, 0);
+    var b_is_fncall: u32 = 0;
+    var b_is_fnapply: u32 = 0;
+    @import("jit_arm64_intrinsics.zig").emitCallIntrinsics(&e, &b_is_fncall, &b_is_fnapply);
+
+    // Direct native tail-call (`!host_class` and non-intrinsic):
+    e.ldrhImm(1, 7, @intCast(@offsetOf(Object, "flags") / 2));
+    const b_host_class = e.len;
+    e.tbnz32(1, @bitOffsetOf(objmod.Flags, "host_class"), 0);
+    e.strImm64(3, 20, @intCast(@offsetOf(Frame, "pc") / 8));
+    e.mov64(6, 4);
+    e.mov64(4, 13);
+    e.mov64(5, 16);
+    e.mov64(3, 7);
+    e.mov64(2, 10);
+    e.mov64(1, 22);
+    e.mov64(0, 19);
+    e.movImm64(9, @intFromPtr(&jit_calls.jitCallNativeStub));
+    e.br(9);
+
+    // Inline `Function.prototype.call(thisArg, ...args)` unwrap:
+    e.buf[b_is_fncall] |= @as(u32, @intCast(e.len - b_is_fncall)) & 0x03FF_FFFF;
     e.subsImm32(15, 15, 1);
     const b_depth_fncall = e.len;
     e.bCond(.lt, 0);
@@ -166,28 +180,8 @@ pub fn getOrBuildStub() ?*const anyopaque {
     e.subImm64(13, 26, 2);
     e.bImm(@as(i32, @intCast(check_val)) - @as(i32, @intCast(e.len)));
 
-    // Direct native tail-call (`!host_class` and `func != fnApply`) or inline `fnApply` unwrap:
-    e.buf[b_not_fncall] |= (@as(u32, @intCast(e.len - b_not_fncall)) & 0x7FFFF) << 5;
-    e.movImm64(1, @intFromPtr(&b_fn.fnApply));
-    e.cmpReg64(0, 1);
-    const b_is_fnapply = e.len;
-    e.bCond(.eq, 0);
-    e.ldrhImm(1, 7, @intCast(@offsetOf(Object, "flags") / 2));
-    const b_host_class = e.len;
-    e.tbnz32(1, @bitOffsetOf(objmod.Flags, "host_class"), 0);
-    e.strImm64(3, 20, @intCast(@offsetOf(Frame, "pc") / 8));
-    e.mov64(6, 4);
-    e.mov64(4, 13);
-    e.mov64(5, 16);
-    e.mov64(3, 7);
-    e.mov64(2, 10);
-    e.mov64(1, 22);
-    e.mov64(0, 19);
-    e.movImm64(9, @intFromPtr(&jit_calls.jitCallNativeStub));
-    e.br(9);
-
     // Inline `Function.prototype.apply(thisArg, argArray)` unwrap:
-    e.buf[b_is_fnapply] |= (@as(u32, @intCast(e.len - b_is_fnapply)) & 0x7FFFF) << 5;
+    e.buf[b_is_fnapply] |= @as(u32, @intCast(e.len - b_is_fnapply)) & 0x03FF_FFFF;
     e.subsImm32(15, 15, 1);
     const b_depth_apply = e.len;
     e.bCond(.lt, 0);
@@ -219,11 +213,11 @@ pub fn getOrBuildStub() ?*const anyopaque {
     const b_apply_sparse = e.len;
     e.tbnz32(0, @bitOffsetOf(objmod.Flags, "has_sparse"), 0);
     e.ldrImm32(8, 2, @intCast(@offsetOf(Object, "elems_len") / 4));
-    e.cmpImm64(8, 32);
+    e.cmpImm64(8, 2048);
     const b_apply_big = e.len;
     e.bCond(.hi, 0);
     e.ldrbImm(0, 2, @intCast(@offsetOf(Object, "class")));
-    e.cmpImm64(0, @intFromEnum(objmod.Class.array));
+    e.cmpImm64(0, @backingInt(objmod.Class.array));
     const b_apply_not_arr = e.len;
     e.bCond(.ne, 0);
     e.ldrImm32(9, 2, @intCast(@offsetOf(Object, "arr_len") / 4));
@@ -234,7 +228,7 @@ pub fn getOrBuildStub() ?*const anyopaque {
     e.bImm(0);
 
     e.buf[b_apply_not_arr] |= (@as(u32, @intCast(e.len - b_apply_not_arr)) & 0x7FFFF) << 5;
-    e.cmpImm64(0, @intFromEnum(objmod.Class.arguments));
+    e.cmpImm64(0, @backingInt(objmod.Class.arguments));
     const b_apply_not_args = e.len;
     e.bCond(.ne, 0);
     e.ldrImm64(9, 2, @intCast(@offsetOf(Object, "shape") / 8));

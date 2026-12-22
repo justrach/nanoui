@@ -28,6 +28,8 @@ pub const Node = struct {
     /// scrolls itself, a finger scrolls it and holds to select.
     text_input: bool = false,
     swipe_input: bool = false,
+    /// A pen draws on it (`ui.penDraws`): a pen pressed on it never scrolls.
+    pen_input: bool = false,
     /// Holds wrapping text: may shrink below its measured width in a row.
     flexible: bool = false,
     /// Built using the preceding size; a size change needs another frame.
@@ -98,6 +100,24 @@ pub const FrameStats = struct {
     /// The scene was the last frame's, shifted: nothing was built or painted.
     retained: bool = false,
 };
+
+/// What frames have done since the context began, counted rather than timed,
+/// so a test can hold the frame path to a budget without a clock's noise: a
+/// scroll the last scene could shift builds, lays out and paints nothing.
+pub const WorkCounts = struct {
+    /// Builds of the view by a frame, every pass counted.
+    builds: u64 = 0,
+    /// Layouts of the whole tree (measure and arrange).
+    layouts: u64 = 0,
+    /// Paints of the tree into instances (twice when an atlas was reset).
+    paints: u64 = 0,
+    /// Hit indexes replaced by the boxes a paint found (`commitHits`).
+    hit_rebuilds: u64 = 0,
+    /// Scenes copied for a later scroll to shift (`retain.store`).
+    scenes_stored: u64 = 0,
+    /// Frames that shifted the last scene instead of drawing a new one.
+    retained: u64 = 0,
+};
 const Anim = struct { value: f32, frame: u64 };
 /// A widget's own state (`Context.state`): a few bytes, kept while it's drawn.
 const Memory = struct { bytes: [48]u8 align(16), frame: u64 };
@@ -160,10 +180,12 @@ pub const Context = struct {
     memory: std.AutoHashMapUnmanaged(u64, Memory) = .empty,
     /// What `ui.motion` remembers of each animated box.
     motion_store: @import("motion/store.zig").Store = .{},
-    /// The system asks for reduced motion: `ui.motion` moves at once.
+    /// The system asks for reduced motion: `ui.motion` and `animate` move at once.
     reduced_motion: bool = false,
     /// Dynamic Type, contrast, announcements (`access.zig`).
     access: @import("access.zig").Access = .{},
+    spell_check: @import("text_spell.zig").Checker = .{},
+    spellings: @import("text_spell.zig").Cache = .{},
     /// Boxes of a higher layer met while painting, drawn after the page;
     /// and the one being drawn so.
     layers: std.ArrayList(u32) = .empty,
@@ -220,6 +242,9 @@ pub const Context = struct {
     select_granularity: @import("textedit.zig").Granularity = .char,
     select_origin: [2]usize = .{ 0, 0 },
     undo_op: @import("textedit.zig").UndoOp = .none,
+    /// The view's own Undo and Redo: offered this frame, and in the last
+    /// finished one (`offerUndo`).
+    undo_offers: @import("undo_offer.zig").State = .{},
     paste_op: bool = false,
     building: bool = false,
     right_press: bool = false,
@@ -262,6 +287,9 @@ pub const Context = struct {
     /// a toolbar there makes it the toolbar's height. On macOS, the traffic
     /// lights center vertically in it unless `traffic_lights` says otherwise.
     title_bar_height: f32 = 28,
+    /// Room occupied by the window buttons on GTK and Windows:
+    /// widths at left and right, height at top, in points.
+    title_bar_insets: types.Edges = .{},
     /// Optional explicit macOS traffic-light center `(x, y)` for this frame,
     /// overriding automatic centering in `title_bar_height`. Cleared each frame.
     traffic_lights: ?types.Point = null,
@@ -284,6 +312,7 @@ pub const Context = struct {
     /// Set while an animated value has not reached its target.
     animating: bool = false,
     stats: FrameStats = .{},
+    work: WorkCounts = .{},
     /// Set when the pointer is over something clickable.
     cursor_hand: bool = false,
     /// Whether what `interact` makes clickable shows the pointing hand. An
@@ -299,13 +328,14 @@ pub const Context = struct {
     custom_cursor: ?*anyopaque = null,
     /// Springs and tweens (`motion.zig`), kept across frames.
     motion: @import("motion.zig").State = .{},
-    /// The system's Reduce Motion: springs and tweens are their target.
+    /// The system's Reduce Motion: springs, tweens and `animate` are their target.
     reduce_motion: bool = false,
     /// Horizontal offsets of `scroll_x` boxes, by id.
     scroll_x: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     truncates: std.AutoHashMapUnmanaged(u64, text.Cut) = .empty,
     text_warmed: bool = false,
-    time_driven: enum { none, slow, fast } = .none,
+    /// Spin or pulse in this frame: it moves with the clock (`next_frame.zig`).
+    time_driven: @import("next_frame.zig").TimeDriven = .none,
     painting_group: bool = false,
     wake_trace: ?*@import("wake_trace.zig").Trace = null,
 
@@ -386,82 +416,11 @@ pub const Context = struct {
         return std.fmt.allocPrint(c.alloc(), fmt, args) catch "…";
     }
     /// Starts building a frame: the root fills the window.
-    pub fn begin(c: *Context) void {
-        c.noteModality();
-        c.tooltip = .{};
-        c.input.beginKeys();
-        if (c.frame == 0 and c.nodes.capacity == 0) hooks.warmMaps(c);
-        // Tab moves the focus on, unless a text field has it (it takes Tab).
-        if (c.input.key == .tab and (c.focus == 0 or !c.focus_is_text) and c.last_focusable_ids.items.len > 0) {
-            hooks.focusCycle(c, c.input.shift);
-            c.input.key = null;
-        }
-        // Assistive activation targets a control from the previous tree.
-        // Set focus before any control reads it or draws its indicator.
-        if (c.input.a11y_press != 0 and
-            std.mem.indexOfScalar(u64, c.last_focusable_ids.items, c.input.a11y_press) != null)
-            c.focus = c.input.a11y_press;
-        scroll_mod.updateScrollbarDrag(c);
-        _ = c.arena.reset(.retain_capacity);
-        c.textures.clearRetainingCapacity();
-        c.gradients.clearRetainingCapacity();
-        c.nodes.clearRetainingCapacity();
-        c.stack.clearRetainingCapacity();
-        c.next_hits.clearRetainingCapacity();
-        c.a11y_items.clearRetainingCapacity();
-        c.focusable_ids.clearRetainingCapacity();
-        c.stage_count = 0;
-        c.cursor_hand = false;
-        c.cursor_text = false;
-        c.cursor = null;
-        c.traffic_lights = null;
-        c.focused_text = null;
-        c.focused_multiline = false;
-        c.focused_password = false;
-        c.wants_wheel = false;
-        c.wants_moves = false;
-        c.retain.virtual_list = false;
-        c.scroll_cap.clearRetainingCapacity();
-        c.helps.clearRetainingCapacity();
-        c.drop_targets.clearRetainingCapacity();
-        c.building = true;
-        c.nodes.append(c.gpa, .{
-            .id = 0x9e3779b97f4a7c15,
-            .style = .{ .width = .{ .px = c.size.w }, .height = .{ .px = c.size.h } },
-        }) catch @panic("OOM");
-        c.stack.append(c.gpa, 0) catch @panic("OOM");
-    }
-
+    pub const begin = hooks.begin;
     /// A frame whose interactions changed state is built again, the input's
     /// edges spent. `close_request` is not an edge: a one-shot ask survives.
-    pub fn rebuild(c: *Context) void {
-        c.input.clearEdges();
-        c.undo_op = .none;
-        c.paste_op = false;
-        c.changed = false;
-        c.begin();
-    }
-    pub fn finish(c: *Context) void {
-        c.building = false;
-        if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
-        c.focus_is_text = c.focus != 0 and c.focused_text != null;
-        std.mem.swap(std.ArrayList(u64), &c.last_focusable_ids, &c.focusable_ids);
-        if (c.right_press) {
-            c.input.down = false;
-            c.right_press = false;
-        }
-        c.input.clearEdges();
-        c.undo_op = .none;
-        c.paste_op = false;
-        c.changed = false;
-        if (!c.input.down) c.active = 0;
-        c.focus_select_all = false;
-        c.frame += 1;
-        // Forget animations of widgets gone for a while.
-        if (c.frame % 120 == 0) hooks.forgetStale(c);
-        c.motion.prune(c.frame);
-        if (@hasField(@TypeOf(c.text.images), "wants_frame") and c.text.images.wants_frame) c.animationFrame();
-    }
+    pub const rebuild = hooks.rebuild;
+    pub const finish = hooks.finish;
 
     pub fn childId(c: *Context, key: ?[]const u8) u64 {
         const parent = &c.nodes.items[c.stack.items[c.stack.items.len - 1]];
@@ -550,6 +509,9 @@ pub const Context = struct {
     const scroll_mod = @import("scroll.zig");
     pub const focusNext = hooks.focusNext;
     pub const focusCycle = hooks.focusCycle;
+    pub const focusedId = hooks.focusedId;
+    pub const focusId = hooks.focusId;
+    pub const wasFocusable = hooks.wasFocusable;
     pub const startDrag = hooks.startDrag;
     pub const help = hooks.help;
     pub const hotHelp = hooks.hotHelp;
@@ -562,13 +524,17 @@ pub const Context = struct {
     pub const adjustable = hooks.adjustable;
     pub const a11yStep = hooks.a11yStep;
     pub const a11yPress = hooks.a11yPress;
+    pub const a11yRevealText = hooks.a11yRevealText;
     pub const shortcut = hooks.shortcut;
+    /// The Edit menu's Undo and Redo for the view's own steps (`undo_offer.zig`).
+    pub const offerUndo = @import("undo_offer.zig").offerUndo;
+    pub const undoItem = @import("undo_offer.zig").undoItem;
     pub const state = hooks.state;
     pub const animate = hooks.animate;
     /// Asks for another frame as soon as the display can show it: for views
     /// that animate from `time` every frame.
     pub const animationFrame = hooks.animationFrame;
-    /// This frame only slid a clip (a sidebar seam).
+    /// Kept for apps that call it: the same as `animationFrame`.
     pub const clipShift = hooks.clipShift;
     /// From any thread: a frame is wanted at the display's next refresh.
     pub const requestFrameFromAnyThread = hooks.requestFrameFromAnyThread;

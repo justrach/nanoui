@@ -24,6 +24,7 @@ pub const PageDropPhase = window_types.PageDropPhase;
 pub const PageDropOffer = window_types.PageDropOffer;
 pub const PageDropEvent = window_types.PageDropEvent;
 pub const PageFileDrop = window_types.PageFileDrop;
+pub const PageFileDrag = window_types.PageFileDrag;
 pub const PageDownloadRequest = window_types.PageDownloadRequest;
 pub const PageDownloadStatus = window_types.PageDownloadStatus;
 pub const PageDownloadResult = window_types.PageDownloadResult;
@@ -159,6 +160,17 @@ pub const Window = struct {
         } else if (self.page_options != null) {
             self.pending_req.submitUrl(self.app.gpa, url) catch {};
         }
+    }
+
+    /// iOS has no prepared-file drag session; capture always returns null.
+    pub fn pageFileDragGesture(_: *const Window) ?window_types.PageFileDrag.Gesture {
+        return null;
+    }
+
+    /// iOS pages cannot start an AppKit-style file drag (`UIDragInteraction`
+    /// file promises are a follow-up, as inbound drops are).
+    pub fn startPageFileDrag(_: *Window, _: window_types.PageFileDrag) !void {
+        return error.FileDragUnsupported;
     }
 
     /// Starts an explicit GET navigation with optional per-request headers.

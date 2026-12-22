@@ -10,6 +10,7 @@ const std = @import("std");
 const jni = @import("jni.zig");
 const activity = @import("activity.zig");
 const ime_mode = @import("ime_mode.zig");
+const ime_sync_model = @import("ime_sync_model.zig");
 
 /// The EditText, a global reference, made once for the activity (and let
 /// go with it, `release`).
@@ -22,15 +23,18 @@ var edit_multiline: ?bool = null;
 
 /// The read request identifies the caller even across focus changes.
 pub const ReadId = usize;
-const Read = struct { id: ReadId, text: ?[]u8 };
+pub const Selection = ime_sync_model.Selection;
+/// The EditText's committed text, and its selection in that text (null:
+/// none, or a failed read).
+const Read = struct { id: ReadId, text: ?[]u8, selection: ?Selection = null };
 var next_read: ReadId = 0; // app thread only
 var result_mutex: std.c.pthread_mutex_t = .{};
 var read_slot: ?Read = null;
 
 /// A write of the app's field into the EditText, posted to Java's thread.
-pub const SyncKind = @import("ime_sync_model.zig").WriteKind;
+pub const SyncKind = ime_sync_model.WriteKind;
 pub const WriteId = usize;
-const Write = struct { id: WriteId, text: []u8, caret: usize, kind: SyncKind, multiline: bool };
+const Write = struct { id: WriteId, text: []u8, selection: Selection, kind: SyncKind, multiline: bool };
 const WriteResult = struct { id: WriteId, applied: bool };
 var next_write: WriteId = 0; // app thread only
 var write_result: ?WriteResult = null; // protected by result_mutex
@@ -94,15 +98,22 @@ pub fn requestRead() ?ReadId {
 }
 
 fn readJob(ctx: ?*anyopaque, env: jni.Env) void {
-    discardRead(exchangeRead(.{ .id = @intFromPtr(ctx), .text = readText(env) }));
+    var read: Read = .{ .id = @intFromPtr(ctx), .text = null };
+    readEdit(env, &read);
+    discardRead(exchangeRead(read));
 }
 
-fn readText(env: jni.Env) ?[]u8 {
-    if (edit == null) return null;
+fn readEdit(env: jni.Env, read: *Read) void {
+    if (edit == null) return;
     const frame = jni.Frame.push(env, 16);
     defer frame.pop();
-    const editable = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return null;
-    return committed(env, editable);
+    const editable = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return;
+    const run = composing(env, editable);
+    const text = committed(env, editable, run) orelse return;
+    read.text = text;
+    const anchor = jni.call(env, edit, "getSelectionStart", "()I", &.{}) orelse return;
+    const caret = jni.call(env, edit, "getSelectionEnd", "()I", &.{}) orelse return;
+    read.selection = ime_sync_model.readSelection(text, anchor, caret, run);
 }
 
 fn exchangeRead(replacement: ?Read) ?Read {
@@ -117,14 +128,22 @@ fn discardRead(answer: ?Read) void {
     if (answer) |read| if (read.text) |text| c_alloc.free(text);
 }
 
-/// The EditText's text without the run the IME is still composing (the
-/// pinyin letters): only committed text reaches the field, so tapping a
-/// candidate shows the Chinese at once, not the pinyin it was typed as.
-fn committed(env: jni.Env, editable: jni.Object) ?[]u8 {
+/// The run the IME is still composing in `editable` (the pinyin letters),
+/// in the Editable's own units; null when nothing is composing.
+fn composing(env: jni.Env, editable: jni.Object) ?[2]i32 {
     const len = jni.call(env, editable, "length", "()I", &.{}) orelse 0;
     const cs = composingEdge(env, editable, "getComposingSpanStart");
     const ce = composingEdge(env, editable, "getComposingSpanEnd");
-    if (cs < 0 or ce <= cs or ce > len) return jni.toString(env, c_alloc, editable) catch null;
+    if (cs < 0 or ce <= cs or ce > len) return null;
+    return .{ cs, ce };
+}
+
+/// The EditText's text without the composing run: only committed text
+/// reaches the field, so tapping a candidate shows the Chinese at once,
+/// not the pinyin it was typed as.
+fn committed(env: jni.Env, editable: jni.Object, run: ?[2]i32) ?[]u8 {
+    const cs, const ce = run orelse return jni.toString(env, c_alloc, editable) catch null;
+    const len = jni.call(env, editable, "length", "()I", &.{}) orelse return null;
     const a = textOf(env, editable, 0, cs) orelse return null;
     defer c_alloc.free(a);
     const b = textOf(env, editable, ce, len) orelse return null;
@@ -156,15 +175,15 @@ pub fn takeRead(id: ReadId) ?Read {
     return null;
 }
 
-/// Has Java's thread put `text` into the EditText, with the caret at
-/// `caret`. Runs on Java's thread, so a View is only touched there.
-pub fn postWrite(text: []const u8, caret: usize, kind: SyncKind, multiline: bool) ?WriteId {
+/// Has Java's thread put `text` into the EditText, with `selection` (UTF-8
+/// bytes). Runs on Java's thread, so a View is only touched there.
+pub fn postWrite(text: []const u8, selection: Selection, kind: SyncKind, multiline: bool) ?WriteId {
     const w = c_alloc.create(Write) catch return null;
     next_write +%= 1;
     w.* = .{ .id = next_write, .text = c_alloc.dupe(u8, text) catch {
         c_alloc.destroy(w);
         return null;
-    }, .caret = caret, .kind = kind, .multiline = multiline };
+    }, .selection = selection, .kind = kind, .multiline = multiline };
     if (!activity.onUiThreadOwned(w, writeJob, freeWrite)) {
         freeWrite(w);
         return null;
@@ -204,11 +223,13 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         const owner = activity.activity orelse return false;
         if (!ensureEdit(env, owner.clazz)) return false;
     } else if (edit == null) return false;
-    const at = selectionOffset(w.text, w.caret) orelse return false;
+    const anchor = selectionOffset(w.text, w.selection.anchor) orelse return false;
+    const caret = selectionOffset(w.text, w.selection.caret) orelse return false;
     const s = jni.string(env, w.text) orelse return false;
     defer jni.deleteLocal(env, s);
     const current = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return false;
     defer jni.deleteLocal(env, current);
+    if (w.kind == .move_selection and edit_multiline == w.multiline) return moveSelection(w, env, current);
     const same = jni.callStatic(env, "android/text/TextUtils", "equals", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Z", &.{ jni.ref(current), jni.ref(s) }) orelse return false;
     // Composition belongs to the old field even when both hold the same text.
     if (w.kind != .same_field or !same)
@@ -219,7 +240,7 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         const len = jni.call(env, current, "length", "()I", &.{}) orelse return false;
         _ = jni.call(env, current, "replace", "(IILjava/lang/CharSequence;)Landroid/text/Editable;", &.{ jni.int(0), jni.int(len), jni.ref(s) }) orelse return false;
     }
-    _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(at), jni.int(at) }) orelse return false;
+    _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(anchor), jni.int(caret) }) orelse return false;
     const mode_changed = edit_multiline != w.multiline;
     if (mode_changed) {
         edit_multiline = null;
@@ -232,8 +253,34 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
         _ = jni.call(env, inputMethods(env, owner.clazz), "restartInput", "(Landroid/view/View;)V", &.{jni.ref(edit)}) orelse return false;
     }
     edit_multiline = w.multiline;
-    // Install the base and caret before starting the keyboard's connection.
+    // Install the base and selection before starting the keyboard's connection.
     if (w.kind == .open_keyboard) show(null, env);
+    return true;
+}
+
+/// The field moved its selection over the text the EditText holds: the
+/// EditText's selection follows. A run the IME is composing (not yet in the
+/// field) is committed where it is first, as Android's own fields do when a
+/// tap moves the caret, and the next read brings it to the field. Text the
+/// IME has typed since the field last read it (a tap right after quick
+/// typing) stays, and the selection is moved onto it (`rebase`).
+fn moveSelection(w: *const Write, env: jni.Env, current: jni.Object) bool {
+    const run = composing(env, current);
+    const text = committed(env, current, run) orelse return false;
+    defer c_alloc.free(text);
+    // Not a boundary (never, from `rebase`): skip, rather than fail and have
+    // the field's whole text written over the IME's.
+    const anchor = selectionOffset(text, ime_sync_model.rebase(w.text, text, w.selection.anchor)) orelse return true;
+    const caret = selectionOffset(text, ime_sync_model.rebase(w.text, text, w.selection.caret)) orelse return true;
+    if (run != null)
+        _ = jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", "removeComposingSpans", "(Landroid/text/Spannable;)V", &.{jni.ref(current)}) orelse return false;
+    const a = ime_sync_model.withRun(anchor, run);
+    const c = ime_sync_model.withRun(caret, run);
+    _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(a), jni.int(c) }) orelse return false;
+    // The IME's own idea of what it composes goes with the run.
+    if (run == null) return true;
+    const owner = activity.activity orelse return false;
+    _ = jni.call(env, inputMethods(env, owner.clazz), "restartInput", "(Landroid/view/View;)V", &.{jni.ref(edit)}) orelse return false;
     return true;
 }
 

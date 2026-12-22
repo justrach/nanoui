@@ -69,6 +69,8 @@ const Fake = struct {
     registered: ?*Com = null,
     close_on_view: ?*App = null,
     close_on_register: ?*App = null,
+    caption_script: [512]u8 = undefined,
+    caption_len: usize = 0,
 
     const vtable = table();
     fn table() [58]*const anyopaque {
@@ -80,6 +82,8 @@ const Fake = struct {
         t[6] = &bounds;
         t[24] = &close;
         t[25] = &webView;
+        t[27] = &script;
+        t[29] = &script;
         t[55] = &register;
         t[56] = &remove;
         t[35] = &remove;
@@ -88,6 +92,11 @@ const Fake = struct {
     }
     fn self(c: *Com) *Fake {
         return @fieldParentPtr("com", c);
+    }
+    fn script(c: *Com, js: [*:0]const u16, _: ?*Com) callconv(.winapi) HRESULT {
+        const f = self(c);
+        f.caption_len = std.unicode.utf16LeToUtf8(&f.caption_script, std.mem.span(js)) catch return -1;
+        return wv.S_OK;
     }
     fn unexpected() callconv(.winapi) void {
         @panic("unexpected COM call after cancellation");
@@ -269,7 +278,7 @@ const Closing = struct {
         const p: *Page = @ptrCast(@alignCast(call.page.?));
         // Nested IPC resets its boolean dispatch flag before the outer call
         // finishes. The handler's stack pin must still protect this page.
-        ipc.handlePageMessage(call.window, p, "{\"t\":\"log\"}", "");
+        ipc.handlePageMessage(call.window, p, "{\"t\":\"log\"}", "", true);
         call.window.app.destroy();
         // The App and Window are gone, even though the outer call is live.
         _ = event(self.handler, @ptrFromInt(0x10));
@@ -351,4 +360,29 @@ test "WebView2: custom parent keeps internal messages on the owner and drops sta
     try testing.expect(host.win.pageFor(0) == null);
     try testing.expectEqual(replacement, host.win.pageFor(replacement.target.id).?);
     try testing.expectEqual(replacement.owner_hwnd, replacement.hwnd);
+}
+
+test "WebView2 caption overlay publishes CSS room at document start and clears it in full screen" {
+    const host = try Host.init();
+    defer host.app.destroy();
+    const p = try host.makePage(false, null);
+    var view: Fake = .{};
+    p.webview = &view.com;
+    host.win.title_bar = .hidden;
+    host.win.caption = .{ .hwnd = @ptrFromInt(0x2000) };
+    defer host.win.caption = null;
+    const caption = @import("caption.zig");
+    caption.installInsets(p);
+    try testing.expect(std.mem.indexOf(u8, view.caption_script[0..view.caption_len], "titlebar-right','138px'") != null);
+    try testing.expect(std.mem.indexOf(u8, view.caption_script[0..view.caption_len], "titlebar-height','32px'") != null);
+    host.win.resizable = false;
+    caption.sendInsets(p);
+    try testing.expect(std.mem.indexOf(u8, view.caption_script[0..view.caption_len], "titlebar-right','92px'") != null);
+    host.win.full_screen = true;
+    caption.sendInsets(p);
+    try testing.expect(std.mem.indexOf(u8, view.caption_script[0..view.caption_len], "titlebar-right','0px'") != null);
+    host.win.full_screen = false;
+    host.win.caption = null;
+    caption.installInsets(p);
+    try testing.expect(std.mem.indexOf(u8, view.caption_script[0..view.caption_len], "titlebar-height','0px'") != null);
 }

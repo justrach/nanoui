@@ -46,72 +46,89 @@ function crossWindow(id, self) {
 }
 
 const gone = 0, cross = 2;
-const remotes = new Map();
-const eventStates = new WeakMap();
-$.remoteEventState = (event) => eventStates.get(event)?.();
+const noop = () => {};
+const proxyMeta = new WeakMap();
+$.remoteEventState = (event) => {
+  const m = proxyMeta.get(event);
+  return m ? (m.ev ??= $.remote(11, m.peer, m.id)) : undefined;
+};
 // A function read off a window, and this window's of that name: what it still does
 // once the frame has gone. Sentry and others read clean natives from an iframe they
 // remove straight away, and go on to bind and call them.
 const localOf = new WeakMap();
+const orphanOf = (m) => (m.callable && $.peerState(m.peer) === gone ? localOf.get(m.p) ?? Function.prototype : null);
+const remoteHandler = {
+  get(t, k) {
+    const m = proxyMeta.get(t);
+    const isWindow = m.id === 0;
+    const s = isWindow ? $.peerState(m.peer) : 1;
+    if (s === cross) return crossWindow(m.peer, m.p)[k];
+    if (isWindow) {
+      if (k === "postMessage") {
+        return s === gone ? noop : (m.send ??= (data, target, transfer) => $.postTo(m.peer, $.wire(data, $.windowTransfer(target, transfer)), targetOrigin(target)));
+      }
+      if (k === "closed" && s === gone) return true;
+    }
+    if (k === Symbol.iterator) return $.remote(9, m.peer, m.id, "iterator");
+    if (typeof k === "symbol") return k === Symbol.toStringTag ? $.remote(0, m.peer, m.id, "constructor")?.name : undefined;
+    const v = $.remote(0, m.peer, m.id, k);
+    if (v === undefined && m.callable) {
+      const left = orphanOf(m);
+      if (left) return left[k];
+    }
+    if (isWindow && typeof v === "function" && typeof g[k] === "function") localOf.set(v, g[k]);
+    return v;
+  },
+  set(t, k, v) {
+    const m = proxyMeta.get(t);
+    if ((m.id === 0 ? $.peerState(m.peer) : 1) === cross) { crossWindow(m.peer, m.p)[k] = v; return true; }
+    if (typeof k !== "symbol") $.remote(1, m.peer, m.id, k, v);
+    return true;
+  },
+  has(t, k) {
+    const m = proxyMeta.get(t);
+    return (m.id === 0 ? $.peerState(m.peer) : 1) === cross ? k in crossWindow(m.peer, m.p) : typeof k !== "symbol" && Boolean($.remote(2, m.peer, m.id, k));
+  },
+  deleteProperty(t, k) {
+    const m = proxyMeta.get(t);
+    return (m.id === 0 ? $.peerState(m.peer) : 1) === cross ? delete crossWindow(m.peer, m.p)[k] : typeof k === "symbol" || $.remote(3, m.peer, m.id, k) !== false;
+  },
+  ownKeys(t) {
+    const m = proxyMeta.get(t);
+    return (m.id === 0 ? $.peerState(m.peer) : 1) === cross ? [] : Array.from($.remote(4, m.peer, m.id) ?? []);
+  },
+  getOwnPropertyDescriptor(t, k) {
+    const m = proxyMeta.get(t);
+    if ((m.id === 0 ? $.peerState(m.peer) : 1) === cross) return Reflect.getOwnPropertyDescriptor(crossWindow(m.peer, m.p), k);
+    if (typeof k === "symbol") return undefined;
+    const enumerable = $.remote(5, m.peer, m.id, k);
+    if (enumerable === undefined) return undefined;
+    // The local array target's length is non-configurable, as the remote's is.
+    const length = m.array && k === "length";
+    return { value: $.remote(0, m.peer, m.id, k), writable: true, enumerable, configurable: !length };
+  },
+  getPrototypeOf(t) {
+    const m = proxyMeta.get(t);
+    return (m.id === 0 ? $.peerState(m.peer) : 1) === cross ? null : $.remote(8, m.peer, m.id) ?? null;
+  },
+  apply(t, self, args) {
+    const m = proxyMeta.get(t);
+    const left = orphanOf(m);
+    return left ? Reflect.apply(left, self, args) : $.remote(6, m.peer, m.id, self, args);
+  },
+  construct(t, args) {
+    const m = proxyMeta.get(t);
+    const left = orphanOf(m);
+    return left ? Reflect.construct(left, args) : $.remote(7, m.peer, m.id, args) ?? {};
+  },
+};
 $.hook("makeRemote", (peer, id, callable, array) => {
-  const key = peer + ":" + id;
-  let p = remotes.get(key);
-  if (p) return p;
-  const call = (op, a, b) => $.remote(op, peer, id, a, b);
-  const isWindow = id === 0;
-  const state = isWindow ? () => $.peerState(peer) : () => 1;
-  const far = () => crossWindow(peer, p);
-  const send = (data, target, transfer) => $.postTo(peer, $.wire(data, $.windowTransfer(target, transfer)), targetOrigin(target));
-  const orphan = () => (callable && $.peerState(peer) === gone ? localOf.get(p) ?? Function.prototype : null);
   // An array must remain an array to Array.isArray and structuredClone.
-  p = new Proxy(callable ? function () {} : array ? [] : {}, {
-    get(_, k) {
-      const s = state();
-      if (s === cross) return far()[k];
-      if (isWindow) {
-        if (k === "postMessage") return s === gone ? () => {} : send;
-        if (k === "closed" && s === gone) return true;
-      }
-      if (k === Symbol.iterator) return call(9, "iterator");
-      if (typeof k === "symbol") return k === Symbol.toStringTag ? call(0, "constructor")?.name : undefined;
-      const v = call(0, k);
-      if (v === undefined && callable) {
-        const left = orphan();
-        if (left) return left[k];
-      }
-      if (isWindow && typeof v === "function" && typeof g[k] === "function") localOf.set(v, g[k]);
-      return v;
-    },
-    set(_, k, v) {
-      if (state() === cross) { far()[k] = v; return true; }
-      if (typeof k !== "symbol") call(1, k, v);
-      return true;
-    },
-    has(_, k) { return state() === cross ? k in far() : typeof k !== "symbol" && Boolean(call(2, k)); },
-    deleteProperty(_, k) { return state() === cross ? delete far()[k] : typeof k === "symbol" || call(3, k) !== false; },
-    ownKeys() { return state() === cross ? [] : Array.from(call(4) ?? []); },
-    getOwnPropertyDescriptor(_, k) {
-      if (state() === cross) return Reflect.getOwnPropertyDescriptor(far(), k);
-      if (typeof k === "symbol") return undefined;
-      const enumerable = call(5, k);
-      if (enumerable === undefined) return undefined;
-      // The local array target's length is non-configurable, as the remote's is.
-      const length = array && k === "length";
-      return { value: call(0, k), writable: true, enumerable, configurable: !length };
-    },
-    getPrototypeOf() { return state() === cross ? null : call(8) ?? null; },
-    apply(_, self, args) {
-      const left = orphan();
-      return left ? Reflect.apply(left, self, args) : call(6, self, args);
-    },
-    construct(_, args) {
-      const left = orphan();
-      return left ? Reflect.construct(left, args) : call(7, args) ?? {};
-    },
-  });
-  remotes.set(key, p);
-  let eventState;
-  eventStates.set(p, () => eventState ??= call(11));
+  const target = callable ? function () {} : array ? [] : {};
+  const p = new Proxy(target, remoteHandler);
+  const m = { peer, id, callable, array, p, ev: undefined, send: undefined };
+  proxyMeta.set(target, m);
+  proxyMeta.set(p, m);
   return p;
 });
 // Arguments already are a list. Iterating their remote proxy here would call

@@ -146,3 +146,17 @@ test "more unicode properties" {
         .{ .src = "/\\p{Pd}/u.test('-') + ',' + /\\p{Hex_Digit}+/u.exec('xfa')[0]", .want = "true,fa" },
     });
 }
+
+test "greedy single_loop, excluded pair, and any_nl lead-set fast paths" {
+    try t.expectAll(&.{
+        .{ .src = "/[^<>]+/.exec('<div class=\"a\">hi</div>')[0]", .want = "div class=\"a\"" },
+        .{ .src = "/[\\s\\S]+z/.exec('ab\\ncd\\nezxy')[0]", .want = "ab\ncd\nez" },
+        .{ .src = "/.*(?:b|d)x/.exec('aaaaaabccdeeeedx')[0]", .want = "aaaaaabccdeeeedx" },
+        .{ .src = "/[^\"\\n]+$/.exec('line1\"abc')[0]", .want = "abc" },
+        .{ .src = "/[\\s\\S]/.test('\\n') + ',' + /[\\s\\S]/.test('a')", .want = "true,true" },
+        .{ .src = "'--12--345--'.match(/\\d+/g).join(',')", .want = "12,345" },
+        .{ .src = "/[a-z]{2,3}/.exec('1abcd')[0] + ',' + /\\w+bar/.test('___foobar') + ',' + /foo\\s+bar/.test('nobaz')", .want = "abc,true,false" },
+        .{ .src = "var sy = /foo/y; sy.lastIndex = 1; sy.test('xfooy') + ',' + sy.test('xfooy')", .want = "true,false" },
+        .{ .src = "'a'.match(/a*/g).join('|') + '#' + 'a'.match(/a+/g).join('|')", .want = "a|#a" },
+    });
+}

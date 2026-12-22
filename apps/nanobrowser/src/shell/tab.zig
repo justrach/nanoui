@@ -115,7 +115,7 @@ pub const Tab = struct {
     pub fn pushed(t: *Tab, page: *Page, to: []const u8) void {
         if (t.history.items.len == 0) return;
         const copy = t.gpa.dupe(u8, to) catch return;
-        for (t.history.items[t.at + 1..]) |e| t.gpa.free(e.url);
+        for (t.history.items[t.at + 1 ..]) |e| t.gpa.free(e.url);
         t.history.items.len = t.at + 1;
         t.history.items[t.at].doc = page;
         t.history.append(t.gpa, .{ .url = copy, .doc = page }) catch {

@@ -16,8 +16,8 @@ const Vm = js.Vm;
 const Error = js.Error;
 const World = bind.World;
 
-const tag_style: u32 = 0x5354594c;
-const tag_computed: u32 = 0x434f4d50;
+pub const tag_style: u32 = 0x5354594c;
+pub const tag_computed: u32 = 0x434f4d50;
 
 const Decl = struct { name: []const u8, value: []const u8, important: bool };
 
@@ -31,8 +31,51 @@ fn thisStyle(vm: *Vm, this: Value) Error!*Node {
     return hostNode(o);
 }
 
+const DeclBuf = struct {
+    inl: [16]Decl = undefined,
+    inl_len: usize = 0,
+    used_extra: bool = false,
+    extra: std.ArrayList(Decl) = .empty,
+
+    fn deinit(b: *DeclBuf, gpa: std.mem.Allocator) void {
+        b.extra.deinit(gpa);
+    }
+
+    fn append(b: *DeclBuf, gpa: std.mem.Allocator, d: Decl) Error!void {
+        if (b.used_extra) {
+            try b.extra.append(gpa, d);
+        } else if (b.inl_len < b.inl.len) {
+            b.inl[b.inl_len] = d;
+            b.inl_len += 1;
+        } else {
+            b.used_extra = true;
+            try b.extra.appendSlice(gpa, b.inl[0..b.inl_len]);
+            b.inl_len = 0;
+            try b.extra.append(gpa, d);
+        }
+    }
+
+    fn items(b: *const DeclBuf) []const Decl {
+        return if (b.used_extra) b.extra.items else b.inl[0..b.inl_len];
+    }
+
+    fn slice(b: *DeclBuf) []Decl {
+        return if (b.used_extra) b.extra.items else b.inl[0..b.inl_len];
+    }
+
+    fn orderedRemove(b: *DeclBuf, i: usize) void {
+        if (b.used_extra) {
+            _ = b.extra.orderedRemove(i);
+        } else {
+            const sl = b.inl[0..b.inl_len];
+            std.mem.copyForwards(Decl, sl[i .. b.inl_len - 1], sl[i + 1 .. b.inl_len]);
+            b.inl_len -= 1;
+        }
+    }
+};
+
 /// The attribute's declarations, slices of it; later ones win when asked by name.
-fn parse(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Decl)) Error!void {
+fn parseBuf(gpa: std.mem.Allocator, text: []const u8, out: *DeclBuf) Error!void {
     var i: usize = 0;
     while (i < text.len) {
         var depth: u32 = 0;
@@ -81,19 +124,45 @@ fn find(list: []const Decl, name: []const u8) ?Decl {
 }
 
 fn write(w: *World, n: *Node, list: []const Decl) Error!void {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(w.gpa);
-    for (list) |d| {
-        if (out.items.len > 0) try out.append(w.gpa, ' ');
-        try out.appendSlice(w.gpa, d.name);
-        try out.appendSlice(w.gpa, ": ");
-        try out.appendSlice(w.gpa, d.value);
-        if (d.important) try out.appendSlice(w.gpa, " !important");
-        try out.append(w.gpa, ';');
+    var total: usize = 0;
+    for (list, 0..) |d, idx| {
+        if (idx > 0) total += 1;
+        total += d.name.len + 2 + d.value.len + (if (d.important) " !important".len else 0) + 1;
     }
-    if (out.items.len == 0 and n.hasAttr("style")) {
-        try mutate.removeAttr(w, n, "style");
-    } else try mutate.setAttr(w, n, "style", out.items);
+    if (total == 0) {
+        if (n.hasAttr("style")) try mutate.removeAttr(w, n, "style") else try mutate.setAttr(w, n, "style", "");
+        return;
+    }
+    var sbuf: [512]u8 = undefined;
+    var heap_buf: ?[]u8 = null;
+    defer if (heap_buf) |hb| w.gpa.free(hb);
+    const dst = if (total <= sbuf.len) sbuf[0..total] else blk: {
+        const hb = try w.gpa.alloc(u8, total);
+        heap_buf = hb;
+        break :blk hb;
+    };
+    var pos: usize = 0;
+    for (list, 0..) |d, idx| {
+        if (idx > 0) {
+            dst[pos] = ' ';
+            pos += 1;
+        }
+        @memcpy(dst[pos .. pos + d.name.len], d.name);
+        pos += d.name.len;
+        dst[pos] = ':';
+        dst[pos + 1] = ' ';
+        pos += 2;
+        @memcpy(dst[pos .. pos + d.value.len], d.value);
+        pos += d.value.len;
+        if (d.important) {
+            const imp = " !important";
+            @memcpy(dst[pos .. pos + imp.len], imp);
+            pos += imp.len;
+        }
+        dst[pos] = ';';
+        pos += 1;
+    }
+    try mutate.setAttr(w, n, "style", dst);
 }
 
 /// Sets (or, for "", removes) one property. `name` is dashed.
@@ -127,31 +196,32 @@ fn setValue(w: *World, n: *Node, name: []const u8, value: []const u8, important:
             }
         }
     }
-    var list: std.ArrayList(Decl) = .empty;
+    var list: DeclBuf = .{};
     defer list.deinit(w.gpa);
-    try parse(w.gpa, cur, &list);
+    try parseBuf(w.gpa, cur, &list);
     var i: usize = 0;
     var place: ?usize = null;
-    while (i < list.items.len) {
-        if (std.ascii.eqlIgnoreCase(list.items[i].name, name)) {
+    while (i < list.items().len) {
+        if (std.ascii.eqlIgnoreCase(list.items()[i].name, name)) {
             if (place == null) {
                 place = i;
                 i += 1;
-            } else _ = list.orderedRemove(i);
+            } else list.orderedRemove(i);
         } else i += 1;
     }
     if (trimmed.len == 0) {
         if (place) |p| {
-            _ = list.orderedRemove(p);
-            try write(w, n, list.items);
+            list.orderedRemove(p);
+            try write(w, n, list.items());
         }
         return;
     }
     if (place) |p| {
-        list.items[p].value = trimmed;
-        list.items[p].important = important;
+        const sl = list.slice();
+        sl[p].value = trimmed;
+        sl[p].important = important;
     } else try list.append(w.gpa, .{ .name = name, .value = trimmed, .important = important });
-    try write(w, n, list.items);
+    try write(w, n, list.items());
 }
 
 /// camelCase to the dashed name, in `buf`; null when too long.
@@ -177,6 +247,31 @@ fn dashed(buf: []u8, name: []const u8) ?[]const u8 {
     return buf[0..i];
 }
 
+pub fn resolveCssProp(name: []const u8) ?u16 {
+    if (name.len == 0 or name.len > 60) return null;
+    if (std.mem.eql(u8, name, "cssFloat")) return names.indexOf("float");
+    var buf: [128]u8 = undefined;
+    const d = dashed(&buf, name) orelse return null;
+    return names.indexOf(d);
+}
+
+pub fn fastStyleGetIdx(vm: *Vm, o: *js.Object, idx: u16) Error!Value {
+    const prop = names.all[idx];
+    const cur = hostNode(o).attr("style") orelse "";
+    if (cur.len == 0) return Value.fromString(vm.empty);
+    return styleStr(vm, findStyleValue(cur, prop));
+}
+
+pub fn fastStyleSetIdx(vm: *Vm, o: *js.Object, idx: u16, v: Value) Error!void {
+    const prop = names.all[idx];
+    const text = if (v.isNull()) "" else try vm.toStringSlice(v);
+    try setValue(bind.world(vm), hostNode(o), prop, text, false);
+}
+
+pub fn fastComputedGetIdx(vm: *Vm, o: *js.Object, idx: u16) Error!Value {
+    return computedText(vm, hostNode(o), names.all[idx]);
+}
+
 fn known(buf: []u8, name: []const u8) ?[]const u8 {
     if (name.len == 0 or name.len > 60) return null;
     if (std.mem.eql(u8, name, "cssFloat")) return "float";
@@ -184,17 +279,58 @@ fn known(buf: []u8, name: []const u8) ?[]const u8 {
     return if (names.isKnown(d)) d else null;
 }
 
+/// Scans inline `style` text for the last declaration of `target` without allocating.
+fn findStyleValue(text: []const u8, target: []const u8) []const u8 {
+    var matched: []const u8 = "";
+    var i: usize = 0;
+    while (i < text.len) {
+        var depth: u32 = 0;
+        var quote: u8 = 0;
+        var colon: ?usize = null;
+        const start = i;
+        while (i < text.len) : (i += 1) {
+            const c = text[i];
+            if (quote != 0) {
+                if (c == '\\') i += 1 else if (c == quote) quote = 0;
+                continue;
+            }
+            switch (c) {
+                '"', '\'' => quote = c,
+                '(' => depth += 1,
+                ')' => depth -|= 1,
+                ':' => if (colon == null and depth == 0) {
+                    colon = i;
+                },
+                ';' => if (depth == 0) break,
+                else => {},
+            }
+        }
+        const end = @min(i, text.len);
+        i = end + 1;
+        const cl = colon orelse continue;
+        const name = std.mem.trim(u8, text[start..cl], " \t\r\n\x0c");
+        if (name.len != target.len or !std.ascii.eqlIgnoreCase(name, target)) continue;
+        var value = std.mem.trim(u8, text[cl + 1 .. end], " \t\r\n\x0c");
+        if (std.ascii.endsWithIgnoreCase(value, "!important")) {
+            value = std.mem.trim(u8, value[0 .. value.len - "!important".len], " \t\r\n\x0c");
+        }
+        matched = value;
+    }
+    return matched;
+}
+
+fn styleStr(vm: *Vm, val: []const u8) Error!Value {
+    if (val.len == 0) return Value.fromString(vm.empty);
+    if (val.len <= 24) return Value.fromString(try @import("../js/string.zig").intern(vm, val));
+    return try vm.newString(val);
+}
+
 fn styleGet(vm: *Vm, o: *js.Object, name: []const u8) Error!?Value {
     var buf: [128]u8 = undefined;
     const prop = known(&buf, name) orelse return null;
     const cur = hostNode(o).attr("style") orelse "";
     if (cur.len == 0) return Value.fromString(vm.empty);
-    const w = bind.world(vm);
-    var list: std.ArrayList(Decl) = .empty;
-    defer list.deinit(w.gpa);
-    try parse(w.gpa, cur, &list);
-    const d = find(list.items, prop) orelse return Value.fromString(vm.empty);
-    return try vm.newString(d.value);
+    return try styleStr(vm, findStyleValue(cur, prop));
 }
 
 fn styleSet(vm: *Vm, o: *js.Object, name: []const u8, v: Value) Error!bool {
@@ -205,24 +341,24 @@ fn styleSet(vm: *Vm, o: *js.Object, name: []const u8, v: Value) Error!bool {
     return true;
 }
 
-
 fn styleIndex(vm: *Vm, o: *js.Object, i: u32) Error!?Value {
     const w = bind.world(vm);
-    var list: std.ArrayList(Decl) = .empty;
+    var list: DeclBuf = .{};
     defer list.deinit(w.gpa);
-    try parse(w.gpa, hostNode(o).attr("style") orelse "", &list);
-    if (i >= list.items.len) return null;
-    return try vm.newString(list.items[i].name);
+    try parseBuf(w.gpa, hostNode(o).attr("style") orelse "", &list);
+    const sl = list.items();
+    if (i >= sl.len) return null;
+    return try vm.newString(sl[i].name);
 }
 
 fn styleLength(vm: *Vm, o: *js.Object) Error!u32 {
     const cur = hostNode(o).attr("style") orelse "";
     if (cur.len == 0) return 0;
     const w = bind.world(vm);
-    var list: std.ArrayList(Decl) = .empty;
+    var list: DeclBuf = .{};
     defer list.deinit(w.gpa);
-    try parse(w.gpa, cur, &list);
-    return @intCast(list.items.len);
+    try parseBuf(w.gpa, cur, &list);
+    return @intCast(list.items().len);
 }
 
 const style_hooks = js.HostHooks{
@@ -231,6 +367,7 @@ const style_hooks = js.HostHooks{
     .get_index = styleIndex,
     .length_index = styleLength,
     .named_null_deterministic = true,
+    .length_shadows_named = true,
 };
 
 pub fn inlineStyle(w: *World, n: *Node) Error!Value {
@@ -254,21 +391,16 @@ fn getPropertyValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const prop = try bind.str(vm, args, 0);
     const cur = n.attr("style") orelse "";
     if (cur.len == 0) return Value.fromString(vm.empty);
-    const w = bind.world(vm);
-    var list: std.ArrayList(Decl) = .empty;
-    defer list.deinit(w.gpa);
-    try parse(w.gpa, cur, &list);
-    const d = find(list.items, prop) orelse return Value.fromString(vm.empty);
-    return vm.newString(d.value);
+    return styleStr(vm, findStyleValue(cur, prop));
 }
 
 fn getPropertyPriority(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try thisStyle(vm, this);
     const w = bind.world(vm);
-    var list: std.ArrayList(Decl) = .empty;
+    var list: DeclBuf = .{};
     defer list.deinit(w.gpa);
-    try parse(w.gpa, n.attr("style") orelse "", &list);
-    const d = find(list.items, try bind.str(vm, args, 0)) orelse return vm.newString("");
+    try parseBuf(w.gpa, n.attr("style") orelse "", &list);
+    const d = find(list.items(), try bind.str(vm, args, 0)) orelse return Value.fromString(vm.empty);
     return vm.newString(if (d.important) "important" else "");
 }
 
@@ -286,10 +418,7 @@ fn removeProperty(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try thisStyle(vm, this);
     const w = bind.world(vm);
     const name = try bind.str(vm, args, 0);
-    var list: std.ArrayList(Decl) = .empty;
-    defer list.deinit(w.gpa);
-    try parse(w.gpa, n.attr("style") orelse "", &list);
-    const old = try vm.newString(if (find(list.items, name)) |d| d.value else "");
+    const old = try styleStr(vm, findStyleValue(n.attr("style") orelse "", name));
     try setValue(w, n, name, "", false);
     return old;
 }
@@ -309,12 +438,13 @@ fn setCssText(vm: *Vm, this: Value, args: []const Value) Error!Value {
 fn item(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const n = try thisStyle(vm, this);
     const w = bind.world(vm);
-    var list: std.ArrayList(Decl) = .empty;
+    var list: DeclBuf = .{};
     defer list.deinit(w.gpa);
-    try parse(w.gpa, n.attr("style") orelse "", &list);
+    try parseBuf(w.gpa, n.attr("style") orelse "", &list);
+    const sl = list.items();
     const i = try vm.toNumber(bind.arg(args, 0));
-    if (!(i >= 0 and i < @as(f64, @floatFromInt(list.items.len)))) return vm.newString("");
-    return vm.newString(list.items[@intFromFloat(i)].name);
+    if (!(i >= 0 and i < @as(f64, @floatFromInt(sl.len)))) return vm.newString("");
+    return vm.newString(sl[@intFromFloat(i)].name);
 }
 
 // getComputedStyle.
@@ -330,7 +460,7 @@ fn computedText(vm: *Vm, n: *Node, prop: []const u8) Error!Value {
     const w = bind.world(vm);
     const p = w.page;
     if (std.mem.eql(u8, prop, "width") or std.mem.eql(u8, prop, "height")) {
-        if (geometry.flushLayout(w)) {
+        if (!geometry.nodeDefinitelyHasNoBox(w, n) and geometry.flushLayout(w)) {
             if (@import("../layout/layout.zig").boxOfNode(n)) |b| {
                 const r = if (n.computed) |st| (if (st.box_sizing == .border_box) b.borderRect() else b.contentRect()) else b.contentRect();
                 var buf: [64]u8 = undefined;
@@ -350,7 +480,6 @@ fn computedGet(vm: *Vm, o: *js.Object, name: []const u8) Error!?Value {
     return try computedText(vm, hostNode(o), prop);
 }
 
-
 fn computedLength(_: *Vm, _: *js.Object) Error!u32 {
     return @intCast(names.count);
 }
@@ -365,6 +494,7 @@ const computed_hooks = js.HostHooks{
     .get_index = computedIndex,
     .length_index = computedLength,
     .named_null_deterministic = true,
+    .length_shadows_named = true,
 };
 
 fn getComputedStyle(vm: *Vm, _: Value, args: []const Value) Error!Value {
@@ -419,10 +549,11 @@ pub fn install(w: *World) Error!void {
 }
 
 test "declarations read as written" {
-    var list: std.ArrayList(Decl) = .empty;
+    var list: DeclBuf = .{};
     defer list.deinit(std.testing.allocator);
-    try parse(std.testing.allocator, "color: red; background: url(a;b.png) !important;;width:1px", &list);
-    try std.testing.expectEqual(@as(usize, 3), list.items.len);
-    try std.testing.expectEqualStrings("url(a;b.png)", list.items[1].value);
-    try std.testing.expect(list.items[1].important);
+    try parseBuf(std.testing.allocator, "color: red; background: url(a;b.png) !important;;width:1px", &list);
+    const items = list.items();
+    try std.testing.expectEqual(@as(usize, 3), items.len);
+    try std.testing.expectEqualStrings("url(a;b.png)", items[1].value);
+    try std.testing.expect(items[1].important);
 }
