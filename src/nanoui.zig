@@ -109,7 +109,8 @@ comptime {
     if (builtin.os.tag != .wasi) {
         const host: host_contract.Host = switch (builtin.os.tag) {
             .macos => .macos,
-            .ios => .ios,
+            // tvOS runs the iOS backend, so its App is held to the iOS contract.
+            .ios, .tvos => .ios,
             .windows => .windows,
             .linux => if (is_android) .android else .linux,
             else => unreachable,
