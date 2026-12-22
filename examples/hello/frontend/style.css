@@ -21,8 +21,8 @@
 body { margin: 0; background: var(--bg); color: var(--text); user-select: none; }
 .titlebar {
   --app-region: drag;
-  height: 38px;
-  padding: 0 14px 0 84px;
+  height: max(38px, var(--nanoui-titlebar-height, 0px));
+  padding: 0 calc(14px + var(--nanoui-titlebar-right, 0px)) 0 calc(14px + var(--nanoui-titlebar-left, 70px));
   display: flex;
   align-items: center;
   justify-content: space-between;

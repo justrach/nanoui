@@ -228,47 +228,6 @@ fn entriesFn(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return enumerableOwn(vm, u.arg(args, 0), .entries);
 }
 
-fn assign(vm: *Vm, _: Value, args: []const Value) Error!Value {
-    const t = try conv.toObject(vm, u.arg(args, 0));
-    if (args.len > 1) {
-        for (args[1..]) |src| {
-            if (src.isNullish()) continue;
-            if (src.isObject()) {
-                const from = src.asObject();
-                if (from != t and from.shape.all_plain_str and !from.flags.exotic and !from.flags.lazy_fn and from.elems_len == 0 and from.class == .object and
-                    t.shape.all_plain_str and !t.flags.exotic and !t.flags.lazy_fn and !t.flags.is_proto and t.flags.extensible and t.elems_len == 0 and t.class == .object and
-                    (t.shape.proto == null or (t.shape.proto == vm.protos.object and !vm.protos.object.flags.proto_dirty)))
-                {
-                    if (t.shape == vm.object_root and from.shape.proto == vm.protos.object) {
-                        const n = from.shape.count;
-                        if (n > t.slot_cap) try objmod.growSlots(vm, t, n);
-                        @memcpy(t.slots[0..n], from.slots[0..n]);
-                        t.shape = from.shape;
-                        continue;
-                    }
-                    for (from.shape.entries(), 0..) |e, slot| {
-                        if (t.shape.find(e.key)) |tslot| {
-                            t.slots[tslot] = from.slots[slot];
-                        } else {
-                            try props.addProp(vm, t, e.key, from.slots[slot], PropFlags.all);
-                        }
-                    }
-                    continue;
-                }
-            }
-            const from = try conv.toObject(vm, src);
-            const keys = try props.ownKeys(vm, from);
-            defer vm.gpa.free(keys);
-            for (keys) |k| {
-                const own = try props.getOwn(vm, from, k) orelse continue;
-                if (!own.flags.enumerable) continue;
-                try props.put(vm, t, k, try props.get(vm, from, k));
-            }
-        }
-    }
-    return t.value();
-}
-
 fn setIntegrity(vm: *Vm, o: *Object, frozen: bool) Error!void {
     if (o.class != .proxy and !o.flags.exotic) return define.setIntegrityFast(vm, o, frozen);
     if (!try props.preventExtensions(vm, o)) return vm.throwError(.TypeError, "Cannot prevent extensions");
@@ -352,9 +311,29 @@ fn fromEntries(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return out.value();
 }
 
+fn fastHasOwn(vm: *Vm, obj_val: Value, key_val: Value) Error!?Value {
+    if (!obj_val.isObject()) return null;
+    const o = obj_val.asObject();
+    if (o.flags.exotic) return null;
+    if (key_val.isString()) {
+        const pk = (try str.findExistingKey(vm, key_val.asString())) orelse return Value.fromBool(false);
+        return Value.fromBool(try props.hasOwn(vm, o, pk));
+    }
+    if (key_val.isInt() and key_val.asInt() >= 0) {
+        const i: u32 = @intCast(key_val.asInt());
+        const hit = if (i < o.elems_len and !o.elems[i].isHole()) true else (o.flags.has_sparse and o.shape.find(PropKey.fromIndex(i)) != null);
+        return Value.fromBool(hit);
+    }
+    if (key_val.isSymbol()) return Value.fromBool(try props.hasOwn(vm, o, PropKey.fromSymbol(key_val.asSymbol())));
+    return null;
+}
+
 fn hasOwnStatic(vm: *Vm, _: Value, args: []const Value) Error!Value {
-    const o = try conv.toObject(vm, u.arg(args, 0));
-    const key = try conv.toPropKey(vm, u.arg(args, 1));
+    const obj_val = u.arg(args, 0);
+    const key_val = u.arg(args, 1);
+    if (try fastHasOwn(vm, obj_val, key_val)) |r| return r;
+    const o = try conv.toObject(vm, obj_val);
+    const key = try conv.toPropKey(vm, key_val);
     return Value.fromBool(try props.hasOwn(vm, o, key));
 }
 
@@ -383,8 +362,10 @@ fn groupBy(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return out.value();
 }
 
-fn hasOwnProperty(vm: *Vm, this: Value, args: []const Value) Error!Value {
-    const key = try conv.toPropKey(vm, u.arg(args, 0));
+pub fn hasOwnProperty(vm: *Vm, this: Value, args: []const Value) Error!Value {
+    const key_val = u.arg(args, 0);
+    if (try fastHasOwn(vm, this, key_val)) |r| return r;
+    const key = try conv.toPropKey(vm, key_val);
     const o = try conv.toObject(vm, this);
     return Value.fromBool(try props.hasOwn(vm, o, key));
 }
@@ -511,7 +492,7 @@ pub fn init(vm: *Vm) Error!void {
     try u.method(vm, c, "keys", 1, keysFn);
     try u.method(vm, c, "values", 1, valuesFn);
     try u.method(vm, c, "entries", 1, entriesFn);
-    try u.method(vm, c, "assign", 2, assign);
+    try u.method(vm, c, "assign", 2, @import("b_object_assign.zig").assign);
     try u.method(vm, c, "freeze", 1, freeze);
     try u.method(vm, c, "seal", 1, seal);
     try u.method(vm, c, "preventExtensions", 1, preventExtensionsFn);
@@ -519,10 +500,12 @@ pub fn init(vm: *Vm) Error!void {
     try u.method(vm, c, "isSealed", 1, isSealed);
     try u.method(vm, c, "isExtensible", 1, isExtensibleFn);
     try u.method(vm, c, "is", 2, isFn);
+    try vm.setPropIntrinsic(c, "is", .object_is);
     try u.method(vm, c, "fromEntries", 1, fromEntries);
     try u.method(vm, c, "hasOwn", 2, hasOwnStatic);
     try u.method(vm, c, "groupBy", 2, groupBy);
     try u.method(vm, proto, "hasOwnProperty", 1, hasOwnProperty);
+    try vm.setPropIntrinsic(proto, "hasOwnProperty", .obj_has_own_prop);
     try u.method(vm, proto, "isPrototypeOf", 1, isPrototypeOf);
     try u.method(vm, proto, "propertyIsEnumerable", 1, propertyIsEnumerable);
     try u.method(vm, proto, "valueOf", 0, valueOf);

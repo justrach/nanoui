@@ -54,7 +54,7 @@ pub fn fnApply(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const o = arr_val.asObject();
     var stack_buf: [32]Value = undefined;
     const is_fast_args = o.class == .arguments and (o.shape == vm.args_strict_shape or o.shape == vm.args_sloppy_shape) and o.slots[0].bits == Value.fromUsize(o.elems_len).bits;
-    if (!o.flags.exotic and !o.flags.has_sparse and ((o.class == .array and o.elems_len == o.arr_len) or is_fast_args) and o.elems_len <= stack_buf.len) {
+    if (!o.flags.exotic and !o.flags.has_sparse and ((o.class == .array and o.elems_len == o.arr_len) or is_fast_args) and o.elems_len <= (1 << 24)) {
         const len = o.elems_len;
         var has_hole = false;
         for (o.elems[0..len]) |el| {
@@ -64,8 +64,13 @@ pub fn fnApply(vm: *Vm, this: Value, args: []const Value) Error!Value {
             }
         }
         if (!has_hole) {
-            @memcpy(stack_buf[0..len], o.elems[0..len]);
-            return calls.call(vm, this, this_arg, stack_buf[0..len]);
+            if (len <= stack_buf.len) {
+                @memcpy(stack_buf[0..len], o.elems[0..len]);
+                return calls.call(vm, this, this_arg, stack_buf[0..len]);
+            }
+            const dup = try vm.gpa.dupe(Value, o.elems[0..len]);
+            defer vm.gpa.free(dup);
+            return calls.call(vm, this, this_arg, dup);
         }
     }
     const n = try conv.lengthOf(vm, o);
@@ -92,12 +97,13 @@ fn fnBind(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const target = this.asObject();
     const bound_args: []Value = if (args.len > 1) try vm.gpa.dupe(Value, args[1..]) else &.{};
     errdefer if (bound_args.len > 0) vm.gpa.free(bound_args);
-    const data = try vm.gpa.create(objmod.BoundData);
-    errdefer vm.gpa.destroy(data);
+    const data = try vm.heap.allocAux(objmod.BoundData);
     data.* = .{ .target = target, .this = u.arg(args, 0), .args = bound_args };
     if (target.flags.lazy_fn and target.shape == vm.fn_root) {
         const o = try objmod.alloc(vm, vm.fn_root, .bound);
+        if (bound_args.len > 0) try objmod.ensureExtCap(vm, o);
         o.payload = .{ .bound = data };
+        if (bound_args.len > 0) objmod.noteExtAssumeCap(vm, o);
         o.flags.callable = true;
         o.flags.constructor = target.flags.constructor;
         o.flags.lazy_fn = true;
@@ -105,7 +111,9 @@ fn fnBind(vm: *Vm, this: Value, args: []const Value) Error!Value {
     }
     const proto = try props.getProto(vm, target);
     const o = try objmod.create(vm, proto, .bound);
+    if (bound_args.len > 0) try objmod.ensureExtCap(vm, o);
     o.payload = .{ .bound = data };
+    if (bound_args.len > 0) objmod.noteExtAssumeCap(vm, o);
     o.flags.callable = true;
     o.flags.constructor = target.flags.constructor;
     var len: f64 = 0;
@@ -200,7 +208,9 @@ fn hiddenCtor(vm: *Vm, name: []const u8, f: objmod.NativeFn, proto: *Object) Err
 pub fn init(vm: *Vm) Error!void {
     const proto = vm.protos.function;
     try u.method(vm, proto, "call", 1, fnCall);
+    try vm.setPropIntrinsic(proto, "call", .fn_call);
     try u.method(vm, proto, "apply", 2, fnApply);
+    try vm.setPropIntrinsic(proto, "apply", .fn_apply);
     try u.method(vm, proto, "bind", 1, fnBind);
     try u.method(vm, proto, "toString", 0, fnToString);
     const hi = try api.newNative(vm, "[Symbol.hasInstance]", 1, fnHasInstance);

@@ -6,6 +6,7 @@ const none = context.none;
 
 pub fn commitHits(c: *Context) void {
     std.mem.swap(std.ArrayList(context.Hit), &c.hits, &c.next_hits);
+    c.work.hit_rebuilds += 1;
     computeHot(c);
 }
 

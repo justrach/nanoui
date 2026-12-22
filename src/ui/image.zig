@@ -46,6 +46,9 @@ extern "c" fn CGContextSetInterpolationQuality(ctx: cf.CGContextRef, quality: c_
 
 pub const Decoded = struct { width: u32, height: u32, bgra: []u8 };
 
+/// Larger pictures are refused (64 megapixels), as nanoui's own decoders do.
+const max_pixels: u64 = 64 * 1024 * 1024;
+
 /// Any image ImageIO reads (PNG, JPEG, GIF, HEIC, …) as premultiplied BGRA.
 pub fn decode(gpa: std.mem.Allocator, bytes: []const u8) !Decoded {
     const data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.Data;
@@ -117,7 +120,8 @@ pub fn dimensions(bytes: []const u8) ?Dimensions {
 }
 
 /// A picture decoded straight to at most `max_side` pixels (ImageIO scales
-/// while it decodes: no full-size copy is made), with its own size.
+/// while it decodes: no full-size copy is made), with its own size. One over
+/// `max_pixels` is refused by its header, before its pixels are decoded.
 pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitted {
     const data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.Data;
     defer cf.CFRelease(data);
@@ -137,6 +141,7 @@ pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitt
     const orig_w = original.width;
     const orig_h = original.height;
     const orig_longest: u32 = @max(orig_w, orig_h);
+    if (@as(u64, orig_w) * orig_h > max_pixels) return error.TooLarge;
     // The direct path does not apply EXIF transforms. Rotated or mirrored
     // pictures must use the transformed thumbnail path even when small or <= max_side.
     if (orientation == 1 and orig_longest > 0 and (orig_longest <= 256 or orig_longest <= max_side)) {
@@ -145,6 +150,7 @@ pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitt
         const iw = CGImageGetWidth(img);
         const ih = CGImageGetHeight(img);
         if (iw == 0 or ih == 0) return error.NotImage;
+        if (iw *| ih > max_pixels) return error.TooLarge;
         const longest: u32 = @intCast(@max(iw, ih));
         const side = @min(max_side, longest);
         const w: usize = @max(1, @as(usize, @intFromFloat(@round(@as(f64, @floatFromInt(iw)) * @as(f64, @floatFromInt(side)) / @as(f64, @floatFromInt(longest))))));
@@ -166,7 +172,10 @@ pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitt
             .bgra = out,
         };
     }
-    const side: i32 = @intCast(@min(max_side, if (orig_w > 0 and orig_h > 0) @max(orig_w, orig_h) else max_side));
+    // With no size in the header (bytes that are no picture) any `max_side`
+    // comes here as it is: ImageIO takes it as an i32.
+    const limit = if (orig_w > 0 and orig_h > 0) @min(max_side, orig_longest) else max_side;
+    const side: i32 = @intCast(std.math.clamp(limit, 1, std.math.maxInt(i32)));
     const max_n = CFNumberCreate(null, 3, &side) orelse return error.Data;
     defer cf.CFRelease(max_n);
     const keys = [_]?*const anyopaque{ kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceCreateThumbnailWithTransform };
@@ -178,6 +187,7 @@ pub fn decodeFit(gpa: std.mem.Allocator, bytes: []const u8, max_side: u32) !Fitt
     const w = CGImageGetWidth(img);
     const h = CGImageGetHeight(img);
     if (w == 0 or h == 0) return error.NotImage;
+    if (w *| h > max_pixels) return error.TooLarge;
     const out = try gpa.alloc(u8, w * h * 4);
     errdefer gpa.free(out);
     @memset(out, 0);

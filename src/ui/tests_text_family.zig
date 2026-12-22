@@ -131,6 +131,26 @@ test "a font that gives no family name has an empty one" {
     try testing.expectEqualStrings("", t.text.familyName(.{ .size = 10, .family = "family-nameless" }, &buf));
 }
 
+test "a family name cut to a short buffer keeps whole characters" {
+    var s: Blank = .{};
+    var t = try tester(&s);
+    defer t.deinit();
+    defer ui.unregisterFontFamilies("family-cut");
+    const gpa = testing.allocator;
+    // One UTF-16 unit a byte: 0xc5 is "\u{00c5}", two bytes in UTF-8.
+    const bytes = try testfont.build(gpa, .{ .family = "Font \xc5" });
+    defer gpa.free(bytes);
+    try ui.registerFontFace(gpa, .{ .family = "family-cut", .bytes = bytes });
+    t.text.syncFonts();
+    const style: ui.TextStyle = .{ .size = 10, .family = "family-cut" };
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Font \u{00c5}", t.text.familyName(style, &buf));
+    // Room for half of the last character: none of it, or no name.
+    const cut = t.text.familyName(style, buf[0..6]);
+    try testing.expect(std.unicode.utf8ValidateSlice(cut));
+    try testing.expect(std.mem.startsWith(u8, "Font ", cut));
+}
+
 test "each character goes to the face of its range, per CSS's unicode-range" {
     var s: Blank = .{};
     var t = try tester(&s);

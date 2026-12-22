@@ -181,6 +181,8 @@ pub const NavigationStarting = struct {
             if (has_redir and redirect == 0) {
                 if (p.downloads.items.items.len != 0) p.downloads.cancelAll();
                 if (p.drop_host) |d| d.onNavigate();
+                p.invalidateFileDragGesture();
+                nav.onNewNavigation(p, a);
             }
             if (p.queue.dead) {
                 _ = wv.NavigationStartingArgs.setCancel(a, 1);
@@ -285,33 +287,43 @@ pub const NavigationCompleted = struct {
 pub const MessageReceived = struct {
     pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {
         _ = sender;
-        const a = args orelse return wv.S_OK;
-        const gpa = p.queue.gpa;
-        var raw: wv.PWSTR = null;
-        if (wv.MessageArgs.getWebMessageAsJson(a, &raw) < 0) return wv.S_OK;
-        defer wv.coTaskMemFree(raw);
-        if (p.queue.dead) return wv.S_OK;
-        const wide = raw orelse return wv.S_OK;
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(gpa);
-        // UTF-16 is at most as long as UTF-8 in bytes, never longer.
-        const units = std.mem.span(wide);
-        buf.ensureTotalCapacity(gpa, units.len * 3) catch return wv.S_OK;
-        const n = std.unicode.utf16LeToUtf8(buf.allocatedSlice(), units) catch return wv.S_OK;
-        // The document that posted it: where the page is now, which may not
-        // be where it was last sent.
-        var src_buf: std.ArrayList(u8) = .empty;
-        defer src_buf.deinit(gpa);
-        const source = wv.MessageArgs.sourceUtf8(a, gpa, &src_buf);
-        if (p.queue.dead) return wv.S_OK;
-        // Said before the call: a method may close the window and its page.
-        if (p.queue.window.app.debug)
-            std.debug.print("nanoui: page said: {s}\n", .{buf.allocatedSlice()[0..n]});
-        // The page that sent it, which need not be the window's `page`.
-        ipc.handlePageMessage(p.queue.window, p, buf.allocatedSlice()[0..n], source);
-        return wv.S_OK;
+        return dispatchMessage(p, args, true);
     }
 };
+
+/// A subframe's `window.chrome.webview.postMessage` (ICoreWebView2Frame2).
+pub const FrameMessageReceived = struct {
+    pub fn invoke(p: *Page, sender: ?*Com, args: ?*Com) callconv(.winapi) HRESULT {
+        _ = sender;
+        return dispatchMessage(p, args, false);
+    }
+};
+
+fn dispatchMessage(p: *Page, args: ?*Com, is_main_frame: bool) HRESULT {
+    const a = args orelse return wv.S_OK;
+    const gpa = p.queue.gpa;
+    var raw: wv.PWSTR = null;
+    if (wv.MessageArgs.getWebMessageAsJson(a, &raw) < 0) return wv.S_OK;
+    defer wv.coTaskMemFree(raw);
+    if (p.queue.dead) return wv.S_OK;
+    const wide = raw orelse return wv.S_OK;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(gpa);
+    // UTF-16 is at most as long as UTF-8 in bytes, never longer.
+    const units = std.mem.span(wide);
+    buf.ensureTotalCapacity(gpa, units.len * 3) catch return wv.S_OK;
+    const n = std.unicode.utf16LeToUtf8(buf.allocatedSlice(), units) catch return wv.S_OK;
+    // The document that posted it: where the frame is now, which may not
+    // be where it was last sent.
+    var src_buf: std.ArrayList(u8) = .empty;
+    defer src_buf.deinit(gpa);
+    const source = wv.MessageArgs.sourceUtf8(a, gpa, &src_buf);
+    if (p.queue.dead) return wv.S_OK;
+    if (p.queue.window.app.debug)
+        std.debug.print("nanoui: page said: {s}\n", .{buf.allocatedSlice()[0..n]});
+    ipc.handlePageMessage(p.queue.window, p, buf.allocatedSlice()[0..n], source, is_main_frame);
+    return wv.S_OK;
+}
 
 pub fn blockFilteredPage(self: *Page, msg: []const u8) void {
     self.filter_blocked = true;

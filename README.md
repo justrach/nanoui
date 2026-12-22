@@ -56,6 +56,7 @@ Apps are single binaries. Nothing polls, so an idle app uses no CPU.
 git clone --recursive https://github.com/justrach/nanoui
 cd nanoui
 zig build run-gallery    # the native UI tour
+zig build run-frameless  # choose a title bar and window buttons in the running example
 zig build run-hello      # the webview example
 zig build test           # unit and widget tests
 ```
@@ -354,14 +355,16 @@ Android's SDK and NDK). On a Mac, `zig build -Dtarget=x86_64-linux-gnu` or
 |---|---|---|---|---|---|
 | windows, input, timers | AppKit | UIKit: screens over each other, touch, keyboards | NativeActivity: screens over each other, touch, keyboards, Back | GTK 4, else GTK 3 (loaded with `dlopen`); `layer_shell` windows are Wayland layer surfaces (gtk4-layer-shell) | Win32 |
 | text | CoreText | CoreText | nanoui's TrueType reader, Android's fonts | nanoui's TrueType reader (`src/ui/tt/`) | the same |
-| rendering | Metal | Metal | OpenGL ES 3; CPU without it | OpenGL in a GtkGLArea: desktop GL 3.3 or OpenGL ES 3, whichever GTK gives; CPU only with `NANOUI_RENDERER=cpu` | CPU, shown by Direct3D 11 (a DXGI flip swap chain; GDI without it) |
-| icons | SF Symbols | SF Symbols | line icons drawn by nanoui (`src/ui/icons.zig`) | the same | the same |
+| rendering | Metal | Metal | OpenGL ES 3; CPU without it | OpenGL in a GtkGLArea: desktop GL 3.3 or OpenGL ES 3, whichever GTK gives; CPU only with `NANOUI_RENDERER=cpu` | Direct3D 11 (`src/ui/d3d11.zig`) in a DXGI flip swap chain; the CPU for translucent windows and while the GPU starts, shown by GDI without Direct3D |
+| icons | SF Symbols, and the app's (`ui.registerIcons`) | the same | line icons drawn by nanoui (`src/ui/icons.zig`), and the app's | the same | the same |
 | SVG (`ui.svg`) | drawn by nanoui (`src/ui/svg.zig`) | the same | the same | the same | the same |
-| pages (webview) | WKWebView | not yet | not yet | WebKitGTK (loaded with `dlopen`; [docs](docs/linux-pages.md)) | WebView2 |
+| pages (webview) | WKWebView | WKWebView (the Mac's `page_webkit.zig`) | not yet | WebKitGTK (loaded with `dlopen`; [docs](docs/linux-pages.md)) | WebView2 |
 | menus | the menu bar | a keyboard's shortcuts | a keyboard's shortcuts | accelerators | accelerators |
 | HTTP (`nanoui.http`) | NSURLSession | NSURLSession | http-zig, names looked up by Android | [http-zig](https://github.com/justrach/http-zig): HTTP/2 over TLS, a thread per request | the same |
-| input methods that compose text | NSTextInputClient: marked text, the text around the caret, the edit menu | UITextInput: marked text (pinyin), autocorrect, ⌘C ⌘X ⌘V | not yet: a software keyboard types keys | GTK's input method, its preedit | not yet: only what arrives as `WM_CHAR` |
-| accessibility | VoiceOver: the same tree as iOS (`ui.access`): controls, text, headings, boxes that take clicks, `nanoui.kit`; announcements, Increase Contrast | VoiceOver: controls, text, headings, boxes that take clicks (`ui.access`); Dynamic Type, Increase Contrast | not yet | not yet | not yet |
+| input methods that compose text | NSTextInputClient: marked text, the text around the caret, the edit menu | UITextInput: marked text (pinyin), autocorrect, ⌘C ⌘X ⌘V | a hidden EditText the input method composes into (CJK, emoji, voice), mirrored into the focused field and its selection | GTK's input method, its preedit | IMM32: the composition drawn in the field, the IME's candidate list at the caret ([docs](docs/windows-ime.md)) |
+| accessibility | VoiceOver: the same tree as iOS (`ui.access`): controls, text, headings, boxes that take clicks, `nanoui.kit`; announcements, Increase Contrast | VoiceOver: controls, text, headings, boxes that take clicks (`ui.access`); Dynamic Type, Increase Contrast | not yet in the stock activity: an app's own provider can take the tree (`nanoui.android.access`, [docs](docs/android.md#accessibility-for-a-custom-activity)) | not yet | Narrator: controls, text and text fields, boxes that take clicks (`ui.access`); announcements; text ranges with their style runs and misspellings (UI Automation) |
+| global shortcuts (`App.registerGlobalShortcut`) | Carbon's `RegisterEventHotKey` | none: `error.GlobalShortcutsUnsupported` | the same | X11: a grab on the root window; Wayland: the GlobalShortcuts portal | `RegisterHotKey` |
+| files dropped on native UI (`Context.dropAt`) | files and text | not yet | not yet | files, through GTK's drag and drop | files (`WM_DROPFILES`) |
 
 The CPU renderer matches the Metal one pixel for pixel, and a test compares
 them; others compare the OpenGL renderer with the CPU one, with OpenGL 3.3
@@ -382,6 +385,8 @@ surface — a panel, a bar or a launcher, in a layer above (or below) them,
 placed by its anchors — through gtk4-layer-shell, installed separately,
 which nanoui loads ahead of GTK 4 so the library's libwayland shim is the
 one the symbol lookups find (`Options.layer_shell`, `src/linux/gtk.zig`).
+Overlays (`always_on_top`, `all_spaces`, `ignores_mouse`) work on X11 under
+GTK 3 and 4, and on Wayland as far as the compositor allows: [desktop-parity.md](docs/desktop-parity.md#widget-style-windows-on-linux).
 On Windows, frames reach the screen through a Direct3D 11 device (hardware, else WARP)
 and a flip-sequential swap chain, so resizing stays smooth and content
 stays anchored (`src/windows/d3d.zig`).
@@ -530,6 +535,8 @@ Performance is measured headless with [`hillclimb/`](hillclimb/README.md): the s
 | list (100 000-row virtual list) | 0.060 | 0.367 | 0.046 | 0.045 |
 | dashboard (12 cards) | 0.015 | 0.087 | 0.098 | 0.295 |
 
+These are October 2026 runs (`hillclimb/history.jsonl`), against mygo as it was before its 1.0 rewrite to retained views (first beta: 2026-12-07); nanoui has not been compared with mygo 1.0 yet.
+
 Release binaries are about 0.7 MB for nanoui and 11.8 MB for mygo. IPC (5000 sequential calls from the page to native code) took 493 ms with nanoui and 528 ms with mygo.
 
 Multi-platform `v0.14.7` measurements (macOS, iOS, iPadOS, CPU/Android, and Linux) and upcoming work are in [docs/benchmarks.md](docs/benchmarks.md) and [docs/roadmap.md](docs/roadmap.md).
@@ -563,7 +570,7 @@ sh tools/version.sh 0.2.1                                             # set the 
 
 To release, set the version, commit, and push its tag (`git tag v0.2.1 && git push origin v0.2.1`). The release workflow checks that the tag matches `build.zig.zon`, runs the tests, and opens the GitHub release. Rules for working here, by hand or with an agent, are in [AGENTS.md](AGENTS.md).
 
-nanoui is a subset of what full frameworks offer. Pages work on macOS, Windows and Linux so far, accessibility is only on iOS and macOS's built-in controls, there are no notifications, channels or plugins yet, and bundling is only for iOS and Android. Apps update themselves from GitHub releases on macOS, even restarting unseen (`nanoui.Updater`). Bound methods run on the main thread.
+nanoui is a subset of what full frameworks offer. Pages work on macOS, iOS, Windows and Linux so far (not Android), accessibility is on macOS, iOS and Windows (Linux has no AT-SPI path yet; on Android only through an app's own provider), there are no notifications, channels or plugins yet, and bundling is only for iOS and Android. Apps update themselves from GitHub releases on macOS, Linux and Windows (`nanoui.Updater`), and on macOS even restart into an update unseen. Bound methods run on the main thread.
 
 ## License
 
@@ -573,27 +580,8 @@ notices; see [third-party notices](THIRD_PARTY_NOTICES.md). `apps/nanocua` keeps
 
 ## Credits
 
-nanoui stands on the shoulders of these projects:
+nanoui stands on [mygo](https://github.com/egoist/mygo), [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), [gpui-motion](https://github.com/1bye/gpui-motion) and [GPUI Kit](https://github.com/longbridge/gpui-component). Details are in [docs/credits.md](docs/credits.md).
 
-- **[mygo](https://github.com/egoist/mygo)** by [egoist](https://github.com/egoist):
-  nanoui began as a port of its core to Zig, and keeps its architecture. That
-  means:
-  - the Objective-C runtime called directly, with runtime classes for
-    delegates;
-  - a batched outbox (one evaluation per main-loop turn), held events;
-  - a generated, typed client, and native UI drawn by the framework;
-  - Liquid Glass drawn by its own renderers, ported from mygo's glass plugin.
-- **[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)** by
-  [Zed Industries](https://zed.dev). From GPUI, nanoui takes:
-  - elements styled by method chains, and the virtualized `uniform_list`;
-  - layouts cached across frames, with glyphs rasterized once into an atlas;
-  - Gaussian shadows;
-  - its general idea of a fast, GPU-drawn native UI.
-- **[gpui-motion](https://github.com/1bye/gpui-motion)** by
-  [1keep](https://github.com/1bye): `ui.motion` follows its model and API.
-  That covers interruptible targets, presence, keyframes, stagger, layout
-  animation, its exact springs and its easing curves.
-- **[GPUI Kit](https://github.com/longbridge/gpui-component)** by [Longbridge](https://github.com/longbridge): `nanoui.kit` follows its components, their variants and their names.
 <p align="center"><sub>Built in Zig 0.17 · <a href="https://discord.gg/EmTpv7rmTA">Discord</a> · <a href="AGENTS.md">AGENTS.md</a> · <a href="docs/benchmarks.md">benchmarks</a> · <a href="docs/roadmap.md">roadmap</a> · <a href="LICENSE">MIT</a> · <a href="THIRD_PARTY_NOTICES.md">third-party notices</a></sub></p>
 
 The experimental [WebGPU canvas target](tools/web/README.md) builds for wasm32-wasi.

@@ -43,6 +43,8 @@ pub const Page = struct {
     /// Requests under way, and frames being drawn: what `dead` waits for.
     pending: u32 = 0,
     busy: u32 = 0,
+    reap_next: ?*Page = null,
+    detached_main: bool = false,
 
     /// Style sheets in document order, and what fetches them (`loader.zig`).
     sheets: loader.Sheets = .{},
@@ -190,15 +192,44 @@ pub const Page = struct {
     pub fn destroy(p: *Page) void {
         web.forgetPage(p);
         p.dead = true;
+        if (p.js) |w| w.stop();
         p.busy += 1;
         frames_mod.destroyAll(p);
         @import("web/api_worker.zig").destroyAll(p);
         p.host.retire(p.host.ctx, p);
     }
 
-    /// Called as requests and frames finish.
-    pub fn maybeFree(p: *Page) void {
-        if (!p.dead or p.pending > 0 or p.busy > 0) return;
+    fn releaseMainThreadResources(p: *Page) void {
+        if (p.detached_main) return;
+        p.detached_main = true;
+        const gpa = p.gpa;
+        if (p.js) |w| w.detachMainThread();
+        p.faces.deinit(gpa);
+        p.faces = .{};
+        p.gradients.deinit();
+        p.pictures.deinit(gpa);
+        p.pictures = .{};
+        p.svgs.deinit(gpa);
+        p.svgs = .{};
+        p.webgl.deinit(gpa);
+        p.webgl = .{};
+        p.gpu.deinit();
+        p.canvases.deinit(gpa);
+        p.canvases = .{};
+    }
+
+    /// Detaches main-thread GPU/UI/TLS resources when ready so remaining heap
+    /// teardown may safely run on a background reaper thread.
+    pub fn tryDetachForReap(p: *Page) bool {
+        if (!p.dead or p.pending > 0 or p.busy > 0) return false;
+        p.releaseMainThreadResources();
+        return true;
+    }
+
+    /// Frees the page's remaining CPU/heap structures (safe off the main thread
+    /// once `releaseMainThreadResources` has executed on the main thread).
+    pub fn finishFreeOffThread(p: *Page) void {
+        p.releaseMainThreadResources();
         const gpa = p.gpa;
         if (p.js) |w| w.destroy();
         p.engine.deinit();
@@ -208,20 +239,19 @@ pub const Page = struct {
         p.scrolls.deinit(gpa);
         p.widths.deinit(gpa);
         p.font_metrics.deinit(gpa);
-        p.faces.deinit(gpa);
-        p.gradients.deinit();
         for (p.editors.items) |e| gpa.destroy(e);
         p.editors.deinit(gpa);
         p.find.query.deinit(gpa);
         p.sheets.deinit(gpa);
-        p.pictures.deinit(gpa);
-        p.svgs.deinit(gpa);
-        p.webgl.deinit(gpa);
-        p.gpu.deinit();
-        p.canvases.deinit(gpa);
         gpa.free(p.final_url);
         p.doc_arena.deinit();
         gpa.destroy(p);
+    }
+
+    /// Called as requests and frames finish.
+    pub fn maybeFree(p: *Page) void {
+        if (!p.dead or p.pending > 0 or p.busy > 0) return;
+        p.finishFreeOffThread();
     }
 
     pub fn arena(p: *Page) Allocator {
@@ -291,6 +321,12 @@ pub const Page = struct {
     /// The page is at `to` now, without loading anything.
     pub fn setUrl(p: *Page, to: []const u8, pushed: bool) void {
         const copy = p.gpa.dupe(u8, to) catch return;
+        const old_frag = if (std.mem.indexOfScalar(u8, p.final_url, '#')) |i| p.final_url[i + 1 ..] else "";
+        const new_frag = if (std.mem.indexOfScalar(u8, copy, '#')) |i| copy[i + 1 ..] else "";
+        if (!std.mem.eql(u8, old_frag, new_frag) and ((p.engine.index != null and p.engine.index.?.uses_target) or (p.engine.scope_unpersist_flags & 32) != 0)) {
+            if (old_frag.len > 0) if (p.doc.getElementById(old_frag)) |el| p.doc.touchUnder(el);
+            if (new_frag.len > 0) if (p.doc.getElementById(new_frag)) |el| p.doc.touchUnder(el);
+        }
         p.gpa.free(p.final_url);
         p.final_url = copy;
         p.doc.url = copy;

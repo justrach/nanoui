@@ -154,11 +154,21 @@ pub const Token = struct {
     atom2: ?*JSString = null,
 };
 
+const id_char_tbl: [256]u8 = blk: {
+    var t: [256]u8 = @splat(0);
+    for ('a'..'z' + 1) |c| t[c] = 3;
+    for ('A'..'Z' + 1) |c| t[c] = 3;
+    t['$'] = 3;
+    t['_'] = 3;
+    for ('0'..'9' + 1) |c| t[c] = 2;
+    break :blk t;
+};
+
 pub inline fn isIdStartAscii(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '$' or c == '_';
+    return (id_char_tbl[c] & 1) != 0;
 }
 pub inline fn isIdPartAscii(c: u8) bool {
-    return isIdStartAscii(c) or (c >= '0' and c <= '9');
+    return (id_char_tbl[c] & 2) != 0;
 }
 /// Code points past ASCII are treated as identifier characters unless they are
 /// whitespace or line terminators; the full ID_Start tables add nothing for real code.
@@ -184,8 +194,8 @@ pub const Lexer = struct {
     tok: Token = .{},
     /// Scratch for cooking literals; reused to avoid churn.
     buf: std.ArrayList(u8) = .empty,
-    id_keys: [64][]const u8 = @splat(""),
-    id_atoms: [64]*JSString = undefined,
+    id_keys: [512][]const u8 = @splat(""),
+    id_atoms: [512]*JSString = undefined,
 
     pub fn deinit(l: *Lexer) void {
         l.buf.deinit(l.vm.gpa);
@@ -330,18 +340,18 @@ pub const Lexer = struct {
                 l.tok.atom = a;
                 return;
             }
-            const a = try str.intern(l.vm, name);
+            const a = try str.internAscii(l.vm, name);
             l.vm.kw_atoms[kw_idx] = a;
             l.tok.atom = a;
             return;
         }
-        const h = (@as(usize, name[0]) *% 31 +% @as(usize, name[name.len - 1]) *% 17 +% name.len) & 63;
+        const h = (@as(usize, name[0]) *% 131 +% @as(usize, name[name.len >> 1]) *% 37 +% @as(usize, name[name.len - 1]) *% 17 +% name.len *% 7) & 511;
         const cached = l.id_keys[h];
         if (cached.len == name.len and std.mem.eql(u8, cached, name)) {
             l.tok.atom = l.id_atoms[h];
             return;
         }
-        const a = try str.intern(l.vm, name);
+        const a = try str.internAscii(l.vm, name);
         l.id_keys[h] = name;
         l.id_atoms[h] = a;
         l.tok.atom = a;
@@ -385,16 +395,46 @@ pub const Lexer = struct {
 
     fn punct(l: *Lexer, c: u8) Error!T {
         switch (c) {
-            '{' => { l.i += 1; return .lbrace; },
-            '}' => { l.i += 1; return .rbrace; },
-            '(' => { l.i += 1; return .lparen; },
-            ')' => { l.i += 1; return .rparen; },
-            '[' => { l.i += 1; return .lbracket; },
-            ']' => { l.i += 1; return .rbracket; },
-            ';' => { l.i += 1; return .semi; },
-            ',' => { l.i += 1; return .comma; },
-            ':' => { l.i += 1; return .colon; },
-            '~' => { l.i += 1; return .tilde; },
+            '{' => {
+                l.i += 1;
+                return .lbrace;
+            },
+            '}' => {
+                l.i += 1;
+                return .rbrace;
+            },
+            '(' => {
+                l.i += 1;
+                return .lparen;
+            },
+            ')' => {
+                l.i += 1;
+                return .rparen;
+            },
+            '[' => {
+                l.i += 1;
+                return .lbracket;
+            },
+            ']' => {
+                l.i += 1;
+                return .rbracket;
+            },
+            ';' => {
+                l.i += 1;
+                return .semi;
+            },
+            ',' => {
+                l.i += 1;
+                return .comma;
+            },
+            ':' => {
+                l.i += 1;
+                return .colon;
+            },
+            '~' => {
+                l.i += 1;
+                return .tilde;
+            },
             else => {},
         }
         const c1 = l.at(1);

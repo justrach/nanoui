@@ -66,33 +66,129 @@ pub fn runCached(arena: Allocator, doc: *dom.Document, viewport: Viewport, m: bo
 /// Theorem 74 (`NanoUI.Speedometer3Apex.oof_relayout_boundary_equiv`):
 /// Incrementally updates a single out-of-flow (`position: absolute` or `fixed`)
 /// element `oof_node` inside `parent_box` without re-laying out normal-flow boxes.
+pub fn isShadowInclusiveAncestor(anc: *const dom.Node, desc: *const dom.Node) bool {
+    var at: ?*const dom.Node = desc;
+    while (at) |n| : (at = n.parent) if (n == anc) return true;
+    return false;
+}
+
+fn hasSlotDescendant(root: *const dom.Node) bool {
+    const start: *dom.Node = @constCast(root);
+    var at: ?*dom.Node = start.nextDeep(start);
+    while (at) |x| : (at = x.nextDeep(start)) {
+        if (x.kind == .element and !x.is_shadow and x.isTag("slot")) return true;
+    }
+    return false;
+}
+
+fn resolveOofBoxOwner(oof_node: *const dom.Node) ?*dom.Node {
+    const raw_parent = oof_node.parent orelse return null;
+    if (raw_parent.is_shadow) {
+        if (raw_parent.computed == null or raw_parent.computed.?.display != .contents) return null;
+        const host = raw_parent.parent orelse return null;
+        if (host.kind != .element or host.ns != .html or host.shadow_root != raw_parent) return null;
+        if (host.isTag("slot") or host.isTag("details") or host.liveBoxParts().len != 0) return null;
+        return host;
+    }
+    if (raw_parent.kind != .element or raw_parent.ns != .html or raw_parent.shadow_root != null) return null;
+    if (raw_parent.isTag("slot") or raw_parent.isTag("details") or raw_parent.liveBoxParts().len != 0) return null;
+    return raw_parent;
+}
+
+fn oofParentAllows(parent_box: *const box.Box, st: *const css.Style) bool {
+    if (parent_box.lay.center_v) return false;
+    switch (st.display) {
+        .table_row, .table_cell, .table_row_group, .table_header_group, .table_footer_group, .table_caption, .table_column, .table_column_group => return false,
+        else => {},
+    }
+    return switch (parent_box.kind) {
+        .flex => true,
+        .block, .grid => (st.left.kind == .length or st.right.kind == .length) and (st.top.kind == .length or st.bottom.kind == .length),
+        else => false,
+    };
+}
+
+pub fn canBeOofBoundary(n: *dom.Node) bool {
+    if (n.kind != .element or n.ns != .html or n.is_shadow or n.in_top_layer) return false;
+    if (n.isTag("html") or n.isTag("body") or n.isTag("slot") or n.isTag("details")) return false;
+    const st = n.computed orelse return false;
+    if (st.display == .none or st.display == .contents or !st.isOutOfFlow()) return false;
+    const raw = n.liveBox() orelse return false;
+    if (n.liveBoxParts().len != 0) return false;
+    const b: *const box.Box = @ptrCast(@alignCast(raw));
+    if (!b.positioned) return false;
+    const box_owner = resolveOofBoxOwner(n) orelse return false;
+    const parent_raw = box_owner.liveBox() orelse return false;
+    const parent_box: *const box.Box = @ptrCast(@alignCast(parent_raw));
+    if (!oofParentAllows(parent_box, st)) return false;
+    return !hasSlotDescendant(n);
+}
+
+/// Records `start`'s nearest enclosing out-of-flow boundary in `d.oof_dirty_node`
+/// when `d.layout_dirty` is false, or marks `d.layout_dirty = true` otherwise.
+pub fn recordInteriorOofOrDirty(d: *dom.Document, start: *dom.Node) void {
+    if (d.layout_dirty) {
+        d.oof_dirty_node = null;
+        return;
+    }
+    var at: ?*dom.Node = start;
+    var cand: ?*dom.Node = null;
+    while (at) |x| : (at = x.parent) {
+        if (x == d.node) break;
+        if (canBeOofBoundary(x)) {
+            cand = x;
+            break;
+        }
+    }
+    const c_node = cand orelse {
+        d.oof_dirty_node = null;
+        d.layout_dirty = true;
+        return;
+    };
+    if (d.oof_dirty_node == null or d.oof_dirty_node.? == c_node) {
+        d.oof_dirty_node = c_node;
+    } else if (isShadowInclusiveAncestor(d.oof_dirty_node.?, c_node)) {
+        // Already covered by an outer dirty out-of-flow subtree.
+    } else if (isShadowInclusiveAncestor(c_node, d.oof_dirty_node.?)) {
+        d.oof_dirty_node = c_node;
+    } else {
+        d.oof_dirty_node = null;
+        d.layout_dirty = true;
+    }
+}
+
+fn rebindOofInlineEntries(parent_box: *box.Box, old_b: ?*box.Box, new_b: ?*box.Box, st: *const css.Style) void {
+    const ob = old_b orelse return;
+    if (!parent_box.lay.inline_root) return;
+    for (parent_box.lay.pieces) |*pc| if (pc.tag == .abs and pc.box == ob) {
+        if (new_b) |nb| pc.box = nb;
+        pc.style = st;
+    };
+    for (@constCast(parent_box.lay.entries)) |*en| if (en.tag == .box and en.box == ob) {
+        if (new_b) |nb| en.box = nb;
+        en.style = st;
+    };
+}
+
 pub fn relayoutOutOfFlow(arena: Allocator, doc: *dom.Document, tree: *box.Tree, viewport: Viewport, m: box.Measurer, oof_node: *dom.Node) !bool {
-    if (doc.layout_dirty or !isConnected(oof_node) or oof_node.kind != .element or oof_node.in_top_layer) return false;
-    if (oof_node.ns != .html or oof_node.shadow_root != null or oof_node.isTag("slot") or oof_node.isTag("details")) return false;
-    const parent_node = oof_node.parent orelse return false;
-    if (parent_node.kind != .element or parent_node.ns != .html or parent_node.shadow_root != null or parent_node.isTag("slot") or parent_node.isTag("details") or parent_node.liveBoxParts().len != 0) return false;
+    if (doc.layout_dirty or !isConnected(oof_node) or oof_node.kind != .element or oof_node.is_shadow or oof_node.in_top_layer) return false;
+    if (oof_node.ns != .html or oof_node.isTag("slot") or oof_node.isTag("details") or hasSlotDescendant(oof_node)) return false;
+    const parent_node = resolveOofBoxOwner(oof_node) orelse return false;
     const parent_box: *box.Box = if (parent_node.liveBox()) |raw| @ptrCast(@alignCast(raw)) else return false;
-    if (parent_box.lay.center_v or parent_box.lay.inline_root) return false;
+    if (parent_box.lay.center_v) return false;
     if (oof_node.computed) |st| {
         if (st.display != .none) {
-            if (!st.isOutOfFlow() or st.display == .contents) return false;
-            switch (st.display) {
-                .table_row, .table_cell, .table_row_group, .table_header_group, .table_footer_group, .table_caption, .table_column, .table_column_group => return false,
-                else => {},
-            }
-            if (parent_box.kind == .flex) {
-                // Flex containers always give OOF children static offset (bpLeft, bpTop).
-            } else if (parent_box.kind == .block) {
-                if (!((st.left.kind == .length or st.right.kind == .length) and (st.top.kind == .length or st.bottom.kind == .length))) return false;
-            } else return false;
-        } else if (parent_box.kind != .flex and parent_box.kind != .block) return false;
-    } else if (parent_box.kind != .flex and parent_box.kind != .block) return false;
+            if (!st.isOutOfFlow() or st.display == .contents or !oofParentAllows(parent_box, st)) return false;
+        } else if (parent_box.kind != .flex and parent_box.kind != .block and parent_box.kind != .grid) return false;
+    } else if (parent_box.kind != .flex and parent_box.kind != .block and parent_box.kind != .grid) return false;
 
     var prev_b: ?*box.Box = null;
+    var old_b: ?*box.Box = null;
     var cur_b = parent_box.first_child;
     while (cur_b) |kb| {
         const next_b = kb.next;
         if (kb.node == oof_node) {
+            old_b = kb;
             if (prev_b) |pb| pb.next = next_b else parent_box.first_child = next_b;
             if (next_b == null) parent_box.last_child = prev_b;
             kb.next = null;
@@ -106,7 +202,11 @@ pub fn relayoutOutOfFlow(arena: Allocator, doc: *dom.Document, tree: *box.Tree, 
     while (at) |n| : (at = n.nextDeep(oof_node)) {
         n.setBox(null);
     }
-    if (oof_node.computed == null or oof_node.computed.?.display == .none) return true;
+    if (oof_node.computed == null or oof_node.computed.?.display == .none) {
+        rebindOofInlineEntries(parent_box, old_b, null, parent_box.style);
+        dom_flags.markSubtreeLayoutDirty(parent_node);
+        return true;
+    }
 
     var c: ctx.Ctx = .{
         .arena = arena,
@@ -114,12 +214,15 @@ pub fn relayoutOutOfFlow(arena: Allocator, doc: *dom.Document, tree: *box.Tree, 
         .vw = @max(0, ctx.clean(viewport.width)),
         .vh = @max(0, ctx.clean(viewport.height)),
         .quirks = doc.quirks,
+        .doc = doc,
     };
+    dom_flags.markSubtreeLayoutDirty(parent_node);
     var g: gen.Gen = .{ .c = &c };
     try gen.element(&g, oof_node);
     if (g.stack.items.len != 1 or g.stack.items[0].tag != .box) return false;
     const new_b = g.stack.items[0].box.?;
     new_b.parent = parent_box;
+    rebindOofInlineEntries(parent_box, old_b, new_b, new_b.style);
     var after_box: ?*box.Box = null;
     var sib = oof_node.nextElement();
     outer: while (sib) |sn| : (sib = sn.nextElement()) {
@@ -178,6 +281,7 @@ pub fn updateContainers(e: *cascade.Engine) bool {
         const same_w = r.w == n.container_w;
         n.container_w = r.w;
         n.container_h = r.h;
+        e.containers_dirty = true;
         // A height nothing can ask about needs no second look.
         if (same_w and st.container_type == .inline_size) continue;
         moved = true;

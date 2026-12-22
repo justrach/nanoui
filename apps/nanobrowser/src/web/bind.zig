@@ -16,19 +16,26 @@ pub const Node = dom.Node;
 /// `host_tag` of an object wrapping a node. Other tags are the exotic objects'.
 pub const tag_node: u32 = 0x4e4f4445;
 
-pub const Method = struct { name: []const u8, arity: u32, f: js.NativeFn };
-pub const Prop = struct { name: []const u8, get: ?js.Getter, set: ?js.Setter = null };
+pub const Method = struct { name: []const u8, arity: u32, f: js.NativeFn, intr: js.Intrinsic = .none };
+pub const Prop = struct { name: []const u8, get: ?js.Getter, set: ?js.Setter = null, intr: js.Intrinsic = .none, set_intr: js.Intrinsic = .none };
 
 pub fn world(vm: *Vm) *World {
     return @ptrCast(@alignCast(vm.roots_ctx.?));
 }
 
 pub fn methods(vm: *Vm, o: *Object, table: []const Method) Error!void {
-    for (table) |m| try o.defineMethod(vm, m.name, m.arity, m.f);
+    for (table) |m| {
+        try o.defineMethod(vm, m.name, m.arity, m.f);
+        if (m.intr != .none) try vm.setPropIntrinsic(o, m.name, m.intr);
+    }
 }
 
 pub fn accessors(vm: *Vm, o: *Object, table: []const Prop) Error!void {
-    for (table) |p| try o.defineAccessor(vm, p.name, p.get, p.set);
+    for (table) |p| {
+        try o.defineAccessor(vm, p.name, p.get, p.set);
+        if (p.intr != .none) try vm.setPropIntrinsic(o, p.name, p.intr);
+        if (p.set_intr != .none) try vm.setPropSetterIntrinsic(o, p.name, p.set_intr);
+    }
 }
 
 pub fn illegal(vm: *Vm) Error {

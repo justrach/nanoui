@@ -129,10 +129,18 @@ pub fn validate(req: PageRequest) Error!void {
 /// Resolves relative paths onto `page.origin`, leaving `http://`, `https://`,
 /// and `nanoui://` (case-insensitive) absolute URLs intact.
 pub fn resolveUrl(buf: []u8, url: []const u8) []const u8 {
-    if (url.len >= 9 and std.ascii.eqlIgnoreCase(url[0..9], "nanoui://")) return url;
-    if (url.len >= 7 and std.ascii.eqlIgnoreCase(url[0..7], "http://")) return url;
-    if (url.len >= 8 and std.ascii.eqlIgnoreCase(url[0..8], "https://")) return url;
-    return page.fullUrl(buf, url);
+    return if (isAbsoluteUrl(url)) url else page.fullUrl(buf, url);
+}
+
+/// Whether `url` names its own origin: `http://`, `https://` or `nanoui://`.
+/// Anything else (`blob:https://…`, `data:`, `file:`, `about:`, a bare host)
+/// would resolve onto nanoui's own origin, so a check of who is asking must
+/// refuse it rather than resolve it.
+pub fn isAbsoluteUrl(url: []const u8) bool {
+    inline for (.{ "nanoui://", "http://", "https://" }) |scheme| {
+        if (url.len >= scheme.len and std.ascii.eqlIgnoreCase(url[0..scheme.len], scheme)) return true;
+    }
+    return false;
 }
 
 const Origin = struct {

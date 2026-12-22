@@ -82,21 +82,84 @@ content is laid out outside the owner's normal flow. `Tester.hoverText`,
 
 ## Global shortcuts
 
-On macOS (Carbon `RegisterEventHotKey`) and Windows (`RegisterHotKey`), call
+On macOS (Carbon `RegisterEventHotKey`), Windows (`RegisterHotKey`) and
+Linux under X11 (`XGrabKey` on the root window), call
 `app.registerGlobalShortcut` on the app/main thread with a qualified
 `ui.Shortcut` and a callback. Use Command (macOS), Control, Alt, or Shift to
 qualify the key. The callback runs on the app/main thread even while the
-application's windows are unfocused. Hidden-mode apps (`--nanoui-hidden`)
-reject registration with `error.GlobalShortcutsUnavailable`; duplicate
-chords or system-reserved chords return `error.ShortcutUnavailable`.
+application's windows are unfocused, once per press. Hidden-mode apps
+(`--nanoui-hidden`) reject registration with
+`error.GlobalShortcutsUnavailable`; duplicate chords or system-reserved
+chords return `error.ShortcutUnavailable`.
 
 Keep the callback context alive until `app.unregisterGlobalShortcut` or
 until the app is destroyed (which automatically unregisters remaining chords),
 and retain an in-window route to the same action.
 
-Linux (GTK / Wayland portals), iOS, and Android do not expose a uniform
-window-independent global hotkey API and return
-`error.GlobalShortcutsUnsupported`.
+On Linux the session decides. With `WAYLAND_DISPLAY` set, keys are bound
+through the XDG GlobalShortcuts portal (`CreateSession`, `BindShortcuts`,
+`Activated`): the compositor may ask the person to confirm the chord, then
+calls the callback once per press. Registration waits for that answer on a
+nested run of GLib's loop (windows keep drawing and handling input), for two
+minutes at most; a refusal, no answer, or a portal that binds something else
+returns `error.ShortcutUnavailable`, and a second registration made while one
+waits does too. Quitting the app (before `run` or during it) ends the wait at
+once with the same error, and the app's loop still ends as asked. A portal without GlobalShortcuts returns
+`error.GlobalShortcutsUnsupported`. A shortcut's portal id is its trigger
+(`CTRL+ALT+k`), so a binding the person changed in an earlier launch stays
+with the same chord. An Xwayland grab would see keys only while an Xwayland
+window has focus, so it is never used. Otherwise `DISPLAY`
+names the X server: nanoui opens a connection of its own with libX11
+(loaded at run time, as GTK is), grabs the chord with and without CapsLock
+and NumLock, and reads its events on GLib's main loop, before any window.
+Xlib errors from that connection are handled on that `Display*` only, so
+GDK's handler still sees its own. Without the portal, libX11, or a display,
+registration returns `error.GlobalShortcutsUnsupported`. iOS and Android
+have no system-wide hotkeys and return `error.GlobalShortcutsUnsupported`.
+
+## Undo and Redo for a view's own steps
+
+A view with an undo history of its own (moving a panel, deleting a card)
+says each frame what the Edit menu's Undo and Redo would do, and takes the
+step where it takes the keys:
+
+```zig
+c.offerUndo(.{
+    .undo = if (history.canUndo()) history.undoName() else null, // "Move Panel"
+    .redo = if (history.canRedo()) history.redoName() else null,
+});
+if (c.shortcut(ui.undoShortcut(.undo))) history.undo();
+if (c.shortcut(ui.undoShortcut(.redo))) history.redo();
+```
+
+The offer is opt-in, frame by frame, and the menu reads the last finished
+frame:
+
+- A focused text field with nanoui's edit history keeps both items for
+  that history, titled "Undo" and "Redo", whatever the view offers.
+- Otherwise, a view that called `offerUndo` decides: a name titles and
+  enables the item ("Undo Move Panel"), `""` enables the plain item, and
+  `null` disables it. A view with nothing to undo offers nulls.
+- A view that didn't call it gets what it always had: both items enabled
+  with their plain titles, choosing one sending the view ⌘Z or ⇧⌘Z. A
+  focused custom editor (one that sets `c.focused_text` without nanoui's
+  history) gets the view's offer if it made one, and otherwise this.
+
+Names are copied into the Context (at most 120 bytes; longer ones are cut
+short with "…"). Build text fields before taking ⌘Z so a focused one takes
+it first.
+
+On macOS, the Undo and Redo items a menu builds from roles (`.undo`,
+`.redo`, `.edit_menu`) take their built titles back as the menu opens and
+ask what would answer them: nanoui's view, as above, or another responder
+(a web view, a panel's window) its own way. With the menu closed they are
+enabled again, so ⌘Z and ⇧⌘Z reach the view whatever it offered; an item
+disabled with `Item.setEnabled` stays disabled, one disabled through its
+`ns` directly does not. Items an app builds itself aren't touched.
+Linux, Windows, Android and iOS draw no menu bar of nanoui's: their Undo and
+Redo accelerators (Ctrl+Z, Ctrl+Shift+Z) go to the view as the same
+shortcuts. `c.undoItem(.undo)` reads what the items would show, for a host
+or a menu of the app's own; `ui.Tester.chooseUndo` chooses one in a test.
 
 ## Windows UI Automation
 
@@ -110,10 +173,75 @@ Automation on the window's UI thread (`UseComThreading | ServerSideProvider`):
   determinate `RangeValue`), links (`Hyperlink`/`Invoke`), static text (`Text`),
   and listboxes/options (`List` / `ListItem` parent-child navigation with
   `Selection`, `SelectionItem`, `PositionInSet`, and `SizeOfSet`).
-- **Focus & selection events:** The provider raises
+- **Focus, selection and announcements:** The provider raises
   `UIA_AutomationFocusChangedEventId` on focus transitions and
   `UIA_SelectionItem_ElementSelectedEventId` when a picker option changes.
+  `ui.access.announce` (and a picker's moved highlight) raises
+  `UiaRaiseNotificationEvent` so Narrator and NVDA speak it.
 - **Lifetime:** Queued Invoke, Toggle, Select, SetValue, SetSelection, and
   Range step actions are checked against the latest tree and rejected with
   disabled or element-not-available statuses if the element is disabled,
   removed, or its window has closed.
+
+## Widget-style windows on Linux
+
+An overlay (a voice assistant's bubble, a clean feed on a second display)
+asks for `always_on_top`, `all_spaces`, `decorations = false` and
+`ignores_mouse`; `skip_taskbar` keeps it out of the task list.
+`Window.setAlwaysOnTop` and `Window.setIgnoresMouse` change the first and
+last later, as on the Mac.
+
+| | X11, GTK 3 | X11, GTK 4 | Wayland |
+| --- | --- | --- | --- |
+| `ignores_mouse` | empty input shape | empty input region | empty input region |
+| `always_on_top` | `_NET_WM_STATE_ABOVE` (GTK) | `_NET_WM_STATE_ABOVE` (nanoui) | layer surface only |
+| `all_spaces` | sticky, `_NET_WM_DESKTOP` all (GTK) | the same (nanoui) | layer surface only |
+| `skip_taskbar` | skip-taskbar, skip-pager (GTK) | the same (nanoui) | not possible |
+| `decorations = false` | Motif hints (GTK) | Motif hints (GTK) | no client-side frame |
+
+- **Click-through** is an empty input region, which X11 (the Shape
+  extension) and Wayland both honor. It is set again after GTK's own
+  region (GTK 4 sets one around a decorated window's shadow as it lays the
+  window out), so it survives resizing and hiding and showing.
+- **GTK 4 on X11** dropped keep-above, stick and the skip hints, and
+  rewrites the window's `_NET_WM_STATE` every time it maps it. nanoui talks
+  to the X server itself (libX11, loaded with `dlopen`): once GTK has
+  mapped the window it adds the states to the property, which a window
+  manager reads as it takes the window on.
+- **GTK 3** has calls for all of it, but as it hides a window it keeps what
+  the manager last reported; a manager that records a sticky window's
+  desktop as a number (Awesome) makes it forget the window was sticky.
+  nanoui asks again after each hide, so the next show has it.
+- **Asked again once held.** A manager drops a client message about a
+  window it doesn't hold yet, and one still letting go of a window that
+  was hidden and shown at once (Openbox) can clear what was written for
+  the new show. So when the manager writes the window's `WM_STATE` (it has
+  taken the window on), nanoui asks once more by the EWMH client messages,
+  under GTK 3 and 4. A change while the window is shown is a client
+  message only; the manager owns the state then. One race is left: a
+  window hidden while the manager is still taking it on from the last
+  show, and shown again at once, could still come back without a state
+  under Openbox in our runs (Awesome kept it); one hidden after it
+  settled did not.
+- **Window managers decide.** These are requests, and no manager is
+  obliged to honor them. Under Awesome and Openbox (tested on Xvfb, GTK 3
+  and 4) a window is kept above, on every desktop and out of the task list,
+  shown and shown again. A tiling manager may still draw its own border
+  around a window that asked for no decorations (Awesome's comes from its
+  theme, whatever the Motif hints say), and may tile it: a fixed-size
+  window (`resizable = false`) floats in Awesome by default, and a rule in
+  the manager's configuration removes its border. nanoui does not make the
+  window override-redirect, which would take it from the manager
+  altogether: it could then never take the keyboard, could be stacked
+  under a window the manager raises, and could not change back.
+- **Wayland** gives a window no way to ask to stay above others, be on
+  every workspace, or leave the task list: xdg-shell has no such request,
+  and the compositor decides. A layer surface is above ordinary windows and
+  on every workspace, so a window that asks for `always_on_top` and
+  `all_spaces` with `decorations = false` becomes one (in the overlay
+  layer, at `x`, `y` from the output's top left when both are given,
+  centered otherwise, taking no keyboard when it ignores the mouse) where
+  GTK 4, gtk4-layer-shell and the compositor's layer-shell protocol are
+  there (`Options.layer_shell` for anything else). GNOME's compositor has
+  no layer-shell protocol; there, and on GTK 3, the window stays ordinary
+  and a warning says what was left to the compositor.

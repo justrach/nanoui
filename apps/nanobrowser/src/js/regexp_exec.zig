@@ -27,34 +27,15 @@ const Entry = union(enum) {
     /// Undo a register write.
     reg: struct { i: u32, old: i32 },
     /// A single_loop's remaining choices: positions in [low, cur) are still to try.
-    range: struct { pc: u32, low: u32, cur: u32 },
+    range: struct { pc: u32, fpc: u32, low: u32, cur: u32 },
     /// A lazy single_loop can still consume one more.
     lazy: struct { pc: u32, pos: u32, count: u32, max: u32 },
 };
 
-fn isWordUnit(c: u32) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
-}
-
-fn isLineTerm(c: u32) bool {
-    return c == '\n' or c == '\r' or c == 0x2028 or c == 0x2029;
-}
-
-pub fn classHas(cl: *const rc.Class, cp: u32) bool {
-    if (cp < 128) return (cl.ascii[cp >> 6] >> @intCast(cp & 63)) & 1 != 0;
-    var lo: usize = 0;
-    var hi: usize = cl.ranges.len;
-    while (lo < hi) {
-        const mid = (lo + hi) / 2;
-        const r = cl.ranges[mid];
-        if (cp < r.lo) {
-            hi = mid;
-        } else if (cp > r.hi) {
-            lo = mid + 1;
-        } else return !cl.negate;
-    }
-    return cl.negate;
-}
+const chars = @import("regexp_char.zig");
+const isWordUnit = chars.isWordUnit;
+const isLineTerm = chars.isLineTerm;
+pub const classHas = chars.classHas;
 
 pub fn Matcher(comptime Unit: type) type {
     return struct {
@@ -300,14 +281,19 @@ pub fn Matcher(comptime Unit: type) type {
                             const inst = insts[pc + 1];
                             var count: u32 = 0;
                             if (l.greedy) {
-                                while (count < l.max and pos < len and m.single(inst, m.text[pos])) {
-                                    pos += 1;
-                                    count += 1;
-                                }
+                                const max_rem = len - pos;
+                                const lim = pos + @min(l.max, max_rem);
+                                const new_pos = chars.scanGreedy(Unit, m.prog, m.text, inst, pos, lim);
+                                count = new_pos - pos;
+                                pos = new_pos;
                                 m.steps += count;
                                 if (count < l.min) break :ok;
                                 if (count > l.min) {
-                                    try m.push(.{ .range = .{ .pc = pc + 2, .low = pos - (count - l.min), .cur = pos } });
+                                    const fpc = chars.followPc(insts, pc + 2);
+                                    const low = pos - (count - l.min);
+                                    if (chars.prevRangePos(Unit, m.prog, m.text, fpc, low, pos)) |cand| {
+                                        try m.push(.{ .range = .{ .pc = pc + 2, .fpc = fpc, .low = low, .cur = cand + 1 } });
+                                    }
                                 }
                             } else {
                                 while (count < l.min) : (count += 1) {
@@ -343,10 +329,13 @@ pub fn Matcher(comptime Unit: type) type {
                             break;
                         },
                         .range => |*r| {
-                            r.cur -= 1;
+                            const cand = chars.prevRangePos(Unit, m.prog, m.text, r.fpc, r.low, r.cur) orelse {
+                                m.sp -= 1;
+                                continue;
+                            };
                             pc = r.pc;
-                            pos = r.cur;
-                            if (r.cur == r.low) m.sp -= 1;
+                            pos = cand;
+                            if (cand == r.low) m.sp -= 1 else r.cur = cand;
                             break;
                         },
                         .lazy => |l| {
@@ -397,6 +386,44 @@ inline fn leadMatches(prog: *const Program, la: [2]u64, c: u32) bool {
 /// pairs and is reset for each attempt. Returns whether it matched.
 pub fn exec(comptime Unit: type, gpa: Allocator, prog: *const Program, text: []const Unit, start: usize, sticky: bool, regs: []i32, tick: Tick) Failure!bool {
     var pos = start;
+    if (!sticky and prog.insts.len == 3 and prog.insts[0] == .single_loop and prog.insts[2] == .match and
+        (Unit == u8 or !(prog.flags.unicode or prog.flags.unicode_sets)))
+    {
+        if (start > text.len) return false;
+        const l = prog.insts[0].single_loop;
+        const body = prog.insts[1];
+        if (l.min == 0) {
+            if (!l.greedy) {
+                if (regs.len > 2) @memset(regs[2..], -1);
+                regs[0] = @intCast(start);
+                regs[1] = @intCast(start);
+                return true;
+            }
+            const lim: u32 = @intCast(start + @min(text.len - start, l.max));
+            const end = chars.scanGreedy(Unit, prog, text, body, @intCast(start), lim);
+            if (regs.len > 2) @memset(regs[2..], -1);
+            regs[0] = @intCast(start);
+            regs[1] = @intCast(end);
+            return true;
+        }
+        var p: u32 = @intCast(start);
+        while (@as(usize, p) + l.min <= text.len) {
+            p = chars.skipNonSingle(Unit, prog, text, body, p) orelse return false;
+            if (@as(usize, p) + l.min > text.len) return false;
+            const span_max: usize = if (l.greedy) l.max else l.min;
+            const lim: u32 = @intCast(@as(usize, p) + @min(text.len - p, span_max));
+            const end = chars.scanGreedy(Unit, prog, text, body, p, lim);
+            if (end - p >= l.min) {
+                if (regs.len > 2) @memset(regs[2..], -1);
+                regs[0] = @intCast(p);
+                regs[1] = @intCast(end);
+                return true;
+            }
+            if (end >= text.len) return false;
+            p = end + 1;
+        }
+        return false;
+    }
     if (sticky) {
         if (prog.anchored and !prog.flags.multiline and pos > 0) return false;
         if (prog.must_consume and pos >= text.len) return false;
@@ -424,9 +451,19 @@ pub fn exec(comptime Unit: type, gpa: Allocator, prog: *const Program, text: []c
     };
     defer if (m.heap) gpa.free(m.buf);
     var regs_ready = false;
+    var next_lit: ?usize = null;
     while (pos <= text.len) {
         if (!sticky) {
             if (prog.anchored and !prog.flags.multiline and pos > 0) return false;
+            if (Unit == u8 and prog.req_ascii.len >= 2) {
+                if (next_lit == null or pos > next_lit.?) {
+                    next_lit = std.mem.indexOfPos(u8, text, pos, prog.req_ascii) orelse return false;
+                }
+                if (prog.req_max_prefix) |mp| {
+                    const earliest = next_lit.? -| mp;
+                    if (pos < earliest) pos = earliest;
+                }
+            }
             if (prog.first_unit) |u| {
                 if (Unit == u8) {
                     if (u >= 0x80) return false;

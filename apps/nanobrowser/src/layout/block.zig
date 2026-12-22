@@ -137,20 +137,42 @@ fn applyClear(f: *Flow, s: *const css.Style, margin_top: f32) bool {
 fn flowChild(f: *Flow, b: *Box, parent_left: f32, cx: f32, cw: f32, ch: ?f32) Error!bool {
     if (b.lay.adopted and !ctx.isBfcRoot(b)) {
         if (!f.floats.any() and b.lay.flow_reusable and b.lay.cached_flow_cw == cw and b.lay.cached_flow_ch == (ch orelse -1) and legacyAlign(b) == null and (b.parent == null or !b.parent.?.style.rtl)) {
-            b.w = b.lay.cached_out_w;
-            b.h = b.lay.cached_out_h;
-            b.x = parent_left + b.margin.left;
-            f.strut.add(b.margin.top);
-            f.settle();
-            b.y = f.y;
-            f.y = b.y + b.h;
-            f.fresh(b.margin.bottom);
-            return true;
+            if (f.strut.pos == b.lay.cached_in_pos and f.strut.neg == b.lay.cached_in_neg) {
+                const in_y = f.y;
+                b.w = b.lay.cached_out_w;
+                b.h = b.lay.cached_out_h;
+                b.x = parent_left + b.margin.left;
+                b.y = in_y + b.lay.cached_dy_box;
+                f.y = in_y + b.lay.cached_dy_flow;
+                f.strut = .{ .pos = b.lay.cached_out_pos, .neg = b.lay.cached_out_neg };
+                return b.lay.cached_resolved;
+            }
+            if (b.lay.no_top_collapse and b.lay.cached_resolved) {
+                const in_y = f.y;
+                const in_strut = f.strut;
+                const span_dy = b.lay.cached_dy_flow - b.lay.cached_dy_box;
+                b.w = b.lay.cached_out_w;
+                b.h = b.lay.cached_out_h;
+                b.x = parent_left + b.margin.left;
+                f.strut.add(b.margin.top);
+                f.settle();
+                b.y = f.y;
+                f.y = b.y + span_dy;
+                f.strut = .{ .pos = b.lay.cached_out_pos, .neg = b.lay.cached_out_neg };
+                b.lay.cached_in_pos = in_strut.pos;
+                b.lay.cached_in_neg = in_strut.neg;
+                b.lay.cached_dy_box = b.y - in_y;
+                b.lay.cached_dy_flow = f.y - in_y;
+                return true;
+            }
         }
         try @import("cache.zig").unadopt(f.c, b);
     }
     ctx.setEdges(b, cw);
     if (ctx.isBfcRoot(b)) return flowRoot(f, b, parent_left, cx, cw, ch);
+    const had_floats_in = f.floats.any();
+    const in_y = f.y;
+    const in_strut = f.strut;
     const c = f.c;
     const s = b.style;
     b.w = try blockWidth(c, b, cw, ch);
@@ -232,11 +254,18 @@ fn flowChild(f: *Flow, b: *Box, parent_left: f32, cx: f32, cw: f32, ch: ?f32) Er
     baselines(b);
     if (b.lay.has_marker) try list.place(c, b);
     b.lay.state_valid = false;
-    if (resolved and !f.floats.any() and legacyAlign(b) == null and (b.parent == null or !b.parent.?.style.rtl)) {
+    if (!had_floats_in and !f.floats.any() and legacyAlign(b) == null and (b.parent == null or !b.parent.?.style.rtl)) {
         b.lay.cached_flow_cw = cw;
         b.lay.cached_flow_ch = ch orelse -1;
+        b.lay.cached_in_pos = in_strut.pos;
+        b.lay.cached_in_neg = in_strut.neg;
+        b.lay.cached_dy_box = b.y - in_y;
+        b.lay.cached_dy_flow = f.y - in_y;
+        b.lay.cached_out_pos = f.strut.pos;
+        b.lay.cached_out_neg = f.strut.neg;
         b.lay.cached_out_w = b.w;
         b.lay.cached_out_h = b.h;
+        b.lay.cached_resolved = resolved;
     } else {
         b.lay.cached_flow_cw = -1;
     }

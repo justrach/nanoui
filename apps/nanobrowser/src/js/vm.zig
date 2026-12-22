@@ -23,6 +23,7 @@ const module = @import("module.zig");
 const regexp_compile = @import("regexp_compile.zig");
 const b_regexp = @import("b_regexp.zig");
 const jit = @import("jit.zig");
+const vm_roots = @import("vm_roots.zig");
 
 pub const Error = error{ Thrown, Terminated, OutOfMemory };
 
@@ -67,6 +68,16 @@ pub const Names = struct {
     callee: PropKey = PropKey.none,
     proxy: PropKey = PropKey.none,
     revoke: PropKey = PropKey.none,
+    getOwnPropertyDescriptor: PropKey = PropKey.none,
+    defineProperty: PropKey = PropKey.none,
+    deleteProperty: PropKey = PropKey.none,
+    ownKeys: PropKey = PropKey.none,
+    getPrototypeOf: PropKey = PropKey.none,
+    setPrototypeOf: PropKey = PropKey.none,
+    isExtensible: PropKey = PropKey.none,
+    preventExtensions: PropKey = PropKey.none,
+    apply: PropKey = PropKey.none,
+    construct: PropKey = PropKey.none,
     status: PropKey = PropKey.none,
     reason: PropKey = PropKey.none,
     resolve: PropKey = PropKey.none,
@@ -185,7 +196,7 @@ pub const Protos = struct {
 
 pub const max_frames = 12000;
 pub const stack_slots = 1024 * 1024;
-pub const mega_ic_size = 8192;
+pub const mega_ic_size = 16384;
 
 pub const MegaICEntry = extern struct {
     pub const acc_flag: u32 = 0x8000_0000;
@@ -197,56 +208,33 @@ pub const MegaICEntry = extern struct {
     epoch: u32 = 0,
 };
 
-threadlocal var cached_stacks: [2]?[]Value = .{ null, null };
-threadlocal var cached_frames: [2]?[]frames.Frame = .{ null, null };
+pub const AssignCacheEntry = struct {
+    dst_shape: ?*Shape = null,
+    src_shape: ?*Shape = null,
+    out_shape: ?*Shape = null,
+    dst_base: u32 = 0,
+    src_count: u32 = 0,
+};
 
-/// Whole pages straight from the OS, left untouched so they commit only when reached.
-fn pages(comptime T: type, n: usize) Error![]T {
-    const a = std.heap.page_allocator;
-    const raw = a.rawAlloc(n * @sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
-    const p: [*]T = @ptrCast(@alignCast(raw));
-    return p[0..n];
-}
+pub const NegProtoSetEntry = struct {
+    proto_shape: ?*Shape = null,
+    key_bits: u64 = 0,
+    epoch: u32 = 0,
+};
 
-fn allocStack() Error![]Value {
-    for (&cached_stacks) |*slot| {
-        if (slot.*) |s| {
-            slot.* = null;
-            return s;
-        }
-    }
-    return pages(Value, stack_slots);
-}
+pub const ProxyTrapEntry = struct {
+    shape: ?*Shape = null,
+    key_bits: u64 = 0,
+    holder: ?*Object = null,
+    holder_shape: ?*Shape = null,
+    slot: u32 = 0,
+    epoch: u32 = 0,
+};
 
-fn freeStack(s: []Value) void {
-    for (&cached_stacks) |*slot| {
-        if (slot.* == null) {
-            slot.* = s;
-            return;
-        }
-    }
-    std.heap.page_allocator.free(s);
-}
-
-fn allocFrames() Error![]frames.Frame {
-    for (&cached_frames) |*slot| {
-        if (slot.*) |f| {
-            slot.* = null;
-            return f;
-        }
-    }
-    return pages(frames.Frame, max_frames);
-}
-
-fn freeFrames(f: []frames.Frame) void {
-    for (&cached_frames) |*slot| {
-        if (slot.* == null) {
-            slot.* = f;
-            return;
-        }
-    }
-    std.heap.page_allocator.free(f);
-}
+pub const JsonTransSlot = struct {
+    from: ?*Shape = null,
+    next: *Shape = undefined,
+};
 
 pub const Vm = struct {
     gpa: Allocator,
@@ -284,8 +272,19 @@ pub const Vm = struct {
     frames: []frames.Frame = &.{},
     frame_top: u32 = 0,
     fast_call_stub: ?*const anyopaque = null,
+    fast_new_stub: ?*const anyopaque = null,
+    fast_new_obj_stub: ?*const anyopaque = null,
     fast_getter_stub: ?*const anyopaque = null,
+    fast_setter_stub: ?*const anyopaque = null,
     fast_args_apply_stub: ?*const anyopaque = null,
+    fast_get_field_stub: ?*const anyopaque = null,
+    fast_get_field_reg_stub: ?*const anyopaque = null,
+    fast_put_field_stub: ?*const anyopaque = null,
+    fast_get_elem_stub: ?*const anyopaque = null,
+    fast_put_elem_stub: ?*const anyopaque = null,
+    fast_for_each_stub: ?*const anyopaque = null,
+    fast_map_stub: ?*const anyopaque = null,
+    fast_filter_stub: ?*const anyopaque = null,
     /// Native re-entry depth; the native stack limit is set when it is zero.
     depth: u32 = 0,
     stack_limit: usize = 0,
@@ -318,6 +317,10 @@ pub const Vm = struct {
     tz_offset_fn: ?*const fn (utc_ms: f64) f64 = null,
     /// Called when an object with host data is collected, before it is freed.
     host_finalizer: ?*const fn (obj: *Object) void = null,
+    remote_get: ?*const fn (vm: *Vm, peer: u32, id: u32, key: PropKey, callable: bool) Error!?Value = null,
+    remote_set: ?*const fn (vm: *Vm, peer: u32, id: u32, key: PropKey, val: Value) Error!?bool = null,
+    remote_call: ?*const fn (vm: *Vm, peer: u32, id: u32, this: Value, args: []const Value) Error!?Value = null,
+    remote_construct: ?*const fn (vm: *Vm, peer: u32, id: u32, args: []const Value) Error!?Value = null,
     modules: std.ArrayList(*module.Module) = .empty,
 
     /// The host's heap limit. The live limit may sit a little above it after an
@@ -331,8 +334,18 @@ pub const Vm = struct {
     /// Bumped whenever an object with `flags.is_proto` changes shape or prototype,
     /// invalidating multi-hop prototype inline cache entries in O(1).
     proto_epoch: u32 = 1,
+    detached_tl: bool = false,
     jit_pool: jit.JitPool = .{},
     mega_ic: *[mega_ic_size]MegaICEntry = undefined,
+    mega_clock: u1 = 0,
+    neg_proto_set: [64]NegProtoSetEntry = @splat(.{}),
+    proxy_trap_cache: [16]ProxyTrapEntry = @splat(.{}),
+    proxy_trap_hand: [4]u2 = @splat(0),
+    json_trans: [128]JsonTransSlot = @splat(.{}),
+    proxy_tick: u8 = 0,
+    proxy_clean_handler_shape: ?*Shape = null,
+    proxy_clean_handler_epoch: u32 = 0,
+    assign_cache: [8]AssignCacheEntry = @splat(.{}),
 
     pub const interrupt_interval = 16384;
 
@@ -343,11 +356,43 @@ pub const Vm = struct {
 
     pub inline fn clearMegaIC(vm: *Vm) void {
         @memset(vm.mega_ic, .{});
+        vm.neg_proto_set = @splat(.{});
+        vm.proxy_trap_cache = @splat(.{});
+        vm.json_trans = @splat(.{});
+        vm.assign_cache = @splat(.{});
+        vm.proxy_clean_handler_shape = null;
+        vm.proxy_clean_handler_epoch = 0;
     }
 
-    pub inline fn megaSlot(vm: *Vm, sh: *const Shape, key_bits: u64) *MegaICEntry {
-        const h = ((@intFromPtr(sh) >> 4) ^ (key_bits >> 3) ^ (key_bits >> 19)) & (mega_ic_size - 1);
-        return &vm.mega_ic[h];
+    pub inline fn megaBaseIdx(sh: *const Shape, key_bits: u64) usize {
+        const k = @intFromPtr(sh);
+        return (((k >> 4) ^ (k >> 12) ^ (key_bits >> 3) ^ (key_bits >> 11)) & ((mega_ic_size >> 1) - 1)) << 1;
+    }
+
+    pub inline fn megaLookup(vm: *const Vm, sh: *const Shape, key_bits: u64) ?*MegaICEntry {
+        const idx = megaBaseIdx(sh, key_bits);
+        const a = &vm.mega_ic[idx];
+        if (a.shape == sh and a.key_bits == key_bits) return a;
+        const b = &vm.mega_ic[idx + 1];
+        if (b.shape == sh and b.key_bits == key_bits) return b;
+        return null;
+    }
+
+    pub inline fn megaWrite(vm: *Vm, sh: *Shape, key_bits: u64, entry: MegaICEntry) void {
+        const idx = megaBaseIdx(sh, key_bits);
+        const a = &vm.mega_ic[idx];
+        if (a.shape == null or (a.shape == sh and a.key_bits == key_bits)) {
+            a.* = entry;
+            return;
+        }
+        const b = &vm.mega_ic[idx + 1];
+        if (b.shape == null or (b.shape == sh and b.key_bits == key_bits)) {
+            b.* = entry;
+            return;
+        }
+        const victim = idx + vm.mega_clock;
+        vm.mega_clock ^= 1;
+        vm.mega_ic[victim] = entry;
     }
 
     pub fn create(gpa_in: Allocator) Error!*Vm {
@@ -365,14 +410,25 @@ pub const Vm = struct {
         };
         vm.gpa = vm.counting.allocator();
         vm.heap = .{ .gpa = vm.gpa };
-        vm.stack = try allocStack();
+        vm.stack = try vm_roots.allocStack();
         vm.stack_end = @intFromPtr(vm.stack.ptr) + vm.stack.len * @sizeOf(Value);
         vm.sp = vm.stack.ptr;
-        vm.frames = try allocFrames();
+        vm.frames = try vm_roots.allocFrames();
         vm.fast_call_stub = jit.getFastCallStub();
+        vm.fast_new_stub = jit.getFastNewStub();
+        vm.fast_new_obj_stub = jit.getFastNewObjStub();
         vm.fast_getter_stub = jit.getFastGetterStub();
+        vm.fast_setter_stub = jit.getFastSetterStub();
         vm.fast_args_apply_stub = jit.getFastArgsApplyStub();
-        try vm.initStrings();
+        vm.fast_get_field_stub = jit.getFastGetFieldStub();
+        vm.fast_get_field_reg_stub = jit.getFastGetFieldRegStub();
+        vm.fast_put_field_stub = jit.getFastPutFieldStub();
+        vm.fast_get_elem_stub = jit.getFastGetElemStub();
+        vm.fast_put_elem_stub = jit.getFastPutElemStub();
+        vm.fast_for_each_stub = jit.getFastForEachStub();
+        vm.fast_map_stub = jit.getFastMapStub();
+        vm.fast_filter_stub = jit.getFastFilterStub();
+        try api.initStrings(vm);
         try builtins.init(vm);
         vm.protos.object.flags.proto_dirty = false;
         vm.protos.array.flags.proto_dirty = false;
@@ -386,33 +442,23 @@ pub const Vm = struct {
         return vm;
     }
 
-    fn initStrings(vm: *Vm) Error!void {
-        const e = try vm.heap.create(JSString, .string);
-        e.* = .{ .cell = e.cell, .is_ascii = true, .is_atom = true, .byte_len = 0, .len16 = 0, .ptr = &e.inline_buf };
-        e.key = PropKey.fromAtom(e);
-        try vm.atoms.put(vm.gpa, e.inline_buf[0..0], e);
-        vm.empty = e;
-        var i: usize = 0;
-        while (i < 128) : (i += 1) {
-            const c = try vm.heap.create(JSString, .string);
-            c.* = .{ .cell = c.cell, .is_ascii = true, .is_atom = true, .owns = false, .byte_len = 1, .len16 = 1, .ptr = &c.inline_buf };
-            c.inline_buf[0] = @intCast(i);
-            c.key = if (i >= '0' and i <= '9') PropKey.fromIndex(@intCast(i - '0')) else PropKey.fromAtom(c);
-            try vm.atoms.put(vm.gpa, c.inline_buf[0..1], c);
-            vm.char_strs[i] = c;
-        }
-        inline for (@typeInfo(Names).@"struct".field_names) |n| {
-            @field(vm.k, n) = PropKey.fromAtom(try str.intern(vm, n));
-        }
-        inline for (@typeInfo(WellKnown).@"struct".field_names) |n| {
-            const d = try str.intern(vm, "Symbol." ++ n);
-            @field(vm.sym, n) = try str.newSymbol(vm, d);
-        }
+    /// Detaches thread-local stack/frame caches, regex cache, and JIT executable
+    /// mappings on the owning thread so the remaining heap teardown can run off-thread.
+    pub fn detachThreadLocal(vm: *Vm) void {
+        if (vm.detached_tl) return;
+        vm.detached_tl = true;
+        b_regexp.clearCache(vm);
+        vm.jit_pool.deinit(vm.raw_gpa);
+        vm.jit_pool = .{};
+        vm_roots.freeStack(vm.stack);
+        vm.stack = &.{};
+        vm_roots.freeFrames(vm.frames);
+        vm.frames = &.{};
     }
 
     pub fn deinit(vm: *Vm) void {
         const raw = vm.raw_gpa;
-        b_regexp.clearCache(vm);
+        if (!vm.detached_tl) b_regexp.clearCache(vm);
         vm.regex_cache.deinit(vm.gpa);
         heap.freeAll(vm);
         vm.pending_rejections.deinit(vm.gpa);
@@ -426,50 +472,15 @@ pub const Vm = struct {
         vm.protected.deinit(vm.gpa);
         vm.modules.deinit(vm.gpa);
         vm.visiting.deinit(vm.gpa);
-        vm.jit_pool.deinit(raw);
-        freeStack(vm.stack);
-        freeFrames(vm.frames);
+        if (!vm.detached_tl) vm.jit_pool.deinit(raw);
+        vm_roots.freeStack(vm.stack);
+        vm_roots.freeFrames(vm.frames);
         raw.destroy(vm.mega_ic);
         raw.destroy(vm);
     }
 
     /// Marks everything the VM itself keeps alive.
-    pub fn markRoots(vm: *Vm, m: *heap.Marker) void {
-        m.markObj(vm.global_obj);
-        m.markObj(vm.global_lex);
-        m.mark(vm.exception);
-        m.markStr(vm.empty);
-        for (vm.char_strs) |s| m.markStr(s);
-        for (vm.kw_atoms) |s| if (s) |a| m.markStr(a);
-        inline for (@typeInfo(Names).@"struct".field_names) |n| m.markKey(@field(vm.k, n));
-        inline for (@typeInfo(WellKnown).@"struct".field_names) |n| m.markCell(&@field(vm.sym, n).cell);
-        inline for (@typeInfo(Protos).@"struct".field_names) |n| {
-            const f = @field(vm.protos, n);
-            if (@TypeOf(f) == *Object) {
-                m.markObj(f);
-            } else {
-                for (f) |o| m.markObj(o);
-            }
-        }
-        m.markCell(&vm.object_root.cell);
-        m.markCell(&vm.array_root.cell);
-        m.markCell(&vm.fn_root.cell);
-        m.markObj(vm.function_has_instance);
-        for (vm.intl_protos) |o| m.markObj(o);
-        for (vm.pending_rejections.items) |o| m.markObj(o);
-        m.markCell(&vm.iter_result_shape.cell);
-        m.markCell(&vm.args_strict_shape.cell);
-        m.markCell(&vm.args_sloppy_shape.cell);
-        m.markCell(&vm.regexp_shape.cell);
-        m.markCell(&vm.regexp_match_shape.cell);
-        var it = vm.symbol_registry.valueIterator();
-        while (it.next()) |s| m.markCell(&s.*.cell);
-        var pi = vm.protected.keyIterator();
-        while (pi.next()) |k| m.mark(.{ .bits = k.* });
-        for (vm.jobs.items[vm.jobs_head..]) |*j| j.trace(m);
-        for (vm.modules.items) |mo| m.markCell(&mo.cell);
-        if (vm.roots_fn) |f| f(vm.roots_ctx, m);
-    }
+    pub const markRoots = vm_roots.markRoots;
 
     /// Throws RangeError unless there is native stack to spare.
     pub inline fn checkNativeStack(vm: *Vm) Error!void {
@@ -531,4 +542,6 @@ pub const Vm = struct {
     pub const defineAccessorOn = api.defineAccessorOn;
     pub const defineAccessorValueOn = api.defineAccessorValueOn;
     pub const defineDataOn = api.defineDataOn;
+    pub const setPropIntrinsic = api.setPropIntrinsic;
+    pub const setPropSetterIntrinsic = api.setPropSetterIntrinsic;
 };

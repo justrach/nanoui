@@ -50,23 +50,26 @@ pub fn readUrls(a: std.mem.Allocator, hdrop: w.HDROP) ![]const []const u8 {
     const urls = try a.alloc([]const u8, count);
     var n: usize = 0;
     for (0..count) |i| {
-        const index: u32 = @intCast(i);
-        // With no buffer this is the length without the null terminator.
-        const len = w.DragQueryFileW(hdrop, index, null, 0);
-        if (len == 0) continue;
-        const units = try a.alloc(u16, @as(usize, len) + 1);
-        const got = w.DragQueryFileW(hdrop, index, units.ptr, @intCast(units.len));
-        if (got == 0 or got > len) continue;
-        urls[n] = fileUrlUtf16(a, units[0..got]) catch continue;
+        const path = try readPath(a, hdrop, @intCast(i)) orelse continue;
+        urls[n] = try fileUrl(a, path);
         n += 1;
     }
     return urls[0..n];
 }
 
-fn fileUrlUtf16(a: std.mem.Allocator, units: []const u16) ![]u8 {
-    const path = try std.unicode.utf16LeToUtf8Alloc(a, units);
-    defer a.free(path);
-    return fileUrl(a, path);
+/// One borrowed HDROP entry, as an owned UTF-8 path. Only the drop
+/// handler calls DragFinish; a clipboard HDROP belongs to the system.
+pub fn readPath(a: std.mem.Allocator, hdrop: w.HDROP, index: u32) !?[]u8 {
+    const len = w.DragQueryFileW(hdrop, index, null, 0);
+    if (len == 0 or len == std.math.maxInt(u32)) return null;
+    const units = try a.alloc(u16, @as(usize, len) + 1);
+    defer a.free(units);
+    const got = w.DragQueryFileW(hdrop, index, units.ptr, @intCast(units.len));
+    if (got == 0 or got > len) return null;
+    return std.unicode.utf16LeToUtf8Alloc(a, units[0..got]) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
 }
 
 /// A Windows path as the file URL `ui.Drop.urls` promises. Extended-length
@@ -114,9 +117,11 @@ fn isPathChar(ch: u8) bool {
 
 fn expectFileUrl(expected: []const u8, path: []const u8) !void {
     const a = std.testing.allocator;
-    const units = try std.unicode.utf8ToUtf16LeAlloc(a, path);
-    defer a.free(units);
-    const url = try fileUrlUtf16(a, units);
+    const drop = try @import("tests_drop_files.zig").makeHDrop(&.{path}, .{});
+    defer w.DragFinish(drop);
+    const decoded = (try readPath(a, drop, 0)) orelse return error.NoPath;
+    defer a.free(decoded);
+    const url = try fileUrl(a, decoded);
     defer a.free(url);
     try std.testing.expectEqualStrings(expected, url);
 }

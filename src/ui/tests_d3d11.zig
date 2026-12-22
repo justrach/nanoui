@@ -84,6 +84,7 @@ fn drawnPixels(px: gpu.Pixels, clear: ui.Color) usize {
 pub fn drawThenRead(r: *d3d11.Renderer, t: *ui.Tester, clear: ui.Color) !gpu.Pixels {
     const gpa = testing.allocator;
     r.gradients = t.ctx.gradients.items;
+    r.time = @floatCast(t.ctx.time);
     r.sync(t.text.atlas.mask(), t.text.atlas.generation, t.text.images.pictures(), t.text.images.generation);
     r.draw(t.instances.items, t.size, t.scale, clear, null);
     const px = try r.read(gpa);
@@ -471,4 +472,14 @@ test "d3d11: multi-stop gradients and dithered shadows match the CPU renderer" {
     defer t.deinit();
     t.settle(0.1);
     try compare(&t, .{ .mean = 0.5, .worst = 10, .off_in = 500 });
+}
+
+test "d3d11: spin and pulse match the CPU renderer" {
+    var s: @import("tests_spin_pulse.zig").SpinPulse = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, @import("tests_spin_pulse.zig").SpinPulse.view), .{ .width = 120, .height = 60, .scale = 1 });
+    defer t.deinit();
+    t.time = 0.4;
+    t.frame();
+    try compare(&t, .{ .mean = 0.5, .worst = 16, .off_in = 200 });
 }

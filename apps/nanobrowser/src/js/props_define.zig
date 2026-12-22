@@ -172,13 +172,17 @@ pub fn ordinaryDefine(vm: *Vm, o: *Object, key: PropKey, d: Desc) Error!bool {
         try sparsify(vm, o);
     }
     const s = o.shape.find(key).?;
-    if (o.flags.is_proto) {
-        o.flags.proto_dirty = true;
+    if (o.flags.is_proto or o == vm.global_obj or o == vm.global_lex) {
+        if (o.flags.is_proto) o.flags.proto_dirty = true;
         vm.bumpProtoEpoch();
     }
     if (@as(u8, @bitCast(nf)) != @as(u8, @bitCast(cf))) {
-        if (!o.shape.is_dict) o.shape = try shape_mod.toDict(vm, o.shape, o.shape.proto);
-        shape_mod.dictSetFlags(o.shape, s, nf);
+        if (!o.shape.is_dict and o.shape.count <= 4096) {
+            o.shape = try shape_mod.cloneWithFlags(vm, o.shape, s, nf);
+        } else {
+            if (!o.shape.is_dict) o.shape = try shape_mod.toDict(vm, o.shape, o.shape.proto);
+            shape_mod.dictSetFlags(o.shape, s, nf);
+        }
     }
     if (nf.accessor) {
         const g = d.get orelse (if (cf.accessor) cur.get else Value.undefined);

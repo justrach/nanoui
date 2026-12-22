@@ -130,7 +130,7 @@ pub fn fontVariant(s: *Style, t: []const Token) bool {
 
 fn stretchKeyword(k: Token) ?u16 {
     const m = std.StaticStringMap(u16).initComptime(.{
-        .{ "ultra-condensed", 50 }, .{ "extra-condensed", 62 }, .{ "condensed", 75 },       .{ "semi-condensed", 87 }, .{ "normal", 100 },
+        .{ "ultra-condensed", 50 }, .{ "extra-condensed", 62 }, .{ "condensed", 75 },       .{ "semi-condensed", 87 },  .{ "normal", 100 },
         .{ "semi-expanded", 112 },  .{ "expanded", 125 },       .{ "extra-expanded", 150 }, .{ "ultra-expanded", 200 },
     });
     if (k.kind != .ident) return null;

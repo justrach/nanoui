@@ -65,6 +65,7 @@ pub fn invalidatedBy(ix: *const rule_index.Index, doc: *dom.Document, node: *Nod
     var highest: ?*Node = null;
     var at: ?*Node = if (node.kind == .element) node else node.parentElement();
     while (at) |a| : (at = a.parentElement()) {
+        if (a.is_shadow) break;
         for (ix.state_deps.items) |dep| {
             const hit = affected(dep.sel, a, a == node, flip, &ctx, doc) orelse continue;
             if (highest == null or hit.contains(highest.?)) highest = hit;
@@ -88,7 +89,7 @@ fn affected(s: *const sel.Selector, a: *Node, is_self: bool, flip: Flip, ctx: *m
             const cb = s.compounds[j].combinator;
             if (cb == .next or cb == .later) sibling = true;
         }
-        if (sibling) return a.parentElement() orelse a;
+        if (sibling) return a.parent orelse a;
         return a;
     }
     return null;

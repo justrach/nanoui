@@ -78,17 +78,42 @@ fn defHidden(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return o;
 }
 
-fn markTarget(_: *Vm, _: Value, args: []const Value) Error!Value {
+pub fn markTarget(_: *Vm, _: Value, args: []const Value) Error!Value {
     if (bind.asNode(bind.arg(args, 0))) |n| n.has_js_listeners = true;
     return Value.undefined;
 }
 
-fn pushPath(vm: *Vm, _: Value, args: []const Value) Error!Value {
+fn fillPathArray(vm: *Vm, arr: *js.Object, items: []const Value) Error!bool {
+    if (arr.flags.exotic or arr.flags.elems_frozen or arr.flags.elems_sealed or arr.flags.length_readonly or arr.flags.has_sparse) return false;
+    if (items.len > arr.elems_cap) try @import("../js/object.zig").growElems(vm, arr, items.len);
+    @memcpy(arr.elems[0..items.len], items);
+    arr.elems_len = @intCast(items.len);
+    arr.arr_len = @intCast(items.len);
+    return true;
+}
+
+pub fn pushPath(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const target = bind.arg(args, 0);
+    const out_arr: ?*js.Object = if (args.len > 2 and args[2].isObject() and args[2].asObject().class == .array) args[2].asObject() else null;
     const w = bind.world(vm);
-    if (w.dispatch_depth >= w.dispatch_paths.len) return eventPath(vm, Value.undefined, args);
+    if (w.dispatch_depth >= w.dispatch_paths.len) {
+        return if (out_arr != null) Value.fromInt(-1) else eventPath(vm, Value.undefined, args);
+    }
     const n0 = bind.asNode(target) orelse {
-        w.dispatch_paths[w.dispatch_depth] = .{ .len = 255 };
+        const slot = w.dispatch_depth;
+        var any_on = false;
+        if (target.bits == vm.global().value().bits) {
+            if (w.page.doc.body()) |b| if (b.has_on_attr) {
+                any_on = true;
+            };
+        }
+        if (out_arr) |arr| {
+            if (!try fillPathArray(vm, arr, &.{target})) return Value.fromInt(-1);
+            w.dispatch_paths[slot] = .{ .len = 255 };
+            w.dispatch_depth += 1;
+            return Value.fromInt((@as(i32, @intCast(slot)) << 1) | @as(i32, @intFromBool(any_on)));
+        }
+        w.dispatch_paths[slot] = .{ .len = 255 };
         w.dispatch_depth += 1;
         return (try vm.newArray(&.{target})).value();
     };
@@ -98,6 +123,7 @@ fn pushPath(vm: *Vm, _: Value, args: []const Value) Error!Value {
     while (probe) |pn| {
         count += 1;
         if (count > 128) {
+            if (out_arr != null) return Value.fromInt(-1);
             w.dispatch_paths[w.dispatch_depth] = .{ .len = 255 };
             w.dispatch_depth += 1;
             return eventPath(vm, Value.undefined, args);
@@ -112,10 +138,12 @@ fn pushPath(vm: *Vm, _: Value, args: []const Value) Error!Value {
     var active: [129]Value = undefined;
     active[0] = target;
     var alen: usize = 1;
+    var any_on = n0.has_on_attr;
     var cur: ?*dom.Node = n0;
     while (cur) |n| {
         dp.nodes[dp.len] = n;
         dp.len += 1;
+        if (n.has_on_attr) any_on = true;
         if (n != n0 and (n.has_js_listeners or n.has_on_attr)) {
             active[alen] = try bind.wrap(vm, n);
             alen += 1;
@@ -125,10 +153,20 @@ fn pushPath(vm: *Vm, _: Value, args: []const Value) Error!Value {
                 dp.has_win = true;
                 active[alen] = vm.global().value();
                 alen += 1;
+                if (w.page.doc.body()) |b| if (b.has_on_attr) {
+                    any_on = true;
+                };
             }
             break;
         }
         cur = n.parent;
+    }
+    if (out_arr) |arr| {
+        if (!try fillPathArray(vm, arr, active[0..alen])) {
+            w.dispatch_depth -= 1;
+            return Value.fromInt(-1);
+        }
+        return Value.fromInt((@as(i32, @intCast(slot)) << 1) | @as(i32, @intFromBool(any_on)));
     }
     return (try vm.newArray(active[0..alen])).value();
 }
@@ -361,8 +399,19 @@ fn systemDark(vm: *Vm, _: Value, _: []const Value) Error!Value {
 
 fn setStyleText(vm: *Vm, _: Value, args: []const Value) Error!Value {
     const n = try bind.nodeArg(vm, args, 0, "sheet");
-    try n.setTextContent(try bind.str(vm, args, 1));
-    n.doc.touchStyle();
+    const s = try bind.str(vm, args, 1);
+    if (s.len == 0) {
+        n.removeChildren();
+    } else if (n.first_child != null and n.first_child == n.last_child and n.first_child.?.kind == .text) {
+        if (!std.mem.eql(u8, n.first_child.?.data, s)) {
+            n.first_child.?.data = try n.doc.arena.dupe(u8, s);
+            n.doc.generation +%= 1;
+        }
+    } else {
+        try n.setTextContent(s);
+    }
+    n.doc.scan_dirty = true;
+    n.doc.style_dirty = true;
     bind.world(vm).changed();
     return Value.undefined;
 }
@@ -397,6 +446,22 @@ fn postTask(vm: *Vm, _: Value, args: []const Value) Error!Value {
     return Value.undefined;
 }
 
+fn winPropsNamed(vm: *Vm, _: *js.Object, name: []const u8) Error!?Value {
+    const n = bind.world(vm).page.doc.getElementById(name) orelse return null;
+    return try bind.wrap(vm, n);
+}
+
+const win_props_hooks = js.HostHooks{
+    .get_named = winPropsNamed,
+    .length_shadows_named = true,
+    .proto_wins_over_named = true,
+};
+
+fn windowProperties(vm: *Vm, _: Value, args: []const Value) Error!Value {
+    const proto = if (args.len > 0 and args[0].isObject()) args[0].asObject() else null;
+    return (try vm.newExoticObject(proto, 0, null, &win_props_hooks)).value();
+}
+
 const table = [_]bind.Method{
     .{ .name = "postTask", .arity = 1, .f = postTask },
     .{ .name = "takeImages", .arity = 0, .f = takeImages },
@@ -404,14 +469,14 @@ const table = [_]bind.Method{
     .{ .name = "listen", .arity = 1, .f = listen },
     .{ .name = "log", .arity = 2, .f = log },
     .{ .name = "defHidden", .arity = 3, .f = defHidden },
-    .{ .name = "markTarget", .arity = 1, .f = markTarget },
-    .{ .name = "pushPath", .arity = 2, .f = pushPath },
-    .{ .name = "popPath", .arity = 0, .f = popPath },
+    .{ .name = "markTarget", .arity = 1, .f = markTarget, .intr = .int_mark_target },
+    .{ .name = "pushPath", .arity = 2, .f = pushPath, .intr = .int_push_path },
+    .{ .name = "popPath", .arity = 0, .f = popPath, .intr = .int_pop_path },
     .{ .name = "materializePath", .arity = 1, .f = materializePath },
     .{ .name = "inlineAttr", .arity = 2, .f = inlineAttr },
     .{ .name = "eventParent", .arity = 1, .f = eventParent },
     .{ .name = "eventPath", .arity = 2, .f = eventPath },
-    .{ .name = "isNode", .arity = 1, .f = isNode },
+    .{ .name = "isNode", .arity = 1, .f = isNode, .intr = .int_is_node },
     .{ .name = "markAll", .arity = 1, .f = markAll },
     .{ .name = "pageUrl", .arity = 0, .f = pageUrl },
     .{ .name = "setUrl", .arity = 1, .f = setUrl },
@@ -433,6 +498,7 @@ const table = [_]bind.Method{
     .{ .name = "imageWanted", .arity = 1, .f = imageWanted },
     .{ .name = "ceDefine", .arity = 6, .f = custom.define },
     .{ .name = "ceUpgrade", .arity = 1, .f = custom.upgradeTree },
+    .{ .name = "windowProperties", .arity = 1, .f = windowProperties },
 };
 
 /// Makes `$`.

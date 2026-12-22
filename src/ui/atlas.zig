@@ -11,13 +11,13 @@ const builtin = @import("builtin");
 const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 const types = @import("types.zig");
+const icon_set = @import("icon_set.zig");
 
 extern "c" fn CTFontGetBoundingRectsForGlyphs(font: cf.CTFontRef, orientation: u32, glyphs: [*]const u16, rects: ?[*]objc.CGRect, count: cf.CFIndex) objc.CGRect;
 extern "c" fn CTFontDrawGlyphs(font: cf.CTFontRef, glyphs: [*]const u16, positions: [*]const objc.CGPoint, count: usize, ctx: cf.CGContextRef) void;
 extern "c" fn CGContextDrawImage(ctx: cf.CGContextRef, rect: objc.CGRect, image: *anyopaque) void;
 extern "c" fn CGContextTranslateCTM(ctx: cf.CGContextRef, tx: f64, ty: f64) void;
 extern "c" fn CGContextSetAllowsFontSmoothing(ctx: cf.CGContextRef, v: bool) void;
-extern "c" fn CGColorSpaceCreateDeviceGray() ?cf.CGColorSpaceRef;
 extern "c" fn UIGraphicsPushContext(ctx: cf.CGContextRef) void;
 extern "c" fn UIGraphicsPopContext() void;
 
@@ -27,6 +27,8 @@ const max_size: u32 = 4096;
 const pad: u32 = 1;
 /// Horizontal positions are snapped to quarters of a pixel.
 pub const subpixel_bins = 4;
+/// Dark-ink mask mode (AppKit dark-on-light stem dilation), stored in the `dilation` slot.
+pub const dark_ink: u8 = 5;
 
 /// A glyph in the atlas, placed relative to its pen position on the
 /// baseline, in points.
@@ -68,6 +70,11 @@ fn smoothingAllowed() bool {
     return allowed;
 }
 const SymbolKey = struct { name: u64, size_bits: u32, weight: u8 };
+const L1Entry = struct { tag: u64 = 0, val: ?Sprite = null };
+
+fn packKey(k: Key) u64 {
+    return (@as(u64, k.font) << 32) | (@as(u64, k.glyph) << 16) | (@as(u64, k.bin) << 8) | @as(u64, k.dilation) | (@as(u64, 1) << 63);
+}
 
 pub const Atlas = struct {
     gpa: std.mem.Allocator,
@@ -75,6 +82,7 @@ pub const Atlas = struct {
     texture: objc.Object,
     size: u32 = initial_size,
     scale: f32 = 2,
+    l1: [256]L1Entry = @splat(.{}),
     sprites: std.AutoHashMapUnmanaged(Key, ?Sprite) = .empty,
     symbols: std.AutoHashMapUnmanaged(SymbolKey, ?Sprite) = .empty,
     shelf_x: u32 = 0,
@@ -85,6 +93,7 @@ pub const Atlas = struct {
     reset_during_frame: bool = false,
     pixels: std.ArrayList(u8) = .empty,
     font_smoothing: ?bool = null,
+    gray_space: ?cf.CGColorSpaceRef = null,
 
     pub fn init(gpa: std.mem.Allocator, device: objc.Object) Atlas {
         return .{ .gpa = gpa, .device = device, .texture = makeTexture(device, initial_size) };
@@ -111,10 +120,16 @@ pub const Atlas = struct {
     }
 
     pub fn deinit(a: *Atlas) void {
+        if (a.gray_space) |gs| cf.CGColorSpaceRelease(gs);
         a.sprites.deinit(a.gpa);
         a.symbols.deinit(a.gpa);
         a.pixels.deinit(a.gpa);
         objc.release(a.texture);
+    }
+
+    fn graySpace(a: *Atlas) ?cf.CGColorSpaceRef {
+        if (a.gray_space == null) a.gray_space = cf.CGColorSpaceCreateDeviceGray();
+        return a.gray_space;
     }
 
     pub fn setScale(a: *Atlas, scale: f32) void {
@@ -124,6 +139,7 @@ pub const Atlas = struct {
     }
 
     pub fn reset(a: *Atlas) void {
+        @memset(&a.l1, .{});
         a.sprites.clearRetainingCapacity();
         a.symbols.clearRetainingCapacity();
         a.shelf_x = 0;
@@ -138,9 +154,16 @@ pub const Atlas = struct {
     /// always has the same one).
     pub fn glyph(a: *Atlas, font_id: u16, font: cf.CTFontRef, g: u16, bin: u8, dilation: u8, stroke: f32) ?Sprite {
         const key: Key = .{ .font = font_id, .glyph = g, .bin = bin, .dilation = dilation };
-        if (a.sprites.get(key)) |sp| return sp;
+        const tag = packKey(key);
+        const idx: usize = @truncate((tag *% 0x9e3779b97f4a7c15) >> 56);
+        if (a.l1[idx].tag == tag) return a.l1[idx].val;
+        if (a.sprites.get(key)) |sp| {
+            a.l1[idx] = .{ .tag = tag, .val = sp };
+            return sp;
+        }
         const sp = a.rasterize(font, g, bin, dilation, stroke);
         a.sprites.put(a.gpa, key, sp) catch {};
+        a.l1[idx] = .{ .tag = tag, .val = sp };
         return sp;
     }
     fn smoothFonts(a: *Atlas) bool {
@@ -175,63 +198,58 @@ pub const Atlas = struct {
         const y1 = @ceil((bounds.origin.y + bounds.size.height) * s);
         const w: u32 = @as(u32, @intFromFloat(x1 - x0)) + 2 * pad;
         const h: u32 = @as(u32, @intFromFloat(y1 - y0)) + 2 * pad;
-        const total_w: u32 = w * 2;
-        if (total_w > max_size or h > max_size) return null;
-        const origin = a.allocate(total_w, h) orelse blk: {
+        if (w > max_size or h > max_size) return null;
+        const origin = a.allocate(w, h) orelse blk: {
             a.makeRoom();
-            break :blk a.allocate(total_w, h) orelse return null;
+            break :blk a.allocate(w, h) orelse return null;
         };
 
         a.pixels.resize(a.gpa, w * h) catch return null;
-        @memset(a.pixels.items, 0);
-        const gray = cf.CGColorSpaceCreateDeviceGray() orelse return null;
-        defer cf.CGColorSpaceRelease(gray);
-        const ctx = cf.CGBitmapContextCreate(a.pixels.items.ptr, w, h, 8, w, gray, cf.image_alpha_only) orelse return null;
-        defer cf.CGContextRelease(ctx);
-        const smooth = a.smoothFonts();
-        cf.CGContextSetShouldAntialias(ctx, true);
-
-        cf.CGContextSetAllowsFontSubpixelPositioning(ctx, true);
-        cf.CGContextSetShouldSubpixelPositionFonts(ctx, true);
-        // Smoothing thickens strokes by the fill's luminance; the alpha
-        // drawn is the same whatever the fill.
-        cf.CGContextSetShouldSmoothFonts(ctx, dilation > 0);
-        cf.CGContextSetGrayFillColor(ctx, @as(f64, @floatFromInt(dilation)) * 0.25, 1);
-        // The glyph's origin, in pixels from the bitmap's bottom left.
-        CGContextTranslateCTM(ctx, @as(f64, pad) - x0 + sub, @as(f64, pad) - y0);
-        cf.CGContextScaleCTM(ctx, s, s);
+        const gray = a.graySpace() orelse return null;
         const at = [1]objc.CGPoint{.{}};
-        if (stroke > 0) {
-            cf.CGContextSetTextDrawingMode(ctx, cf.text_fill_stroke);
-            cf.CGContextSetLineWidth(ctx, stroke);
-            cf.CGContextSetGrayStrokeColor(ctx, @as(f64, @floatFromInt(dilation)) * 0.25, 1);
-        }
-        CTFontDrawGlyphs(font, &glyphs, &at, 1, ctx);
-        a.upload(origin, w, h);
-
-        // Dark-on-light mask (AppKit's stem dilation for dark ink on light backgrounds).
-        if (CGColorSpaceCreateDeviceGray()) |light_gray| {
-            defer cf.CGColorSpaceRelease(light_gray);
+        if (dilation == dark_ink) {
+            // Dark-on-light mask (AppKit's stem dilation for dark ink on light backgrounds).
+            const smooth = a.smoothFonts();
             @memset(a.pixels.items, 255);
-            if (cf.CGBitmapContextCreate(a.pixels.items.ptr, w, h, 8, w, light_gray, 0)) |lctx| {
-                defer cf.CGContextRelease(lctx);
-                cf.CGContextSetShouldAntialias(lctx, true);
-                CGContextSetAllowsFontSmoothing(lctx, smooth);
-                cf.CGContextSetShouldSmoothFonts(lctx, smooth);
-                cf.CGContextSetAllowsFontSubpixelPositioning(lctx, true);
-                cf.CGContextSetShouldSubpixelPositionFonts(lctx, true);
-                cf.CGContextSetGrayFillColor(lctx, 0, 1);
-                CGContextTranslateCTM(lctx, @as(f64, pad) - x0 + sub, @as(f64, pad) - y0);
-                cf.CGContextScaleCTM(lctx, s, s);
-                if (stroke > 0) {
-                    cf.CGContextSetTextDrawingMode(lctx, cf.text_fill_stroke);
-                    cf.CGContextSetLineWidth(lctx, stroke);
-                    cf.CGContextSetGrayStrokeColor(lctx, 0, 1);
-                }
-                CTFontDrawGlyphs(font, &glyphs, &at, 1, lctx);
-                for (a.pixels.items) |*px| px.* = 255 - px.*;
-                a.upload(.{ origin[0] + w, origin[1] }, w, h);
+            const lctx = cf.CGBitmapContextCreate(a.pixels.items.ptr, w, h, 8, w, gray, 0) orelse return null;
+            defer cf.CGContextRelease(lctx);
+            cf.CGContextSetShouldAntialias(lctx, true);
+            CGContextSetAllowsFontSmoothing(lctx, smooth);
+            cf.CGContextSetShouldSmoothFonts(lctx, smooth);
+            cf.CGContextSetAllowsFontSubpixelPositioning(lctx, true);
+            cf.CGContextSetShouldSubpixelPositionFonts(lctx, true);
+            cf.CGContextSetGrayFillColor(lctx, 0, 1);
+            CGContextTranslateCTM(lctx, @as(f64, pad) - x0 + sub, @as(f64, pad) - y0);
+            cf.CGContextScaleCTM(lctx, s, s);
+            if (stroke > 0) {
+                cf.CGContextSetTextDrawingMode(lctx, cf.text_fill_stroke);
+                cf.CGContextSetLineWidth(lctx, stroke);
+                cf.CGContextSetGrayStrokeColor(lctx, 0, 1);
             }
+            CTFontDrawGlyphs(font, &glyphs, &at, 1, lctx);
+            for (a.pixels.items) |*px| px.* = 255 - px.*;
+            a.upload(origin, w, h);
+        } else {
+            @memset(a.pixels.items, 0);
+            const ctx = cf.CGBitmapContextCreate(a.pixels.items.ptr, w, h, 8, w, gray, cf.image_alpha_only) orelse return null;
+            defer cf.CGContextRelease(ctx);
+            cf.CGContextSetShouldAntialias(ctx, true);
+            cf.CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+            cf.CGContextSetShouldSubpixelPositionFonts(ctx, true);
+            // Smoothing thickens strokes by the fill's luminance; the alpha
+            // drawn is the same whatever the fill.
+            cf.CGContextSetShouldSmoothFonts(ctx, dilation > 0);
+            cf.CGContextSetGrayFillColor(ctx, @as(f64, @floatFromInt(dilation)) * 0.25, 1);
+            // The glyph's origin, in pixels from the bitmap's bottom left.
+            CGContextTranslateCTM(ctx, @as(f64, pad) - x0 + sub, @as(f64, pad) - y0);
+            cf.CGContextScaleCTM(ctx, s, s);
+            if (stroke > 0) {
+                cf.CGContextSetTextDrawingMode(ctx, cf.text_fill_stroke);
+                cf.CGContextSetLineWidth(ctx, stroke);
+                cf.CGContextSetGrayStrokeColor(ctx, @as(f64, @floatFromInt(dilation)) * 0.25, 1);
+            }
+            CTFontDrawGlyphs(font, &glyphs, &at, 1, ctx);
+            a.upload(origin, w, h);
         }
 
         const as: f32 = @floatFromInt(a.size);
@@ -307,8 +325,37 @@ pub const Atlas = struct {
             break :blk a.allocate(dw, dh) orelse return null;
         };
         a.upload(origin, dw, dh);
+        return a.padded(origin, dw, dh);
+    }
+
+    /// An app's icon (`icon_set`), cached by `key`: drawn by nanoui, as on
+    /// the other platforms.
+    pub fn appIcon(a: *Atlas, key: u64, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
+        const k: SymbolKey = .{ .name = key, .size_bits = @bitCast(point_size), .weight = weight };
+        if (a.symbols.get(k)) |sp| return sp;
+        const sp = a.rasterizeArt(art, point_size, weight);
+        a.symbols.put(a.gpa, k, sp) catch {};
+        return sp;
+    }
+
+    fn rasterizeArt(a: *Atlas, art: icon_set.IconSource.Art, point_size: f32, weight: u8) ?Sprite {
+        const side = icon_set.side(point_size, a.scale);
+        if (side == 0 or side > max_size - 2 * pad) return null;
+        const dw = side + 2 * pad;
+        a.pixels.resize(a.gpa, dw * dw) catch return null;
+        icon_set.coverage(a.gpa, art, dw, pad, weight, a.pixels.items) catch return null;
+        const origin = a.allocate(dw, dw) orelse blk: {
+            a.makeRoom();
+            break :blk a.allocate(dw, dw) orelse return null;
+        };
+        a.upload(origin, dw, dw);
+        return a.padded(origin, dw, dw);
+    }
+
+    /// A mask `dw` × `dh` at `origin`, `pad` clear around it, as a sprite.
+    fn padded(a: *const Atlas, origin: [2]u32, dw: u32, dh: u32) Sprite {
         const as: f32 = @floatFromInt(a.size);
-        const p: f32 = @as(f32, pad) / scale;
+        const p: f32 = @as(f32, pad) / a.scale;
         return .{
             .uv = .{
                 @as(f32, @floatFromInt(origin[0])) / as,
@@ -318,8 +365,8 @@ pub const Atlas = struct {
             },
             .x = -p,
             .y = -p,
-            .w = @as(f32, @floatFromInt(dw)) / scale,
-            .h = @as(f32, @floatFromInt(dh)) / scale,
+            .w = @as(f32, @floatFromInt(dw)) / a.scale,
+            .h = @as(f32, @floatFromInt(dh)) / a.scale,
         };
     }
 

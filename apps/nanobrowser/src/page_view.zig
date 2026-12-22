@@ -52,12 +52,19 @@ pub fn flushLayoutOnly(p: *Page, c: *ui.Context, w: f32, h: f32) void {
     }
     defer if (resize_from) |from| resize.done(p, from);
     flushStyle(p);
+    if (!c.text.fontsCurrent()) c.text.syncFonts();
+    webfonts.catchUp(p, c);
+    if (p.doc.style_dirty) flushStyle(p);
     if (!p.doc.layout_dirty and p.tree != null) {
         if (p.doc.oof_dirty_node) |oof_n| {
             p.doc.oof_dirty_node = null;
-            var fonts: Fonts = .{ .p = p, .c = c };
-            if (layout.relayoutOutOfFlow(p.layout_arena.allocator(), p.doc, &p.tree.?, .{ .width = p.viewport_w, .height = p.viewport_h }, fonts.measurer(), oof_n) catch false) {
-                p.list_dirty = true;
+            if (p.engine.containers.count() == 0) {
+                var fonts: Fonts = .{ .p = p, .c = c };
+                if (layout.relayoutOutOfFlow(p.layout_arena.allocator(), p.doc, &p.tree.?, .{ .width = p.viewport_w, .height = p.viewport_h }, fonts.measurer(), oof_n) catch false) {
+                    p.list_dirty = true;
+                } else {
+                    p.doc.layout_dirty = true;
+                }
             } else {
                 p.doc.layout_dirty = true;
             }
@@ -68,11 +75,24 @@ pub fn flushLayoutOnly(p: *Page, c: *ui.Context, w: f32, h: f32) void {
 
 /// Style, layout and display list brought up to date for a viewport of `w` × `h`.
 pub fn prepare(p: *Page, c: *ui.Context, w: f32, h: f32) void {
-    if (p.js) |jw| if (jw.in_frame) { jw.redraw_due = false; jw.redraw_asked = false; };
+    if (p.js) |jw| if (jw.in_frame) {
+        jw.redraw_due = false;
+        jw.redraw_asked = false;
+    };
     flushLayoutOnly(p, c, w, h);
     if (p.tree) |tree| if (p.list == null or p.list_dirty or p.doc.svg_dirty) {
-        var fonts: Fonts = .{ .p = p, .c = c };
-        makeList(p, tree, fonts.measurer());
+        if (p.list != null and !p.list_dirty) {
+            const ts = perf.nowNs();
+            const flip = svg_markup.refresh(p, c);
+            perf.prof_svg_ns += perf.nowNs() -| ts;
+            if (flip) {
+                var fonts: Fonts = .{ .p = p, .c = c };
+                makeList(p, tree, fonts.measurer(), c);
+            }
+        } else {
+            var fonts: Fonts = .{ .p = p, .c = c };
+            makeList(p, tree, fonts.measurer(), c);
+        }
     };
 }
 
@@ -111,9 +131,9 @@ fn recordStyleChange(p: *Page, change: css.Change) void {
                 const cand = p.engine.layout_change_node.?;
                 if (d.oof_dirty_node == null or d.oof_dirty_node == cand) {
                     d.oof_dirty_node = cand;
-                } else if (d.oof_dirty_node.?.contains(cand)) {
+                } else if (layout.isShadowInclusiveAncestor(d.oof_dirty_node.?, cand)) {
                     // already covered
-                } else if (cand.contains(d.oof_dirty_node.?)) {
+                } else if (layout.isShadowInclusiveAncestor(cand, d.oof_dirty_node.?)) {
                     d.oof_dirty_node = cand;
                 } else {
                     d.oof_dirty_node = null;
@@ -158,19 +178,28 @@ pub fn flushStyleForNode(p: *Page, n: *dom.Node) void {
     p.engine.layout_change_node = null;
     p.engine.layout_change_many = false;
     const change = p.engine.restyleChanged(target) catch .layout;
+    const was_cutoff = target.style_was_cutoff;
     recordStyleChange(p, change);
     var write_idx: usize = 0;
+    var n_still_queued = false;
     for (d.dirty_nodes.items) |q| {
         if (!q.style_queued) continue;
-        if (q == target or target.contains(q)) {
+        if (q == target or (!was_cutoff and target.contains(q))) {
             q.style_queued = false;
+            q.style_self_only = false;
+            q.style_was_cutoff = false;
         } else {
+            if (q.contains(n)) n_still_queued = true;
             d.dirty_nodes.items[write_idx] = q;
             write_idx += 1;
         }
     }
     d.dirty_nodes.items.len = write_idx;
-    if (write_idx == 0) d.style_dirty = false;
+    if (write_idx == 0) {
+        d.style_dirty = false;
+    } else if (n_still_queued) {
+        flushStyle(p);
+    }
 }
 
 /// Style brought up to date, as far as what changed reaches. Layout follows
@@ -184,7 +213,11 @@ pub fn flushStyle(p: *Page) void {
     p.title_stale = true;
     d.style_dirty = false;
     if (d.dirty_all) {
-        for (d.dirty_nodes.items) |n| n.style_queued = false;
+        for (d.dirty_nodes.items) |n| {
+            n.style_queued = false;
+            n.style_self_only = false;
+            n.style_was_cutoff = false;
+        }
         p.engine.restyleAll() catch {};
         d.dirty_all = false;
         d.dirty_nodes.clearRetainingCapacity();
@@ -196,22 +229,27 @@ pub fn flushStyle(p: *Page) void {
     defer p.engine.in_batch_flush = false;
     for (d.dirty_nodes.items) |n| {
         if (!n.style_queued) continue;
-        // Under one already done, or no longer in the document: nothing to do.
+        // Under one already done (and not cut off), or no longer in the document: nothing to do.
         var covered = false;
         var connected = false;
         var at: ?*dom.Node = n;
         while (at) |x| : (at = x.parent) {
             if (x.kind == .document) connected = true;
-            if (x != n and x.style_queued) covered = true;
+            if (x != n and x.style_queued and !x.style_self_only and !x.style_was_cutoff) covered = true;
         }
         if (covered or !connected) continue;
         const target = if (n.kind == .document) d.documentElement() orelse continue else n;
         p.engine.layout_change_node = null;
         p.engine.layout_change_many = d.layout_dirty;
         const change = p.engine.restyleChanged(target) catch .layout;
+        if (!target.style_was_cutoff) target.style_self_only = false;
         recordStyleChange(p, change);
     }
-    for (d.dirty_nodes.items) |n| n.style_queued = false;
+    for (d.dirty_nodes.items) |n| {
+        n.style_queued = false;
+        n.style_self_only = false;
+        n.style_was_cutoff = false;
+    }
     d.dirty_nodes.clearRetainingCapacity();
     d.style_dirty = false;
 }
@@ -219,6 +257,9 @@ pub fn flushStyle(p: *Page) void {
 pub fn relayoutTree(p: *Page, c: *ui.Context) void {
     const t0 = perf.nowNs();
     defer perf.prof_layout_ns += perf.nowNs() -| t0;
+    if (!c.text.fontsCurrent()) c.text.syncFonts();
+    webfonts.catchUp(p, c);
+    if (p.doc.style_dirty) flushStyle(p);
     const had_prev = p.tree != null;
     std.mem.swap(std.heap.ArenaAllocator, &p.layout_arena, &p.prev_layout_arena);
     _ = p.layout_arena.reset(.retain_capacity);
@@ -253,18 +294,18 @@ pub fn relayout(p: *Page, c: *ui.Context) void {
     relayoutTree(p, c);
     if (p.tree) |tree| {
         var fonts: Fonts = .{ .p = p, .c = c };
-        makeList(p, tree, fonts.measurer());
+        makeList(p, tree, fonts.measurer(), c);
     }
 }
 
-fn makeList(p: *Page, tree: box.Tree, m: box.Measurer) void {
+fn makeList(p: *Page, tree: box.Tree, m: box.Measurer, c: *ui.Context) void {
     const t0 = perf.nowNs();
     defer perf.prof_list_ns += perf.nowNs() -| t0;
     p.list_dirty = false;
     p.list_stale = false;
     p.lists +%= 1;
     const ts = perf.nowNs();
-    svg_markup.refresh(p);
+    _ = svg_markup.refresh(p, c);
     perf.prof_svg_ns += perf.nowNs() -| ts;
     _ = p.list_arena.reset(.retain_capacity);
     p.list = display.build(p.list_arena.allocator(), tree, p.doc.node, m, &p.scrolls) catch null;

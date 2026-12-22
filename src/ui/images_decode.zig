@@ -1,7 +1,7 @@
 //! Pictures from their sources, for the atlas (`images.zig`): headers read,
 //! encoded pictures decoded (ImageIO on Apple systems, nanoui's own PNG, JPEG
-//! and GIF decoders elsewhere), SVG drawn, caller-held pixels copied, and each
-//! scaled down to the side it is kept at.
+//! and GIF decoders elsewhere), caller-held pixels copied, and each scaled
+//! down to the side it is kept at. SVG is drawn in `images_svg.zig`.
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -12,7 +12,6 @@ const images = @import("images.zig");
 const Info = images.Info;
 const Decoded = images.Decoded;
 const Source = images.Source;
-const SvgSpec = images.SvgSpec;
 
 const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos);
 const imageio = if (portable) void else @import("image.zig");
@@ -59,14 +58,13 @@ fn sane(w: u32, h: u32) ?Info {
     return null;
 }
 
-pub fn drawSvg(gpa: std.mem.Allocator, bytes: []const u8, spec: SvgSpec) !Decoded {
-    const px = try @import("svg.zig").render(gpa, bytes, .{ .width = spec.width, .height = spec.height, .current = spec.current });
-    return .{ .width = spec.width, .height = spec.height, .w = spec.width, .h = spec.height, .bgra = px };
-}
-
 const Raw = struct { width: u32, height: u32, bgra: []u8 };
 
-/// Decodes and scales a picture to keep.
+/// Decodes and scales a picture to keep, upright (EXIF orientation applied)
+/// and no larger than `side` pixels on its longer side. Safe on any thread
+/// (`ui.decodeImage`): ImageIO and CoreGraphics objects are made per call and
+/// the portable decoders keep no state. `gpa` is used from the calling thread.
+/// Bytes that are no picture, and one over 64 megapixels, are errors.
 pub fn load(gpa: std.mem.Allocator, bytes: []const u8, side: u32) !Decoded {
     if (!portable) {
         const f = try imageio.decodeFit(gpa, bytes, side);
@@ -132,8 +130,8 @@ const Scaled = struct { w: u32, h: u32, bgra: []u8 };
 pub fn fit(gpa: std.mem.Allocator, bgra: []u8, w: u32, h: u32, limit: u32) !Scaled {
     const longest = @max(w, h);
     if (longest <= limit) return .{ .w = w, .h = h, .bgra = bgra };
-    const nw = @max(1, w * limit / longest);
-    const nh = @max(1, h * limit / longest);
+    const nw: u32 = @intCast(@max(1, @as(u64, w) * limit / longest));
+    const nh: u32 = @intCast(@max(1, @as(u64, h) * limit / longest));
     const out = try gpa.alloc(u8, nw * nh * 4);
     for (0..nh) |y| {
         const sy0 = y * h / nh;
@@ -141,7 +139,7 @@ pub fn fit(gpa: std.mem.Allocator, bgra: []u8, w: u32, h: u32, limit: u32) !Scal
         for (0..nw) |x| {
             const sx0 = x * w / nw;
             const sx1 = @max(sx0 + 1, (x + 1) * w / nw);
-            var acc: [4]u32 = .{ 0, 0, 0, 0 };
+            var acc: [4]u64 = .{ 0, 0, 0, 0 };
             for (sy0..sy1) |sy| for (sx0..sx1) |sx| {
                 const p = bgra[(sy * w + sx) * 4 ..][0..4];
                 for (0..4) |k| acc[k] += p[k];
@@ -163,4 +161,16 @@ test "a picture too big is averaged down to the longest side" {
     try std.testing.expectEqual(@as(u32, 1024), s.w);
     try std.testing.expectEqual(@as(u32, 1), s.h);
     try std.testing.expectEqual(@as(u8, 200), s.bgra[0]);
+}
+
+test "a picture millions of pixels long scales down without overflow" {
+    const gpa = std.testing.allocator;
+    const w = 1 << 22;
+    const long = try gpa.alloc(u8, w * 4);
+    defer gpa.free(long);
+    @memset(long, 200);
+    const s = try fit(gpa, long, w, 1, images.max_side);
+    defer gpa.free(s.bgra);
+    try std.testing.expectEqual([2]u32{ images.max_side, 1 }, [2]u32{ s.w, s.h });
+    try std.testing.expectEqual(@as(u8, 200), s.bgra[s.bgra.len - 1]);
 }

@@ -13,11 +13,14 @@ const handlers = @import("page_webview2_handlers.zig");
 const target = @import("page_webview2_target.zig");
 const dock = @import("page_webview2_dock.zig");
 const drop = @import("page_webview2_drop.zig");
+const file_drag = @import("page_webview2_file_drag.zig");
 const nav = @import("page_webview2_nav.zig");
 const download = @import("page_webview2_download.zig");
+const frames = @import("page_webview2_frames.zig");
 const page = @import("page.zig");
 const page_request = @import("page_request.zig");
 const window_mod = @import("windows/window.zig");
+const caption = @import("windows/caption.zig");
 const w = @import("windows/win32.zig");
 const Window = window_mod.Window;
 
@@ -62,9 +65,13 @@ pub const Page = struct {
     token_frame_nav: ?i64 = null,
     token_new_window: ?i64 = null,
     downloads: download.Tracker = .{},
+    frames: frames.Tracker = .{},
     drop_host: ?*drop.DropHost = null,
+    file_drag: file_drag.Host = .{},
     pending_req: page_request.PendingState = .{},
     scope: page_request.ActiveScope = .{},
+    /// The latest navigation to start since `scope` was set: its own.
+    scope_nav: ?u64 = null,
     /// An opted-in backend policy could not be installed.
     filter_blocked: bool = false,
     /// Docked in a native-UI window (`Window.dockPage`): placed by the app
@@ -117,6 +124,7 @@ pub const Page = struct {
         // callbacks are posted to the thread's message queue, and a window
         // made before `run` would never hear back.
         self.pending_start = true;
+        if (options.file_drag) file_drag.monitor(self);
         return self;
     }
 
@@ -170,6 +178,7 @@ pub const Page = struct {
         // Detach before any COM/Win32 calls: teardown itself can reenter.
         self.target.page = null;
         self.queue.dead = true;
+        file_drag.unmonitor(self);
         self.pending_req.close(self.queue.gpa);
         self.scope.clear(self.queue.gpa);
         const window = self.queue.window;
@@ -177,6 +186,7 @@ pub const Page = struct {
         if (window.page == self) window.page = null;
         self.endHiddenShow();
         self.downloads.close(self.queue.gpa);
+        self.frames.close(self);
         if (self.drop_host) |d| d.onClose();
         // The Window may disappear now. Only on-stack operations keep the
         // page and its COM references until they unwind; they check dead
@@ -194,6 +204,7 @@ pub const Page = struct {
         const gpa = self.queue.gpa;
         self.pending_req.close(gpa);
         self.scope.clear(gpa);
+        self.frames.close(self);
         self.queue.deinit();
         if (self.webview) |v| {
             if (self.token_resource != 0) _ = wv.WebView.removeWebResourceRequested(v, self.token_resource);
@@ -233,6 +244,8 @@ pub const Page = struct {
         if (!self.enter()) return;
         defer self.leave();
         self.queue.dom_ready = true;
+        if (!self.docked) caption.sendInsets(self);
+        if (self.queue.dead) return;
         const gpa = self.queue.gpa;
         for (self.queue.held.items) |m| {
             self.queue.enqueue(m, false);
@@ -287,6 +300,10 @@ pub const Page = struct {
         _ = w.PostMessageW(self.owner_hwnd, w.WM_NCLBUTTONDOWN, @intCast(w.HTCAPTION), 0);
     }
 
+    pub const fileDragGesture = file_drag.live;
+    pub const startFileDrag = file_drag.start;
+    pub const invalidateFileDragGesture = file_drag.invalidate;
+
     /// Runs `js` as a statement list, not as `__nanoui.receive(...)`: the
     /// app's own `--nanoui-eval`, once the document is there.
     pub fn runScript(self: *Page, js: []const u8) void {
@@ -318,6 +335,7 @@ pub const Page = struct {
         if (self.filter_blocked) return;
         self.downloads.cancelAll();
         if (self.drop_host) |d| d.onNavigate();
+        file_drag.invalidate(self);
         if (self.queue.dead) return;
         self.scope.clear(self.queue.gpa);
         if (self.webview == null) {
@@ -334,6 +352,7 @@ pub const Page = struct {
         try page_request.validate(req);
         self.downloads.cancelAll();
         if (self.drop_host) |d| d.onNavigate();
+        file_drag.invalidate(self);
         if (self.queue.dead) return error.NoPage;
         if (self.webview == null) return self.pending_req.submitRequest(self.queue.gpa, req);
         return nav.loadNow(Page, self, req);
@@ -443,6 +462,10 @@ pub const Page = struct {
             if (self.queue.dead) return;
             if (self.drop_host) |d| d.setVisible(self.shown);
             _ = wv.Controller.setIsVisible(ctl, if (self.shown) 1 else 0);
+            if (self.queue.dead) return;
+            // Put the buttons above the controller's new child window.
+            const win = self.queue.window;
+            if (win.caption) |*bar| bar.layout(win);
         }
 
         // WebView2's own settings: the inspectable page keeps its menus and
@@ -474,6 +497,8 @@ pub const Page = struct {
             if (wv.WebView.addWebMessageReceived(v, h, &self.token_message) < 0) self.token_message = 0;
             _ = wv.Com.release(h);
         } else |_| {}
+        if (self.queue.dead) return;
+        self.frames.attach(self, v);
         if (self.queue.dead) return;
         // The page is there once its navigation completes: `--nanoui-eval`
         // runs then, when there is a document to run it in.
@@ -511,6 +536,8 @@ pub const Page = struct {
         wide[n] = 0;
         _ = wv.WebView.addScript(v, wide[0..n :0].ptr, null);
         if (self.queue.dead) return;
+        if (!self.docked) caption.installInsets(self);
+        if (self.queue.dead) return;
 
         nav.drainPending(Page, self);
         if (self.queue.dead) return;
@@ -527,29 +554,12 @@ pub const Page = struct {
     /// Places a docked page (points, the window's client coordinates). Call
     /// from the surface's `after_frame` with the box's laid-out rect, as on
     /// macOS.
-    pub fn setFrame(self: *Page, x: f64, y: f64, width: f64, height: f64) void {
-        if (!self.enter()) return;
-        defer self.leave();
-        const r = dock.pixelRect(x, y, width, height, dock.scaleOf(self.hwnd));
-        if (self.frame_px) |old| if (std.meta.eql(old, r)) return;
-        self.frame_px = r;
-        if (self.drop_host) |d| d.setBounds(self.controller, r) else if (self.controller) |c| _ = wv.Controller.setBounds(c, r);
-    }
-
+    pub const setFrame = dock.setFrame;
     /// Shows or hides the page (a docked one's view; the window stays).
-    pub fn setHidden(self: *Page, hidden: bool) void {
-        if (!self.enter()) return;
-        defer self.leave();
-        if (self.shown == !hidden) return;
-        self.shown = !hidden;
-        if (self.drop_host) |d| d.setVisible(self.shown);
-        if (self.controller) |c| _ = wv.Controller.setIsVisible(c, if (self.shown) 1 else 0);
-    }
-
+    pub const setHidden = dock.setHidden;
     pub fn show(self: *Page) void {
         self.setHidden(false);
     }
-
     pub fn hide(self: *Page) void {
         self.setHidden(true);
     }

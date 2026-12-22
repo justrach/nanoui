@@ -2,6 +2,7 @@
 const std = @import("std");
 const dom = @import("../dom.zig");
 const sel = @import("selectors.zig");
+const perf = @import("../perf_rules.zig");
 
 const Node = dom.Node;
 const Selector = sel.Selector;
@@ -32,6 +33,18 @@ pub fn matchesAny(list: []const Selector, el: *Node, ctx: *Ctx) bool {
     return false;
 }
 
+fn compoundAncBloom(c: *const Compound, rule_id_bloom: u64) u64 {
+    var bloom: u64 = 0;
+    for (c.simples) |x| switch (x) {
+        .host, .host_context => return 0,
+        .tag => |t| bloom |= perf.attrBit(t),
+        .id => |id| bloom |= perf.attrBit(id) & rule_id_bloom,
+        .class => |cls| bloom |= perf.classBit(cls),
+        else => {},
+    };
+    return bloom;
+}
+
 /// Compound `i` at `el`, then everything to its left. With an `anchor`, the
 /// leftmost compound must also stand in `s.leading` relation to it (`:has`).
 fn from(s: *const Selector, i: usize, el: *Node, ctx: *Ctx, anchor: ?*Node) bool {
@@ -48,10 +61,16 @@ fn from(s: *const Selector, i: usize, el: *Node, ctx: *Ctx, anchor: ?*Node) bool
             return from(s, i - 1, p, ctx, anchor);
         },
         .descendant => {
+            const anc_bloom: u64 = if (ctx.ancestor_bloom != std.math.maxInt(u64))
+                compoundAncBloom(&s.compounds[i - 1], ctx.doc.rule_id_bloom)
+            else
+                0;
+            if (anc_bloom != 0 and (ctx.ancestor_bloom & anc_bloom) != anc_bloom) return false;
             var p = el.parentElement();
             while (p) |at| : (p = at.parentElement()) {
                 if (at.is_shadow) return crossToHost(s, i - 1, at, ctx, anchor);
                 if (from(s, i - 1, at, ctx, anchor)) return true;
+                if (anc_bloom != 0 and (at.ancestor_bloom & anc_bloom) != anc_bloom) return false;
             }
             return false;
         },
@@ -112,7 +131,7 @@ fn simple(s: *const Simple, el: *Node, ctx: *Ctx) bool {
         .universal => true,
         .tag => |t| tagMatches(t, el),
         .id => |want| blk: {
-            const v = el.attr("id") orelse break :blk false;
+            const v = el.id_attr orelse break :blk false;
             break :blk if (el.doc.quirks) std.ascii.eqlIgnoreCase(v, want) else std.mem.eql(u8, v, want);
         },
         .class => |want| if (el.doc.quirks) hasClassCi(el, want) else el.hasClass(want),
@@ -132,6 +151,9 @@ fn simple(s: *const Simple, el: *Node, ctx: *Ctx) bool {
         .lang => |want| lang(want, el),
         .host => |l| el.shadow_root != null and (l.len == 0 or matchesAny(l, el, ctx)),
         .host_context => |l| blk: {
+            const saved_anc = ctx.ancestor_bloom;
+            ctx.ancestor_bloom = std.math.maxInt(u64);
+            defer ctx.ancestor_bloom = saved_anc;
             var at: ?*Node = el;
             while (at) |a| : (at = a.parent) {
                 if (a.kind == .element and !a.is_shadow and matchesAny(l, a, ctx)) break :blk true;
@@ -300,7 +322,7 @@ fn pseudo(p: sel.PseudoClass, el: *Node, ctx: *Ctx) bool {
         .hover => contained(doc.hover, el),
         .active => contained(doc.active, el),
         .focus, .focus_visible => doc.focus == el,
-        .focus_within => contained(doc.focus, el),
+        .focus_within => if (doc.focus_anc_ready) el.is_focus_anc else contained(doc.focus, el),
         .checked => isChecked(el),
         .disabled => isDisabled(el),
         .enabled => isDisableable(el) and !isDisabled(el),
@@ -363,6 +385,9 @@ fn nth(n: *const sel.Nth, el: *Node, ctx: *Ctx) bool {
 }
 
 fn has(list: []const Selector, el: *Node, ctx: *Ctx) bool {
+    const saved_anc = ctx.ancestor_bloom;
+    ctx.ancestor_bloom = std.math.maxInt(u64);
+    defer ctx.ancestor_bloom = saved_anc;
     for (list) |*s| {
         if (s.compounds.len == 0) continue;
         const last = s.compounds.len - 1;

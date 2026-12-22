@@ -51,6 +51,28 @@ fits Android: nanoui translates the one and asks Android's resolver instead.
 
 Not yet: pages, TalkBack accessibility, more than three buttons in a message, and predictive Back's animation. See the [Android roadmap](roadmap.md#android) and [benchmarks](benchmarks.md#android).
 
+## Launch background
+
+From Android 12, a cold launch shows a splash screen: the launcher icon on
+the window's background, then that background until the app's first frame.
+Without one of the app's, the color is the system theme's (near black in
+dark mode, near white in light). An app gives its own, light and dark, as
+`ui.Color.hex` takes them:
+
+```zig
+const apk = android.apk(b, lib, .{
+    .name = "Notes",
+    .id = "com.example.notes",
+    .launch_background = .{ .light = 0xf5f5f7, .dark = 0x1c1c1e },
+});
+```
+
+Those are nanoui's own theme's backgrounds. The window keeps the color the
+app launched with when dark mode changes while it runs (the app handles
+`uiMode` itself); nanoui's surface covers it. The splash screen shows the
+adaptive icon in the launcher's mask; a bitmap `icon` alone is shrunk
+inside a plain shape of Android's.
+
 ## App activity
 
 Set `App.Options.on_activity = .{ .ctx = &state, .func = activityChanged }`
@@ -184,7 +206,21 @@ and adjustable steps (`.increment`, `.decrement`), focused `.text_field`
 elements expose `snapshot.selection` in UTF-16 offsets (omitted when
 `element.password` is set) and support `.set_selection`, `.paste`, `.select_all`,
 and—for non-password fields—`.copy` and `.cut`, cancelling active IME
-composition cleanly so edits and selection are never overwritten. For picker
+composition cleanly so edits and selection are never overwritten.
+
+A custom editor that draws a long document publishes it with
+`ui.access.document`. `snapshot.documents` lists each published document
+(paragraph ids, UTF-8 text, view-point rects, a selection that may span
+paragraphs). Map paragraphs to virtual nodes and implement traversal in
+the app's provider; nanoui ships no Java. `Action.set_selection` may set
+`paragraph` to a published paragraph id (UTF-16 offsets inside that
+paragraph). The action becomes `Input.a11y_select` on the next frame so
+the editor applies it through its own text operations. `paragraph` 0 keeps
+the existing focused-field buffer path. Password editors publish no
+paragraph text. `snapshot.misspellings` is the focused field's UTF-8
+misspelled ranges (`FocusedText.misspellings`), empty for passwords.
+
+For picker
 listboxes, `snapshot.announcement` and `snapshot.selected_option` publish at
 most one deduplicated announcement when the active `.option` changes across
 frames (without duplicating across filter revisions that preserve the same

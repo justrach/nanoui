@@ -40,8 +40,7 @@ pub fn jitSuperGet(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.
         const pk = kv.asString().key;
         if (home.asObject().shape.proto) |p| {
             if (!p.flags.exotic) {
-                const me = vm.megaSlot(p.shape, pk.bits);
-                if (me.shape == p.shape and me.key_bits == pk.bits) {
+                if (vm.megaLookup(p.shape, pk.bits)) |me| {
                     if (me.holder) |mh| {
                         if (me.epoch == vm.proto_epoch and mh.shape == me.holder_shape and (me.slot & vm_mod.MegaICEntry.acc_flag) == 0) return .{ .bits = mh.slots[me.slot].bits, .err = 0 };
                     } else if (me.slot == @import("bytecode.zig").IC.missing_slot) {
@@ -53,7 +52,7 @@ pub fn jitSuperGet(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.
                 if (!p.flags.lazy_fn and !p.shape.is_dict and !(p.class == .array and pk.eql(vm.k.length))) {
                     if (p.shape.find(pk)) |slot| {
                         if (!p.shape.flagsAt(slot).accessor) {
-                            me.* = .{ .shape = p.shape, .key_bits = pk.bits, .holder = null, .holder_shape = null, .slot = slot, .epoch = 0 };
+                            vm.megaWrite(p.shape, pk.bits, .{ .shape = p.shape, .key_bits = pk.bits, .holder = null, .holder_shape = null, .slot = slot, .epoch = 0 });
                             return .{ .bits = p.slots[slot].bits, .err = 0 };
                         }
                     }
@@ -85,7 +84,7 @@ pub fn jitSlowOp(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8, op_raw: u32)
     pr.prof_slow_hist[op_raw & 255] += 1;
     f.pc = pc;
     vm.sp = sp;
-    slow.exec(vm, f, @enumFromInt(@as(u8, @intCast(op_raw)))) catch |e| return jit.errRes(vm, sp, e);
+    slow.exec(vm, f, @fromBackingInt(@intCast(@as(u8, @intCast(op_raw))))) catch |e| return jit.errRes(vm, sp, e);
     return .{ .bits = @intFromPtr(vm.sp), .err = 0 };
 }
 
@@ -94,7 +93,125 @@ pub fn jitSlowOp(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8, op_raw: u32)
 pub fn jitBranchSlowOp(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8, op_raw: u32, fallthrough_pc: [*]const u8) callconv(.c) JitResult {
     f.pc = pc;
     vm.sp = sp;
-    slow.exec(vm, f, @enumFromInt(@as(u8, @intCast(op_raw)))) catch |e| return jit.errRes(vm, sp, e);
+    slow.exec(vm, f, @fromBackingInt(@intCast(@as(u8, @intCast(op_raw))))) catch |e| return jit.errRes(vm, sp, e);
     const jumped: u64 = @intFromBool(f.pc != fallthrough_pc);
     return .{ .bits = @intFromPtr(vm.sp) | (jumped << 63), .err = 0 };
+}
+
+pub fn jitToStr(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const s = @import("conv.zig").toStr(vm, (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    (sp - 1)[0] = Value.fromString(s);
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitGetPrivate(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const r = objectops.getPrivateFast(vm, (sp - 2)[0], objectops.privateKey((sp - 1)[0])) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = r.bits, .err = 0 };
+}
+
+pub fn jitPutPrivate(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const v = (sp - 1)[0];
+    objectops.putPrivateFast(vm, (sp - 3)[0], objectops.privateKey((sp - 2)[0]), v) catch |e| return jit.errRes(vm, sp, e);
+    (sp - 3)[0] = v;
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitDefinePrivate(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    objectops.definePrivateFast(vm, (sp - 3)[0].asObject(), objectops.privateKey((sp - 2)[0]), (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitRunFields(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    objectops.runFields(vm, (sp - 2)[0], (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitDeleteElem(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const t = (sp - 2)[0];
+    const conv = @import("conv.zig");
+    const key = conv.toPropKey(vm, (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    if (t.isNullish()) return jit.errRes(vm, sp, vm.throwError(.TypeError, "Cannot convert undefined or null to object"));
+    const o = conv.toObject(vm, t) catch |e| return jit.errRes(vm, sp, e);
+    const ok = props.delete(vm, o, key) catch |e| return jit.errRes(vm, sp, e);
+    if (!ok and f.fp.strict) {
+        var buf: [96]u8 = undefined;
+        const name = @import("string.zig").keyText(vm, key, buf[0..32]);
+        const msg = std.fmt.bufPrint(buf[32..], "Cannot delete property '{s}'", .{name}) catch "Cannot delete property";
+        return jit.errRes(vm, sp, vm.throwError(.TypeError, msg));
+    }
+    return .{ .bits = Value.fromBool(ok).bits, .err = 0 };
+}
+
+pub fn jitPow(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const r = @import("ops.zig").arith(vm, .pow, (sp - 2)[0], (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = r.bits, .err = 0 };
+}
+
+pub fn jitObjectSpread(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const src = (sp - 1)[0];
+    if (!src.isNullish()) {
+        objectops.copyDataProps(vm, (sp - 2)[0].asObject(), src, &.{}) catch |e| return jit.errRes(vm, sp, e);
+    }
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitArraySpread(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    @import("iter.zig").appendAll(vm, (sp - 2)[0].asObject(), (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitArrayAppend(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    @import("object.zig").arrayPush(vm, (sp - 2)[0].asObject(), (sp - 1)[0]) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitDefineElem(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const key = @import("conv.zig").toPropKey(vm, (sp - 2)[0]) catch |e| return jit.errRes(vm, sp, e);
+    props.defineData(vm, (sp - 3)[0].asObject(), key, (sp - 1)[0], @import("shape.zig").PropFlags.all) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = 0, .err = 0 };
+}
+
+pub fn jitIterInit(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    @import("iter.zig").execIter(vm, f, .iter_init) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = @intFromPtr(vm.sp), .err = 0 };
+}
+
+pub fn jitGetImport(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const idx = std.mem.readInt(u32, (pc + 1)[0..4], .little);
+    const v = @import("module.zig").getImport(vm, f.fp.module.?, idx) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = v.bits, .err = 0 };
+}
+
+pub fn jitGetGlobalTypeof(vm: *Vm, f: *Frame, sp: [*]Value, pc: [*]const u8) callconv(.c) JitResult {
+    f.pc = pc;
+    vm.sp = sp;
+    const ic = &f.fp.ics[std.mem.readInt(u32, (pc + 1)[0..4], .little)];
+    const v = @import("interp_ic.zig").getGlobalOrUndefined(vm, ic) catch |e| return jit.errRes(vm, sp, e);
+    return .{ .bits = v.bits, .err = 0 };
 }

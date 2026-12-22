@@ -43,8 +43,10 @@ fn cloneSubtree(arena: Allocator, old_b: *const Box, is_root: bool) Error!*Box {
     b.lay.sub_rows = null;
     b.lay.table = null;
     b.lay.adopted = is_root;
-    if (b.node) |bn| {
-        if (!b.pseudo) bn.setBox(b);
+    if (is_root) {
+        if (b.node) |bn| {
+            if (!b.pseudo) bn.setBox(b);
+        }
     }
     var ch = old_b.first_child;
     while (ch) |old_ch| : (ch = old_ch.next) {
@@ -82,12 +84,19 @@ pub fn unadopt(c: *Ctx, b: *Box) Error!void {
     b.lay.adopted = false;
     b.lay.reusable = false;
     b.lay.flow_reusable = false;
+    b.lay.cached_flow_cw = -1;
     b.lay.cache_gen = 0;
+    b.lay.inline_root = false;
     b.lay.state_valid = false;
     b.lay.measure_valid = false;
     b.lay.intrinsic_known = false;
     b.lay.first_baseline = null;
     b.lay.last_baseline = null;
+    b.lay.has_marker = false;
+    b.lay.marker_text = "";
+    b.lay.marker_style = null;
+    b.lay.marker_no_gap = false;
+    b.lay.has_slot = false;
     b.lay.shift_y = 0;
     b.lay.extra_r = 0;
     b.lay.extra_b = 0;
@@ -120,7 +129,7 @@ fn remapRunStyle(arena: Allocator, owner: *const Box, r: *const box.TextRun) Err
     return copy;
 }
 
-fn dupeAndShiftSubtree(arena: Allocator, x: *Box, dx: f32, dy: f32, add_x: f32, add_y: f32, is_root: bool) Error!void {
+fn dupeAndShiftSubtree(arena: Allocator, x: *Box, dx: f32, dy: f32, add_x: f32, add_y: f32, is_root: bool, cache_gen: u32) Error!void {
     if (is_root) {
         x.x += add_x;
         x.y += add_y;
@@ -128,11 +137,21 @@ fn dupeAndShiftSubtree(arena: Allocator, x: *Box, dx: f32, dy: f32, add_x: f32, 
         x.x += dx;
         x.y += dy;
     }
-    if (x.lay.extra_r != 0) x.lay.extra_r += dx;
-    if (x.lay.extra_b != 0) x.lay.extra_b += dy;
-    if (x.marker) |*m| {
-        m.x += dx;
-        m.y += dy;
+    x.lay.cached_page_x = x.x;
+    x.lay.cached_page_y = x.y;
+    if (!is_root) {
+        if (x.node) |xn| {
+            if (!x.pseudo) xn.setBox(x);
+        }
+    }
+    if (cache_gen != 0 and x.lay.reusable) x.lay.cache_gen = cache_gen;
+    if (dx != 0 or dy != 0) {
+        if (x.lay.extra_r != 0) x.lay.extra_r += dx;
+        if (x.lay.extra_b != 0) x.lay.extra_b += dy;
+        if (x.marker) |*m| {
+            m.x += dx;
+            m.y += dy;
+        }
     }
     if (x.frags.len > 0) {
         const frags = try arena.dupe(box.Rect, x.frags);
@@ -146,10 +165,13 @@ fn dupeAndShiftSubtree(arena: Allocator, x: *Box, dx: f32, dy: f32, add_x: f32, 
     }
     if (x.runs.len > 0) {
         const runs = try arena.dupe(box.TextRun, x.runs);
+        const moved = dx != 0 or dy != 0;
         for (runs) |*r| {
-            r.x += dx;
-            r.baseline += dy;
-            r.line_top += dy;
+            if (moved) {
+                r.x += dx;
+                r.baseline += dy;
+                r.line_top += dy;
+            }
             r.style = try remapRunStyle(arena, x, r);
             if (!textLivesInDoc(r)) {
                 r.text = try arena.dupe(u8, r.text);
@@ -160,7 +182,7 @@ fn dupeAndShiftSubtree(arena: Allocator, x: *Box, dx: f32, dy: f32, add_x: f32, 
     x.lay.old_style = null;
     var ch = x.first_child;
     while (ch) |child_b| : (ch = child_b.next) {
-        try dupeAndShiftSubtree(arena, child_b, dx, dy, 0, 0, false);
+        try dupeAndShiftSubtree(arena, child_b, dx, dy, 0, 0, false, cache_gen);
     }
 }
 
@@ -171,11 +193,9 @@ pub fn finishAdopted(c: *Ctx, b: *Box, add_x: f32, add_y: f32) Error!void {
     const new_page_y = b.y + add_y;
     const dx = new_page_x - b.lay.cached_page_x;
     const dy = new_page_y - b.lay.cached_page_y;
-    try dupeAndShiftSubtree(c.arena, b, dx, dy, add_x, add_y, true);
-    b.lay.cached_page_x = new_page_x;
-    b.lay.cached_page_y = new_page_y;
+    const cache_gen: u32 = if (c.doc) |doc| doc.layout_cache_gen else 0;
+    try dupeAndShiftSubtree(c.arena, b, dx, dy, add_x, add_y, true, cache_gen);
     b.lay.adopted = false;
-    if (c.doc) |doc| b.lay.cache_gen = doc.layout_cache_gen;
 }
 
 /// Records bottom-up structural cacheability invariants on `b` at the end of `finish`.
@@ -183,13 +203,10 @@ pub fn recordFinished(c: *Ctx, b: *Box) void {
     var bad = false;
     var unc_abs = false;
     var unsc_li = false;
+    var has_slot = b.lay.has_slot;
     var has_flt = (b.style.float != .none);
 
     if (b.style.position == .fixed) bad = true;
-    switch (b.kind) {
-        .table, .table_row_group, .table_row, .table_cell, .table_caption => bad = true,
-        else => {},
-    }
     if (b.lay.sub_cols != null or b.lay.sub_rows != null or b.style.grid_template_columns.subgrid or b.style.grid_template_rows.subgrid) bad = true;
     if (b.style.container_type != .normal) bad = true;
     if (b.style.counter_reset.len != 0 or b.style.counter_increment.len != 0 or b.style.counter_set.len != 0) bad = true;
@@ -199,9 +216,10 @@ pub fn recordFinished(c: *Ctx, b: *Box) void {
         if (!b.pseudo) {
             const ok_ns = (n.ns == .html) or (n.ns == .svg and n.isTag("svg"));
             const lazy_unloaded = (n.html_tag == .img and n.image_key.len == 0);
-            if (!ok_ns or lazy_unloaded or n.isTag("iframe") or n.in_top_layer or n.shadow_root != null or n.is_shadow or n.tree_scope != null or n.box_parts.len != 0 or n.html_tag == .slot or n.html_tag == .details) {
+            if (!ok_ns or lazy_unloaded or n.isTag("iframe") or n.in_top_layer or n.is_shadow or n.box_parts.len != 0 or n.html_tag == .details) {
                 bad = true;
             }
+            if (n.html_tag == .slot or (n.ns != .html and n.isTag("slot"))) has_slot = true;
         }
     }
 
@@ -210,9 +228,10 @@ pub fn recordFinished(c: *Ctx, b: *Box) void {
     var ch = b.first_child;
     while (ch) |x| : (ch = x.next) {
         if (x.lay.bad_subtree) bad = true;
+        if (x.lay.has_slot) has_slot = true;
         if (x.lay.has_float or x.style.float != .none) has_flt = true;
         if (x.style.position == .absolute or x.lay.uncontained_abs) unc_abs = true;
-        if (x.lay.unscoped_li or x.style.display == .list_item) unsc_li = true;
+        if (x.lay.unscoped_li) unsc_li = true;
         if (!x.style.isOutOfFlow() and x.style.float == .none) {
             if (first_inflow == null) first_inflow = x;
             last_inflow = x;
@@ -221,20 +240,27 @@ pub fn recordFinished(c: *Ctx, b: *Box) void {
 
     if (b.style.position != .static or b.style.hasTransform()) unc_abs = false;
     if (b.node) |n| {
-        if (!b.pseudo and n.html_tag == .list) unsc_li = false;
-    }
-
-    b.lay.advances_list_counter = false;
-    if (b.style.display == .list_item) {
-        const plain_li = b.style.list_style == .none and b.style.list_style_text == null and !b.lay.has_marker and
-            (if (b.node) |n| (!b.pseudo and n.marker == null and !n.hasAttr("value")) else false);
-        if (plain_li) {
-            b.lay.advances_list_counter = true;
-        } else {
-            bad = true;
+        if (!b.pseudo) {
+            if (n.html_tag == .list) unsc_li = false;
+            if (n.shadow_root != null) has_slot = b.lay.has_slot;
         }
     }
 
+    var marker_ok = !b.lay.has_marker;
+    b.lay.advances_list_counter = false;
+    if (b.style.display == .list_item) {
+        const no_custom_marker = (if (b.node) |n| (!b.pseudo and n.marker == null and !n.hasAttr("value")) else false) and b.style.list_style_text == null;
+        const plain_li = b.style.list_style == .none and !b.lay.has_marker and no_custom_marker;
+        const bullet_li = (b.style.list_style == .disc or b.style.list_style == .circle or b.style.list_style == .square) and no_custom_marker;
+        if (plain_li or bullet_li) {
+            b.lay.advances_list_counter = true;
+            if (bullet_li and !b.style.list_inside) marker_ok = true;
+        } else {
+            unsc_li = true;
+        }
+    }
+
+    b.lay.has_slot = has_slot;
     b.lay.bad_subtree = bad;
     b.lay.uncontained_abs = unc_abs;
     b.lay.unscoped_li = unsc_li;
@@ -258,14 +284,18 @@ pub fn recordFinished(c: *Ctx, b: *Box) void {
     b.lay.reusable = false;
     b.lay.flow_reusable = false;
     const doc = c.doc orelse return;
-    if (bad or unc_abs or unsc_li or b.lay.has_marker) return;
+    if (bad or has_slot or unc_abs or unsc_li or !marker_ok) return;
     const n = b.node orelse return;
     if (b.pseudo or n.box != @as(?*anyopaque, b)) return;
     const p = b.parent orelse return;
-    if (p.parent == null) return;
-    if (b.kind == .inline_box or b.style.isInlineLevel() or b.style.isOutOfFlow() or b.style.float != .none) return;
+    if (p.parent == null or @import("multicol.zig").isMulticol(p.style)) return;
+    switch (b.kind) {
+        .inline_box, .table, .table_row_group, .table_row, .table_cell, .table_caption => return,
+        else => {},
+    }
+    if (b.style.isInlineLevel() or b.style.isOutOfFlow() or b.style.float != .none) return;
 
-    const flow_ok = !has_flt and b.lay.cached_flow_cw >= 0 and b.lay.no_top_collapse and b.lay.no_bottom_collapse and b.style.clear == .none and b.style.aspect_ratio <= 0;
+    const flow_ok = !has_flt and b.lay.cached_flow_cw >= 0;
     if (!b.lay.state_valid and !flow_ok) return;
 
     b.lay.reusable = true;

@@ -329,3 +329,266 @@ test "UI Automation exposes text, password redaction, toggle, range, and picker 
     var late_bstr: ?*anyopaque = null;
     try testing.expectEqual(uia.unavailable, tr_vt.get_text(doc, -1, &late_bstr));
 }
+
+test "UI Automation gives a wrapped text area's range one bounding rectangle per line" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        lines: usize = 0,
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12);
+            defer root.end();
+            // Each word too wide to share a line with the next.
+            self.lines = ui.textArea(c, &self.buf, .{ .width = .{ .px = 120 } }).lines;
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .flags = .{ .hidden = true }, .gui = true };
+    defer app.destroy();
+    var area: Area = .{};
+    defer area.buf.deinit();
+    area.buf.set("aaaaaaaaaa bbbbbbbbbb cccccccccc");
+    area.buf.focus();
+    const window = try app.newWindow(.{ .title = "UIA text area", .width = 240, .height = 200, .visible = false, .content = .{ .view = .init(&area, Area.view) } });
+    window.surface.?.frame();
+    window.surface.?.frame();
+    try testing.expectEqual(@as(usize, 3), area.lines);
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = window.surface.?.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    const text_iface = try queryPattern(edit, &text_pat.text_iid);
+    defer _ = uia.release(text_iface);
+    const text_vt: *const @TypeOf(text_pat.text_vtable) = @ptrCast(@alignCast(text_iface.table));
+    var doc_range: ?*text_pat.TextRangeInterface = null;
+    try testing.expectEqual(uia.ok, text_vt.get_document_range(text_iface, &doc_range));
+    const doc = doc_range orelse return error.MissingRange;
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(doc.table));
+    defer _ = tr_vt.release(doc);
+
+    var arr: ?*anyopaque = null;
+    try testing.expectEqual(uia.ok, tr_vt.get_bounding_rectangles(doc, &arr));
+    defer _ = w.SafeArrayDestroy(arr);
+    var ubound: i32 = -1;
+    try testing.expectEqual(@as(i32, 0), w.SafeArrayGetUBound(arr.?, 1, &ubound));
+    // Three lines of left, top, width, height.
+    try testing.expectEqual(@as(i32, 11), ubound);
+    var prev_top: f64 = -1e9;
+    for (0..3) |k| {
+        var top: f64 = 0;
+        var width: f64 = 0;
+        try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(arr.?, &@as(i32, @intCast(k * 4 + 1)), &top));
+        try testing.expectEqual(@as(i32, 0), w.SafeArrayGetElement(arr.?, &@as(i32, @intCast(k * 4 + 2)), &width));
+        try testing.expect(top > prev_top);
+        try testing.expect(width > 0);
+        prev_top = top;
+    }
+    window.destroyNow();
+}
+
+test "UI Automation ScrollIntoView scrolls a long text area to the range" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12);
+            defer root.end();
+            _ = ui.textArea(c, &self.buf, .{ .width = .{ .px = 160 }, .max_lines = 4 });
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .flags = .{ .hidden = true }, .gui = true };
+    defer app.destroy();
+    var area: Area = .{};
+    defer area.buf.deinit();
+    // Twenty lines of four bytes ("l00\n"), four of them in view.
+    var text: [80]u8 = undefined;
+    for (0..20) |k| _ = std.fmt.bufPrint(text[k * 4 ..][0..4], "l{d:0>2}\n", .{k}) catch unreachable;
+    area.buf.set(text[0..79]);
+    area.buf.focus();
+    area.buf.want_caret = 0;
+    const window = try app.newWindow(.{ .title = "UIA scroll", .width = 240, .height = 300, .visible = false, .content = .{ .view = .init(&area, Area.view) } });
+    window.surface.?.frame();
+    window.surface.?.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = window.surface.?.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    // Line 15, below the view: no rectangle is in view.
+    const node = text_pat.TextRangeNode.create(state, edit.node.id, 60, 63) orelse return error.OutOfMemory;
+    const range = &node.iface;
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(range.table));
+    defer _ = tr_vt.release(range);
+    const Rects = struct {
+        fn count(vt: *const text_pat.TextRangeVTable, r: *text_pat.TextRangeInterface) !i32 {
+            var arr: ?*anyopaque = null;
+            try testing.expectEqual(uia.ok, vt.get_bounding_rectangles(r, &arr));
+            defer _ = w.SafeArrayDestroy(arr);
+            var ubound: i32 = -1;
+            try testing.expectEqual(@as(i32, 0), w.SafeArrayGetUBound(arr.?, 1, &ubound));
+            return @divExact(ubound + 1, 4);
+        }
+    };
+    try testing.expectEqual(@as(i32, 0), try Rects.count(tr_vt, range));
+    try testing.expectEqual(uia.ok, tr_vt.scroll_into_view(range, 1));
+    loop.runFor(0.1);
+    try testing.expectEqual(@as(i32, 1), try Rects.count(tr_vt, range));
+    window.destroyNow();
+}
+
+test "UI Automation reports a text field's font attributes and finds them over its range" {
+    const Form = struct {
+        buf: ui.TextBuffer = .{},
+        fn view(self: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull().p(12);
+            defer root.end();
+            _ = ui.textField(c, &self.buf, .{ .size = 18, .weight = .bold, .color = ui.Color.hex(0xcc2211) });
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .quit_on_last_window_closed = false }, .flags = .{ .hidden = true }, .gui = true };
+    defer app.destroy();
+    var form: Form = .{};
+    defer form.buf.deinit();
+    form.buf.set("hello");
+    form.buf.focus();
+    const window = try app.newWindow(.{ .title = "UIA attributes", .width = 240, .height = 120, .visible = false, .content = .{ .view = .init(&form, Form.view) } });
+    window.surface.?.frame();
+    window.surface.?.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = window.surface.?.automation orelse return error.MissingProvider;
+    const root_node = uia.Node.create(state, 0) orelse return error.OutOfMemory;
+    defer _ = uia.release(&root_node.simple);
+    var edit_el: ?*uia.Interface = null;
+    try testing.expectEqual(uia.ok, uia.navigate(&root_node.fragment, 3, &edit_el));
+    const edit = edit_el orelse return error.MissingEdit;
+    defer _ = uia.release(edit);
+    const node = text_pat.TextRangeNode.create(state, edit.node.id, 0, 5) orelse return error.OutOfMemory;
+    const range = &node.iface;
+    const tr_vt: *const text_pat.TextRangeVTable = @ptrCast(@alignCast(range.table));
+    defer _ = tr_vt.release(range);
+    const A = model.TextAttributeId;
+
+    var size: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, A.font_size, &size));
+    try testing.expectEqual(@as(u16, 5), size.kind);
+    // 18 view points (device-independent pixels) are 13.5 points.
+    try testing.expectEqual(@as(f64, 13.5), size.value.real);
+    var weight: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, A.font_weight, &weight));
+    try testing.expectEqual(@as(i32, 700), weight.value.integer);
+    var color: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, A.foreground_color, &color));
+    try testing.expectEqual(@as(i32, 0x0011_22cc), color.value.integer);
+
+    // An attribute it does not keep: UIA's not-supported object.
+    var sentinel: ?*anyopaque = null;
+    try testing.expectEqual(@as(i32, 0), w.UiaGetReservedNotSupportedValue(&sentinel));
+    var culture: uia.Variant = .{};
+    try testing.expectEqual(uia.ok, tr_vt.get_attribute_value(range, 40004, &culture));
+    try testing.expectEqual(@as(u16, 13), culture.kind);
+    try testing.expectEqual(sentinel, culture.value.unknown);
+
+    // One style for all the text: the whole range matches, or nothing.
+    var found: ?*text_pat.TextRangeInterface = null;
+    try testing.expectEqual(uia.ok, tr_vt.find_attribute(range, A.font_size, .real(13.5), 0, &found));
+    const match = found orelse return error.MissingRange;
+    try testing.expectEqual(@as(usize, 0), match.range.start_u16);
+    try testing.expectEqual(@as(usize, 5), match.range.end_u16);
+    _ = tr_vt.release(match);
+    found = null;
+    try testing.expectEqual(uia.ok, tr_vt.find_attribute(range, A.font_size, .real(9), 0, &found));
+    try testing.expect(found == null);
+    window.destroyNow();
+}
+
+/// Stands in for UiaRaiseNotificationEvent: counts what would be spoken.
+const Spoken = struct {
+    var count: u32 = 0;
+    var kind: i32 = -1;
+    var processing: i32 = -1;
+    var text: [64]u8 = undefined;
+    var text_len: usize = 0;
+
+    fn raise(_: *uia.Interface, k: i32, p: i32, display: ?*anyopaque, _: ?*anyopaque) callconv(.winapi) uia.HR {
+        count += 1;
+        kind = k;
+        processing = p;
+        const wide: [*:0]const u16 = @ptrCast(@alignCast(display.?));
+        text_len = std.unicode.utf16LeToUtf8(&text, std.mem.span(wide)) catch 0;
+        return uia.ok;
+    }
+
+    fn last() []const u8 {
+        return text[0..text_len];
+    }
+};
+
+test "UI Automation raises one notification per announcement and picker move, none on a redraw" {
+    const Page = struct {
+        say: ?[]const u8 = null,
+        active: ?picker.Id = 1,
+
+        fn view(page: *@This(), c: *ui.Context) void {
+            const root = ui.div(c).column().wFull();
+            defer root.end();
+            if (page.say) |m| ui.access.announce(c, m);
+            page.say = null;
+            const ids = [_]picker.Id{ 1, 2 };
+            if (picker.keys(c, .{ .consume = true })) |intent| switch (intent) {
+                .next => _ = picker.step(&page.active, &ids, .next, .wrap),
+                else => {},
+            };
+            const list = ui.div(c).column().wFull();
+            defer list.end();
+            ui.access.describe(c, list.index, .{ .role = .listbox, .label = "Results" });
+            for (ids, [_][]const u8{ "Alpha", "Beta" }) |id, label| {
+                picker.rowKey(c, 1, id);
+                const row = ui.div(c).row().p(6).wFull().control();
+                defer row.end();
+                ui.access.describe(c, row.index, .{ .role = .option, .label = label, .selected = page.active == id });
+                ui.label(c, label);
+            }
+        }
+    };
+    const app = try testing.allocator.create(App);
+    app.* = .{
+        .gpa = testing.allocator,
+        .io = testing.io,
+        .options = .{ .quit_on_last_window_closed = false },
+        .flags = .{ .hidden = true },
+        .gui = true,
+    };
+    defer app.destroy();
+    var page: Page = .{};
+    const window = try app.newWindow(.{ .title = "UIA announcements", .visible = false, .content = .{ .view = .init(&page, Page.view) } });
+    const surface = window.surface.?;
+    surface.frame();
+    _ = w.SendMessageW(window.hwnd.?, w.WM_GETOBJECT, 0, w.UiaRootObjectId);
+    const state = surface.automation orelse return error.MissingProvider;
+    state.notify = Spoken.raise;
+    Spoken.count = 0;
+
+    page.say = "Stop starred";
+    surface.frame();
+    try testing.expectEqual(@as(u32, 1), Spoken.count);
+    try testing.expectEqualStrings("Stop starred", Spoken.last());
+    try testing.expectEqual(model.Notification.action_completed, Spoken.kind);
+    try testing.expectEqual(model.Notification.most_recent, Spoken.processing);
+    surface.frame();
+    try testing.expectEqual(@as(u32, 1), Spoken.count);
+
+    _ = w.SendMessageW(window.hwnd.?, w.WM_KEYDOWN, 0x28, 0); // VK_DOWN
+    try testing.expectEqual(@as(?picker.Id, 2), page.active);
+    try testing.expectEqual(@as(u32, 2), Spoken.count);
+    try testing.expectEqualStrings("Beta, 2 of 2", Spoken.last());
+    surface.frame();
+    try testing.expectEqual(@as(u32, 2), Spoken.count);
+    window.destroyNow();
+}

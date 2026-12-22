@@ -227,6 +227,7 @@ pub fn paintGpu(self: *Surface, h: w.HWND) bool {
     // their slots and sampled during drawing, as the CPU path draws them.
     g.textures = self.ctx.textures.items;
     g.gradients = self.ctx.gradients.items;
+    g.time = @floatCast(self.ctx.time);
     const t_draw = clock.now();
     g.draw(self.instances.items, draw_size, self.scale, bg, @ptrCast(back));
     const t_present = clock.now();
@@ -347,7 +348,7 @@ pub fn shown(self: *Surface) canvas.Frame {
     // window kind — a `transparent` one sends this alpha to the DWM through
     // `UpdateLayeredWindow`, a composition one through its swap chain.
     const clear = if (self.window.transparent) types.Color.transparent else clearColour(self);
-    return .{ .instances = self.instances.items, .text = &self.text, .clear = clear, .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items };
+    return .{ .instances = self.instances.items, .text = &self.text, .clear = clear, .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items, .time = self.ctx.time };
 }
 
 /// A transparent window's frame: drawn by the canvas (only what changed)
@@ -415,7 +416,7 @@ pub fn paint(self: *Surface, h: w.HWND) void {
     if (self.size_dirty and !self.in_frame) {
         self.size_dirty = false;
         self.in_frame = true;
-        defer self.in_frame = false;
+        defer @import("window.zig").endFrame(self);
         self.buildFrame();
     }
     if (self.window.transparent) return presentLayered(self, h);
@@ -463,6 +464,7 @@ pub fn verify(self: *Surface) void {
     var pictures = self.text.images.pictures();
     pictures.textures = self.ctx.textures.items;
     pictures.gradients = self.ctx.gradients.items;
+    raster.time = @floatCast(self.ctx.time);
     raster.draw(whole, self.instances.items, self.text.atlas.mask(), pictures, self.scale, self.ctx.theme.background);
     var differ: usize = 0;
     for (whole_bytes, px.bytes) |a, b| {

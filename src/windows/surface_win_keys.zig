@@ -11,6 +11,7 @@ const ctx_mod = @import("../ui/context.zig");
 const ime = @import("ime.zig");
 pub const names = @import("key_names.zig");
 const Surface = @import("surface.zig").Surface;
+const window = @import("window.zig");
 
 /// Shift, Control and Alt as they are now; no Command off the Mac.
 pub fn readMods(self: *Surface) void {
@@ -85,7 +86,11 @@ pub fn message(self: *Surface, h: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) 
     if (self.ime.composing) return if (msg == w.WM_SYSKEYDOWN) null else 0;
     // Alt+F4 closes the window, as everywhere on Windows.
     if (msg == w.WM_SYSKEYDOWN and vk == 0x73) return null;
-    if (keyDown(self, vk, repeat)) {
+    const win = self.window;
+    const handled = keyDown(self, vk, repeat);
+    // A delayed text paste can dispatch WM_DESTROY before returning.
+    if (window.of(h) != win) return 0;
+    if (handled) {
         if (msg == w.WM_SYSKEYDOWN and vk != 0x20) {
             self.sys_taken = true;
             self.alt_used = true;
@@ -110,8 +115,13 @@ pub fn keyUp(self: *Surface, vk: u32) void {
 /// Keys that are not text, and key combinations; true if taken. `repeat`:
 /// the system's auto-repeat of a held key (`input.repeat`).
 pub fn keyDown(self: *Surface, vk: u32, repeat: bool) bool {
-    const in = &self.ctx.input;
     readMods(self);
+    return keyWithMods(self, vk, repeat);
+}
+
+/// Dispatch after sampling the modifiers, also used by offscreen tests.
+pub fn keyWithMods(self: *Surface, vk: u32, repeat: bool) bool {
+    const in = &self.ctx.input;
     const ctrl = in.ctrl;
     const alt = in.alt;
     const key: ?ctx_mod.Key = switch (vk) {
@@ -153,6 +163,8 @@ pub fn keyDown(self: *Surface, vk: u32, repeat: bool) bool {
         if (self.window.app.accelerator(sc)) return true;
         in.repeat = repeat;
         if (ctrl and self.ctx.focused_text != null and editShortcut(self, base)) return true;
+        // Offer rich paste to the view before using a text alternative.
+        const target = if (self.ctx.focused_text) |f| f.id else null;
         self.ctx.shortcut_taken = false;
         in.shortcut = sc;
         // Restored, not cleared: building the view can pump messages (the
@@ -164,6 +176,7 @@ pub fn keyDown(self: *Surface, vk: u32, repeat: bool) bool {
         in.shortcut = null;
         in.repeat = false;
         if (self.ctx.shortcut_taken) return true;
+        if (ctrl and !alt and base == 'v') return paste(self, target orelse return false);
     }
     if (key) |k| {
         in.key = k;
@@ -175,26 +188,33 @@ pub fn keyDown(self: *Surface, vk: u32, repeat: bool) bool {
     return false;
 }
 
-/// Ctrl+C, X, V and A in a text field: copy, cut, paste, select all.
+fn paste(self: *Surface, target: u64) bool {
+    if (self.in_frame or self.ctx.focus != target) return true;
+    const win = self.window;
+    const hwnd = win.hwnd orelse return false;
+    const gpa = self.gpa;
+    const text = (@import("clipboard.zig").readText(gpa) catch return true) orelse return false;
+    defer gpa.free(text);
+    // Delayed rendering can pump messages, close the window or move focus.
+    if (window.of(hwnd) != win) return true;
+    if (self.ctx.focus != target or self.ctx.focused_text == null or text.len == 0) return true;
+    self.ctx.paste_op = true;
+    const insert = @import("../ui/clipboard.zig").normalizePaste(text, self.ctx.focused_multiline);
+    return sendEdit(self, .{ .insert = insert });
+}
+
 fn editShortcut(self: *Surface, key: u21) bool {
-    var ops: [1]ctx_mod.TextOp = undefined;
-    var pasted: ?[]u8 = null;
-    defer if (pasted) |p| self.gpa.free(p);
-    ops[0] = switch (key) {
+    const op: ctx_mod.TextOp = switch (key) {
         'c' => .{ .command = .copy },
         'x' => .{ .command = .cut },
         'a' => .{ .command = .select_all },
-        'v' => blk: {
-            pasted = @import("desktop.zig").clipboard.readText(self.gpa) catch null;
-            // No text: the view may take Ctrl+V for something else (an image).
-            const t = pasted orelse return false;
-            for (t) |*ch| if (ch.* == '\n' or ch.* == '\r') {
-                ch.* = ' ';
-            };
-            break :blk .{ .insert = t };
-        },
         else => return false,
     };
+    return sendEdit(self, op);
+}
+
+fn sendEdit(self: *Surface, op: ctx_mod.TextOp) bool {
+    var ops = [1]ctx_mod.TextOp{op};
     // Restored, not cleared, for the same reason as in `keyDown`: a message
     // pumped during the frame may set ops of its own.
     const prev_ops = self.ctx.input.ops;

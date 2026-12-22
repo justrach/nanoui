@@ -60,6 +60,9 @@ pub const Tables = struct {
     cff_len: u32 = 0,
     /// A variable font's axes: present or not is all that is read.
     fvar: u32 = 0,
+    /// Its glyphs are drawn in color (`COLR`, `CBDT`), which nanoui doesn't
+    /// read: the outlines of the same glyphs may be blank.
+    color: bool = false,
 
     pub fn read(data: []const u8, index: usize) Error!Tables {
         const at = try faceOffset(data, index);
@@ -82,6 +85,7 @@ pub const Tables = struct {
                 tag("kern") => t.kern = off,
                 tag("OS/2") => t.os2 = off,
                 tag("fvar") => t.fvar = off,
+                tag("COLR"), tag("CBDT") => t.color = true,
                 tag("CFF "), tag("CFF2") => {
                     t.cff = off;
                     t.cff_len = be32(data, rec + 12);

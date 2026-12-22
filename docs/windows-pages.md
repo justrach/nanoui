@@ -68,6 +68,39 @@ marked. `window.setPageUrl(url)` and `window.showPage(i)` do the same from Zig.
 An absolute `http(s)://` URL loads as it is; anything else is a path in the
 app's assets.
 
+## A custom title bar
+
+With `title_bar = .hidden`, the page reaches the top of the window.
+nanoui draws the caption buttons in a layered child window over WebView2.
+Leave room for them using `--nanoui-titlebar-left`,
+`--nanoui-titlebar-right` and `--nanoui-titlebar-height` on the document
+root, in CSS pixels.
+
+For [layered child windows](https://learn.microsoft.com/windows/win32/winmsg/using-windows#using-layered-windows),
+declare Windows 10 support in your app's manifest. Windows 10 and 11 use
+the same `supportedOS` entry. See the `compatibility` section of the
+[examples' manifest](../examples/windows.manifest).
+
+If the page draws its own buttons, set `hide_caption_buttons = true`.
+The frame and resize edges stay in place. With the default title bar,
+Windows draws both the bar and its buttons.
+
+### Upgrading from 0.15
+
+This changes what an existing app with `title_bar = .hidden` looks like, a
+native view as much as a page:
+
+- On Windows, such a window had no buttons. It now has nanoui's, at the top
+  right. An app that draws its own (`kit.captionButtons`) shows two sets until
+  it sets `hide_caption_buttons = true`.
+- On Linux, `.hidden` was ignored and the window kept the system's title bar.
+  Its content now reaches the top, with GTK's buttons over it.
+- On both, keep controls out from under the buttons: `c.title_bar_insets` in a
+  native view, the `--nanoui-titlebar-*` properties in a page. Both are zero on
+  macOS, where the traffic lights are where they were.
+- A double click on the title bar zooms a resizable window. In a borderless one
+  (`decorations = false`), a `window_drag` box still gets its double clicks.
+
 ## What is not there yet
 
 - A page and native UI in the same window. `Content` is one or the other;

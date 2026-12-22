@@ -63,6 +63,7 @@ pub fn loadNow(comptime PageType: type, self: *PageType, req: page_request.PageR
     defer r.release();
 
     self.scope.set(gpa, full, req.headers);
+    self.scope_nav = null;
     self.queue.setCurrent(req.url);
     self.queue.dom_ready = false;
     if (wv.WebView2.navigateWithWebResourceRequest(v2, r) < 0) {
@@ -91,11 +92,25 @@ pub fn drainPending(comptime PageType: type, self: *PageType) void {
     }
 }
 
+/// A navigation, and not a redirect of one, starts. Those a scoped request
+/// replaced have started by the time it does, and complete after that.
+pub fn onNewNavigation(self: anytype, args: *Com) void {
+    if (self.queue.dead or self.scope.origin_url == null) return;
+    var id: u64 = 0;
+    if (wv.NavigationStartingArgs.navigationId(args, &id) >= 0) self.scope_nav = id;
+}
+
 pub fn onNavigationStarting(comptime PageType: type, self: *PageType, args: ?*Com) void {
     const a = args orelse return;
     if (self.queue.dead or self.scope.origin_url == null) return;
     var redir: wv.BOOL = 0;
     if (wv.NavigationStartingArgs.isRedirected(a, &redir) < 0 or redir == 0) return;
+    var id: u64 = 0;
+    if (wv.NavigationStartingArgs.navigationId(a, &id) >= 0 and self.scope_nav != id) {
+        // A replaced navigation's: the request that replaced it is on its way.
+        _ = wv.NavigationStartingArgs.setCancel(a, 1);
+        return;
+    }
 
     var raw: wv.PWSTR = null;
     if (wv.NavigationStartingArgs.uri(a, &raw) < 0) return;
@@ -118,8 +133,10 @@ pub fn onNavigationStarting(comptime PageType: type, self: *PageType, args: ?*Co
 }
 
 pub fn onNavigationCompleted(comptime PageType: type, self: *PageType, args: ?*Com) void {
-    self.scope.clear(self.queue.gpa);
     const a = args orelse return;
+    var id: u64 = 0;
+    // One that a scoped request replaced completes too, once that has started.
+    if (wv.NavigationCompletedArgs.navigationId(a, &id) >= 0 and self.scope_nav == id) self.scope.clear(self.queue.gpa);
     var ok: wv.BOOL = 1;
     if (wv.NavigationCompletedArgs.isSuccess(a, &ok) < 0 or ok != 0) return;
     var status: u32 = 0;

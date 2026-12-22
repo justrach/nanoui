@@ -123,22 +123,22 @@ pub fn attrBit(name: []const u8) u64 {
 }
 
 pub const svg_pres_attrs = std.StaticStringMap(void).initComptime(.{
-    .{"color"},             .{"fill"},              .{"fill-opacity"},      .{"fill-rule"},
-    .{"clip-rule"},         .{"clip-path"},         .{"mask"},              .{"stroke"},
-    .{"stroke-width"},      .{"stroke-opacity"},    .{"stroke-linecap"},    .{"stroke-linejoin"},
-    .{"stroke-miterlimit"}, .{"stroke-dasharray"},  .{"stroke-dashoffset"}, .{"stop-color"},
-    .{"stop-opacity"},      .{"opacity"},           .{"visibility"},        .{"display"},
+    .{"color"},             .{"fill"},             .{"fill-opacity"},      .{"fill-rule"},
+    .{"clip-rule"},         .{"clip-path"},        .{"mask"},              .{"stroke"},
+    .{"stroke-width"},      .{"stroke-opacity"},   .{"stroke-linecap"},    .{"stroke-linejoin"},
+    .{"stroke-miterlimit"}, .{"stroke-dasharray"}, .{"stroke-dashoffset"}, .{"stop-color"},
+    .{"stop-opacity"},      .{"opacity"},          .{"visibility"},        .{"display"},
     .{"paint-order"},       .{"vector-effect"},
 });
 
 pub const html_style_attrs = std.StaticStringMap(void).initComptime(.{
-    .{"href"},        .{"disabled"},    .{"checked"},     .{"selected"},   .{"readonly"},
-    .{"required"},    .{"placeholder"}, .{"open"},        .{"value"},      .{"type"},
-    .{"lang"},        .{"dir"},         .{"size"},        .{"face"},       .{"color"},
-    .{"text"},        .{"cellpadding"}, .{"cellspacing"}, .{"border"},     .{"bgcolor"},
-    .{"background"},  .{"width"},       .{"height"},      .{"align"},      .{"valign"},
-    .{"nowrap"},      .{"frameborder"}, .{"hspace"},      .{"vspace"},     .{"noshade"},
-    .{"hidden"},      .{"popover"},     .{"title"},       .{"multiple"},
+    .{"href"},       .{"disabled"},    .{"checked"},     .{"selected"}, .{"readonly"},
+    .{"required"},   .{"placeholder"}, .{"open"},        .{"value"},    .{"type"},
+    .{"lang"},       .{"dir"},         .{"size"},        .{"face"},     .{"color"},
+    .{"text"},       .{"cellpadding"}, .{"cellspacing"}, .{"border"},   .{"bgcolor"},
+    .{"background"}, .{"width"},       .{"height"},      .{"align"},    .{"valign"},
+    .{"nowrap"},     .{"frameborder"}, .{"hspace"},      .{"vspace"},   .{"noshade"},
+    .{"hidden"},     .{"popover"},     .{"title"},       .{"multiple"},
 });
 
 /// Theorem 27 (`NanoUI.Speedometer3Perf.ancestor_style_queued_subsumption`):
@@ -146,7 +146,7 @@ pub const html_style_attrs = std.StaticStringMap(void).initComptime(.{
 pub inline fn hasQueuedAncestor(n: *const dom.Node) bool {
     var at: ?*const dom.Node = n;
     while (at) |x| : (at = x.parent) {
-        if (x.style_queued) return true;
+        if (x.style_queued and !x.style_self_only) return true;
     }
     return false;
 }
@@ -155,11 +155,18 @@ pub fn touchUnder(d: *dom.Document, n: *dom.Node) void {
     d.style_dirty = true;
     if (d.dirty_all) return;
     if (hasQueuedAncestor(n)) return;
+    if (n.style_queued) {
+        n.style_self_only = false;
+        n.style_was_cutoff = false;
+        return;
+    }
     if (d.dirty_nodes.items.len >= 16384) {
         d.dirty_all = true;
         return;
     }
     n.style_queued = true;
+    n.style_self_only = false;
+    n.style_was_cutoff = false;
     d.dirty_nodes.append(d.arena, n) catch {
         n.style_queued = false;
         d.dirty_all = true;
@@ -170,43 +177,12 @@ pub fn touchUnder(d: *dom.Document, n: *dom.Node) void {
 /// `svg_geometry_attr_style_invariance`, `NanoUI.Speedometer3Climb.resource_tag_only_scan_dirty_sound`):
 /// Scoped style invalidation when attribute `name` changes on element `n`.
 pub fn touchAttr(d: *dom.Document, n: *dom.Node, name: []const u8) void {
-    d.generation +%= 1;
-    const is_id = std.mem.eql(u8, name, "id");
-    if (isResourceTag(n.tag)) d.scan_dirty = true;
-    if (!d.inDocument(n)) return;
-    if (is_id) d.id_generation +%= 1;
-    if (std.mem.eql(u8, name, "style")) {
-        touchUnder(d, n);
-        return;
-    }
-    const is_class = std.mem.eql(u8, name, "class");
-    const in_filter = (d.rule_attr_filter & attrBit(name)) != 0;
-    if (n.ns == .svg and !n.isTag("svg")) {
-        if (!is_class and !is_id and !in_filter and !svg_pres_attrs.has(name) and !std.mem.eql(u8, name, "lang")) {
-            return;
-        }
-    } else if (n.ns == .html) {
-        if (!is_class and !is_id and !in_filter and !html_style_attrs.has(name) and !std.mem.eql(u8, name, "slot") and !std.mem.eql(u8, name, "part")) {
-            return;
-        }
-    }
-    touchState(d, n);
+    @import("dom_flags.zig").touchAttrScoped(d, n, name, n.class_filter, n.attr_filter, n.id_attr);
 }
 
 /// Scoped style invalidation when element state (`:checked`, `:placeholder-shown`) changes on `n`.
 pub fn touchState(d: *dom.Document, n: *dom.Node) void {
-    if (!d.inDocument(n)) return;
-    const uses_has = (d.rule_flags & 1) != 0;
-    const uses_next = (d.rule_flags & 2) != 0;
-    const uses_later = (d.rule_flags & 4) != 0;
-    if (uses_has or uses_later or n.tree_scope != null or n.shadow_root != null) {
-        touchUnder(d, n.parent orelse n);
-        return;
-    }
-    touchUnder(d, n);
-    if (uses_next) {
-        if (n.nextElement()) |nx| touchUnder(d, nx);
-    }
+    @import("dom_flags.zig").touchStateScoped(d, n);
 }
 
 /// Theorem 35 (`NanoUI.Speedometer3Perf.cached_id_and_single_class_fast_path_sound`):
@@ -226,14 +202,16 @@ pub inline fn nodeSelfBloom(n: *const dom.Node) u64 {
 
 const anc_state_attr_mask: u64 = attrBit("disabled") | attrBit("open") | attrBit("inert") |
     attrBit("lang") | attrBit("dir") | attrBit("readonly") | attrBit("required") |
-    attrBit("checked") | attrBit("selected") | attrBit("type") | attrBit("href");
+    attrBit("checked") | attrBit("selected") | attrBit("type");
 
 pub fn nodeSelfHash(n: *const dom.Node) u64 {
     const doc = n.doc;
-    var h: u64 = std.hash.Wyhash.hash(@intFromEnum(n.ns), n.tag);
+    var h: u64 = std.hash.Wyhash.hash(@backingInt(n.ns), n.tag);
     if (n.class_attr) |ca| h = std.hash.Wyhash.hash(h ^ 0x517CC1B727220A95, ca);
     if (n.id_attr) |id| {
-        const ref_id = (doc.rule_id_bloom & attrBit(id)) != 0 or (doc.rule_attr_filter & attrBit("id")) != 0 or blk: {
+        const id_bloom = if (doc.rule_meta.scopes_indexed) doc.rule_meta.anc_id_bloom else doc.rule_id_bloom;
+        const has_id_attr = if (doc.rule_meta.scopes_indexed) doc.rule_meta.anc_mentions_id_attr else (doc.rule_attr_filter & attrBit("id")) != 0;
+        const ref_id = (id_bloom & attrBit(id)) != 0 or has_id_attr or blk: {
             if (std.mem.indexOfScalar(u8, doc.url, '#')) |idx| break :blk std.mem.eql(u8, doc.url[idx + 1 ..], id);
             break :blk false;
         };
@@ -251,12 +229,13 @@ pub fn nodeSelfHash(n: *const dom.Node) u64 {
     var flags: u64 = @intFromBool(doc.hover == n);
     flags |= @as(u64, @intFromBool(doc.active == n)) << 1;
     flags |= @as(u64, @intFromBool(doc.focus == n)) << 2;
-    if (doc.focus) |f| flags |= @as(u64, @intFromBool(n.contains(f))) << 3;
+    if (doc.focus) |f| flags |= @as(u64, @intFromBool(if (doc.focus_anc_ready) n.is_focus_anc else n.contains(f))) << 3;
     if (n.checked) |ck| flags |= (@as(u64, 1) + @intFromBool(ck)) << 4;
     if (n.selected) |sl| flags |= (@as(u64, 1) + @intFromBool(sl)) << 6;
     flags |= @as(u64, @intFromBool(n.modal)) << 8;
     flags |= @as(u64, @intFromBool(n.popover_open)) << 9;
     flags |= @as(u64, @intFromBool(n.value != null)) << 10;
+    flags |= @as(u64, @intFromBool((n.isTag("a") or n.isTag("area")) and n.hasAttr("href"))) << 11;
     return h ^ (flags *% 0xD6E8FEB86659FD93);
 }
 
@@ -295,8 +274,24 @@ pub inline fn updateAncestorBloom(n: *dom.Node, root: *const dom.Node) void {
     n.ancestor_hash = h;
 }
 
+/// 1-parent cached variant of `updateAncestorBloom` for sibling runs under a shared parent.
+pub inline fn updateAncestorBloomCached(n: *dom.Node, root: *const dom.Node, last_p: *?*const dom.Node, cached_b: *u64, cached_h: *u64) void {
+    if (n != root) if (n.parent) |p| if (p.kind == .element and !p.is_shadow) {
+        if (last_p.* != p) {
+            last_p.* = p;
+            cached_b.* = p.ancestor_bloom | nodeSelfBloom(p);
+            cached_h.* = (p.ancestor_hash *% 0x9E3779B97F4A7C15) ^ nodeSelfHash(p);
+        }
+        n.ancestor_bloom = cached_b.*;
+        n.ancestor_hash = cached_h.*;
+        return;
+    };
+    updateAncestorBloom(n, root);
+}
+
 /// Synchronizes `attr_filter`, `id_attr`, `class_attr`, `class_filter`, and `class_single` on `dom.Node`.
 pub fn syncNodeAttr(n: *dom.Node, name: []const u8, val: ?[]const u8) void {
+    if (std.ascii.eqlIgnoreCase(name, "class")) n.doc.class_generation +%= 1;
     if (val != null) {
         n.attr_filter |= attrBit(name);
     } else {
@@ -316,24 +311,41 @@ pub fn syncNodeAttr(n: *dom.Node, name: []const u8, val: ?[]const u8) void {
     } else if (std.mem.eql(u8, name, "class")) {
         n.class_attr = val;
         if (val) |list| {
-            var bits: u64 = 0;
-            var count: u32 = 0;
-            var first: []const u8 = "";
-            var words = std.mem.tokenizeAny(u8, list, " \t\r\n\x0c");
-            while (words.next()) |w| {
-                bits |= classBit(w);
-                if (count == 0) first = w;
-                count += 1;
+            const trimmed = std.mem.trim(u8, list, " \t\r\n\x0c");
+            if (trimmed.len == 0) {
+                n.class_filter = 0;
+                n.class_single = false;
+                n.class_src = "".ptr;
+                n.class_src_len = 0;
+            } else if (std.mem.indexOfAny(u8, trimmed, " \t\r\n\x0c") == null) {
+                n.class_filter = classBit(trimmed);
+                n.class_single = true;
+                n.class_src = trimmed.ptr;
+                n.class_src_len = trimmed.len;
+            } else {
+                var bits: u64 = 0;
+                var count: u32 = 0;
+                var first: []const u8 = "";
+                var words = std.mem.tokenizeAny(u8, trimmed, " \t\r\n\x0c");
+                while (words.next()) |w| {
+                    bits |= classBit(w);
+                    if (count == 0) first = w;
+                    count += 1;
+                }
+                n.class_filter = bits;
+                n.class_single = (count == 1);
+                n.class_src = first.ptr;
+                n.class_src_len = first.len;
             }
-            n.class_filter = bits;
-            n.class_single = (count == 1);
-            n.class_src = first.ptr;
-            n.class_src_len = first.len;
         } else {
             n.class_filter = 0;
             n.class_single = false;
             n.class_src_len = 0;
         }
+    } else if (std.mem.eql(u8, name, "style")) {
+        if (val) |sv| if (@import("dom_flags.zig").inlineStyleMayInherit(sv)) {
+            @import("dom_flags.zig").markInlineInherit(n);
+        };
     }
     @import("dom_flags.zig").propagateSelfAttrs(n);
 }
@@ -475,6 +487,8 @@ pub var prof_compile_ns: u64 = 0;
 pub var prof_compile_calls: u64 = 0;
 pub var prof_interp_ops: u64 = 0;
 pub var prof_jit_disabled: u64 = 0;
+pub var prof_jit_dis_sync: u64 = 0;
+pub var prof_restyle_all: u64 = 0;
 pub var prof_jit_calls: u64 = 0;
 pub var prof_nat_calls: u64 = 0;
 pub var prof_nat_ns: u64 = 0;

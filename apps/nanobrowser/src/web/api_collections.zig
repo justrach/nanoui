@@ -18,7 +18,9 @@ const Coll = struct {
     kind: Kind,
     name: []const u8 = "",
     items: std.ArrayList(*Node) = .empty,
+    id_name_bloom: u64 = ~@as(u64, 0),
     generation: u32 = 0,
+    name_gen: u32 = 0,
     filled: bool = false,
 
     const Kind = enum { child_nodes, children, by_tag, by_class, static };
@@ -26,7 +28,7 @@ const Coll = struct {
 
 /// `host_tag`s of these objects, for natives to recognise `this`.
 const tag_coll: u32 = 0x434f4c4c;
-const tag_tokens: u32 = 0x544f4b4e;
+pub const tag_tokens: u32 = 0x544f4b4e;
 
 fn collOf(o: *js.Object) *Coll {
     return @ptrCast(@alignCast(o.host));
@@ -35,6 +37,8 @@ fn collOf(o: *js.Object) *Coll {
 inline fn collGen(c: *const Coll) u32 {
     return switch (c.kind) {
         .child_nodes, .children => c.root.children_gen,
+        .by_tag => c.root.doc.tree_generation,
+        .by_class => c.root.doc.class_generation,
         else => c.root.doc.generation,
     };
 }
@@ -45,8 +49,11 @@ fn fill(w: *World, c: *Coll) Error!void {
     if (c.kind == .static) return;
     c.filled = true;
     c.generation = gen;
+    c.name_gen = c.root.doc.id_generation;
     c.items.clearRetainingCapacity();
+    c.id_name_bloom = 0;
     const a = w.page.arena();
+    const perf = @import("../perf_rules.zig");
     switch (c.kind) {
         .child_nodes => {
             var k = bind.firstChild(c.root);
@@ -54,36 +61,64 @@ fn fill(w: *World, c: *Coll) Error!void {
         },
         .children => {
             var k = bind.firstChild(c.root);
-            while (k) |x| : (k = x.next) if (x.kind == .element) try c.items.append(a, x);
+            while (k) |x| : (k = x.next) if (x.kind == .element) {
+                try c.items.append(a, x);
+                recordNamed(&c.id_name_bloom, x, perf);
+            };
         },
         .by_tag => {
-            var at = c.root.first_child;
+            if (c.name.len == 0) return;
             const all = std.mem.eql(u8, c.name, "*");
-            while (at) |x| : (at = x.nextInTree(c.root)) {
-                if (x.kind != .element) continue;
-                if (all or std.ascii.eqlIgnoreCase(x.tag, c.name)) try c.items.append(a, x);
+            const tag_bit = if (all) @as(u64, 0) else perf.attrBit(c.name);
+            if (!all and (c.root.subtree_tag_bloom & tag_bit) != tag_bit) return;
+            var at = c.root.first_child;
+            while (at) |x| {
+                if (!all and (x.subtree_tag_bloom & tag_bit) != tag_bit) {
+                    at = x.nextSkippingChildren(c.root);
+                    continue;
+                }
+                if (x.kind == .element and (all or std.ascii.eqlIgnoreCase(x.tag, c.name))) {
+                    try c.items.append(a, x);
+                    recordNamed(&c.id_name_bloom, x, perf);
+                }
+                at = x.nextInTree(c.root);
             }
         },
         .by_class => {
             var req_bits: u64 = 0;
-            var any = false;
+            var n_toks: usize = 0;
+            var single_tok: []const u8 = "";
             var it = std.mem.tokenizeAny(u8, c.name, " \t\r\n\x0c");
             while (it.next()) |tok| {
-                any = true;
-                req_bits |= @import("../perf_rules.zig").classBit(tok);
+                req_bits |= perf.classBit(tok);
+                if (n_toks == 0) single_tok = tok;
+                n_toks += 1;
             }
-            if (!any or (c.root.subtree_class_bloom & req_bits) != req_bits) return;
+            if (n_toks == 0 or (c.root.subtree_class_bloom & req_bits) != req_bits) return;
             var at = c.root.first_child;
             while (at) |x| {
                 if ((x.subtree_class_bloom & req_bits) != req_bits) {
                     at = x.nextSkippingChildren(c.root);
                     continue;
                 }
-                if (x.kind == .element and hasAllClasses(x, c.name)) try c.items.append(a, x);
+                if (x.kind == .element and (x.class_filter & req_bits) == req_bits) {
+                    const matched = if (n_toks == 1) x.hasClass(single_tok) else hasAllClasses(x, c.name);
+                    if (matched) {
+                        try c.items.append(a, x);
+                        recordNamed(&c.id_name_bloom, x, perf);
+                    }
+                }
                 at = x.nextInTree(c.root);
             }
         },
         .static => {},
+    }
+}
+
+fn recordNamed(bloom: *u64, x: *const Node, comptime perf: type) void {
+    if (x.id_attr) |id| bloom.* |= perf.attrBit(id);
+    if ((x.attr_filter & comptime perf.attrBit("name")) != 0) {
+        if (x.attr("name")) |nm| bloom.* |= perf.attrBit(nm);
     }
 }
 
@@ -121,10 +156,20 @@ fn collNamed(vm: *Vm, o: *js.Object, name: []const u8) Error!?Value {
     if (reserved(name)) return null;
     const c = collOf(o);
     if (c.kind == .child_nodes) return null;
+    const perf = @import("../perf_rules.zig");
+    if (!c.filled and c.kind != .static and (c.root.subtree_attr_bloom & comptime (perf.attrBit("id") | perf.attrBit("name"))) == 0) return null;
     try fill(bind.world(vm), c);
+    if (c.name_gen != c.root.doc.id_generation) {
+        c.name_gen = c.root.doc.id_generation;
+        c.id_name_bloom = 0;
+        for (c.items.items) |it| recordNamed(&c.id_name_bloom, it, perf);
+    }
+    if ((c.id_name_bloom & perf.attrBit(name)) == 0) return null;
     for (c.items.items) |n| {
-        if (n.attr("id")) |v| if (std.mem.eql(u8, v, name)) return try bind.wrap(vm, n);
-        if (n.attr("name")) |v| if (std.mem.eql(u8, v, name)) return try bind.wrap(vm, n);
+        if (n.id_attr) |v| if (std.mem.eql(u8, v, name)) return try bind.wrap(vm, n);
+        if ((n.attr_filter & comptime perf.attrBit("name")) != 0) {
+            if (n.attr("name")) |v| if (std.mem.eql(u8, v, name)) return try bind.wrap(vm, n);
+        }
     }
     return null;
 }
@@ -136,7 +181,13 @@ fn reserved(name: []const u8) bool {
 }
 
 const node_list_hooks = js.HostHooks{ .get_index = collGetIndex, .length_index = collLength };
-const collection_hooks = js.HostHooks{ .get_index = collGetIndex, .length_index = collLength, .get_named = collNamed };
+const collection_hooks = js.HostHooks{
+    .get_index = collGetIndex,
+    .length_index = collLength,
+    .get_named = collNamed,
+    .length_shadows_named = true,
+    .is_proto_only_name = reserved,
+};
 
 fn makeColl(w: *World, root: *Node, kind: Coll.Kind, name: []const u8) Error!*js.Object {
     const c = try w.page.arena().create(Coll);
@@ -147,18 +198,28 @@ fn makeColl(w: *World, root: *Node, kind: Coll.Kind, name: []const u8) Error!*js
 }
 
 pub fn childNodes(w: *World, n: *Node) Error!Value {
+    if (n.js_child_nodes) |jo| return @as(*js.Object, @ptrCast(@alignCast(jo))).value();
     const key = world_mod.CacheKey{ .node = n, .kind = .child_nodes };
-    if (w.cached.get(key)) |o| return o.value();
+    if (w.cached.get(key)) |o| {
+        n.js_child_nodes = o;
+        return o.value();
+    }
     const o = try makeColl(w, n, .child_nodes, "");
     try w.cached.put(w.gpa, key, o);
+    n.js_child_nodes = o;
     return o.value();
 }
 
 pub fn children(w: *World, n: *Node) Error!Value {
+    if (n.js_children) |jo| return @as(*js.Object, @ptrCast(@alignCast(jo))).value();
     const key = world_mod.CacheKey{ .node = n, .kind = .children };
-    if (w.cached.get(key)) |o| return o.value();
+    if (w.cached.get(key)) |o| {
+        n.js_children = o;
+        return o.value();
+    }
     const o = try makeColl(w, n, .children, "");
     try w.cached.put(w.gpa, key, o);
+    n.js_children = o;
     return o.value();
 }
 
@@ -189,7 +250,7 @@ pub fn templateContent(_: *World, n: *Node) ?*Node {
 
 // DOMTokenList: `classList`, `relList`, over one attribute.
 
-const Tokens = struct { node: *Node, attr: []const u8 };
+pub const Tokens = struct { node: *Node, attr: []const u8 };
 
 fn tokensOf(vm: *Vm, this: Value) Error!*Tokens {
     const o = this.objectOrNull() orelse return bind.illegal(vm);
@@ -218,7 +279,7 @@ fn tokensLength(_: *Vm, o: *js.Object) Error!u32 {
     return n;
 }
 
-const token_hooks = js.HostHooks{ .get_index = tokensIndex, .length_index = tokensLength };
+const token_hooks = js.HostHooks{ .get_index = tokensIndex, .length_index = tokensLength, .length_shadows_named = true };
 
 pub fn tokenList(w: *World, n: *Node, attr: []const u8, kind: world_mod.Cached) Error!Value {
     if (kind == .class_list) if (n.js_class_list) |p| {
@@ -242,7 +303,7 @@ fn isClassAttr(attr: []const u8) bool {
     return attr.len == 5 and attr[0] == 'c' and std.mem.eql(u8, attr, "class");
 }
 
-fn hasToken(list: []const u8, token: []const u8) bool {
+pub fn hasToken(list: []const u8, token: []const u8) bool {
     var it = std.mem.tokenizeAny(u8, list, " \t\r\n\x0c");
     while (it.next()) |x| if (std.mem.eql(u8, x, token)) return true;
     return false;
@@ -290,7 +351,7 @@ fn argTexts(vm: *Vm, args: []const Value, out: *[64][]const u8) Error![]const []
     return out[0..n];
 }
 
-fn tokensAdd(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn tokensAdd(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const t = try tokensOf(vm, this);
     if (args.len == 1) {
         const tok = try vm.toStringSlice(args[0]);
@@ -316,7 +377,7 @@ fn tokensAdd(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.undefined;
 }
 
-fn tokensRemove(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn tokensRemove(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const t = try tokensOf(vm, this);
     if (args.len == 1) {
         const tok = try vm.toStringSlice(args[0]);
@@ -344,7 +405,7 @@ fn tokensRemove(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.undefined;
 }
 
-fn tokensToggle(vm: *Vm, this: Value, args: []const Value) Error!Value {
+pub fn tokensToggle(vm: *Vm, this: Value, args: []const Value) Error!Value {
     const t = try tokensOf(vm, this);
     const w = bind.world(vm);
     const token = try bind.str(vm, args, 0);
@@ -395,132 +456,9 @@ fn tokensSetValue(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return Value.undefined;
 }
 
-// `dataset`: `data-*` attributes under camelCase names.
-
-fn dataAttrName(w: *World, name: []const u8) Error![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    const a = w.page.arena();
-    try out.appendSlice(a, "data-");
-    for (name) |c| {
-        if (c >= 'A' and c <= 'Z') {
-            try out.append(a, '-');
-            try out.append(a, c + 32);
-        } else try out.append(a, c);
-    }
-    return out.items;
-}
-
-fn hostNode(o: *js.Object) *Node {
-    return @ptrCast(@alignCast(o.host));
-}
-
-fn dataGet(vm: *Vm, o: *js.Object, name: []const u8) Error!?Value {
-    const n = hostNode(o);
-    var buf: [128]u8 = undefined;
-    const key = dataKey(&buf, name) orelse return null;
-    const v = n.attr(key) orelse return null;
-    return try vm.newString(v);
-}
-
-/// `fooBar` as `data-foo-bar` without allocating, when short enough.
-fn dataKey(buf: []u8, name: []const u8) ?[]const u8 {
-    var i: usize = 5;
-    if (name.len * 2 + 5 > buf.len) return null;
-    @memcpy(buf[0..5], "data-");
-    for (name) |c| {
-        if (c >= 'A' and c <= 'Z') {
-            buf[i] = '-';
-            buf[i + 1] = c + 32;
-            i += 2;
-        } else {
-            buf[i] = c;
-            i += 1;
-        }
-    }
-    return buf[0..i];
-}
-
-fn dataSet(vm: *Vm, o: *js.Object, name: []const u8, v: Value) Error!bool {
-    const w = bind.world(vm);
-    try mutate.setAttr(w, hostNode(o), try dataAttrName(w, name), try vm.toStringSlice(v));
-    return true;
-}
-
-
-fn dataDelete(vm: *Vm, o: *js.Object, name: []const u8) Error!bool {
-    const w = bind.world(vm);
-    try mutate.removeAttr(w, hostNode(o), try dataAttrName(w, name));
-    return true;
-}
-
-fn dataNames(vm: *Vm, o: *js.Object, out: *std.ArrayList(Value)) Error!void {
-    const n = hostNode(o);
-    for (n.attrs.items) |a| {
-        if (!std.mem.startsWith(u8, a.name, "data-")) continue;
-        var buf: [128]u8 = undefined;
-        var i: usize = 0;
-        var up = false;
-        for (a.name[5..]) |c| {
-            if (i >= buf.len) break;
-            if (c == '-') {
-                up = true;
-                continue;
-            }
-            buf[i] = if (up) std.ascii.toUpper(c) else c;
-            up = false;
-            i += 1;
-        }
-        try out.append(vm.gpa, try vm.newString(buf[0..i]));
-    }
-}
-
-const data_hooks = js.HostHooks{ .get_named = dataGet, .set_named = dataSet, .delete_named = dataDelete, .own_names = dataNames };
-
-pub fn dataset(w: *World, n: *Node) Error!Value {
-    const key = world_mod.CacheKey{ .node = n, .kind = .dataset };
-    if (w.cached.get(key)) |o| return o.value();
-    const o = try w.vm.newExoticObject(w.extra.dom_string_map, 1, n, &data_hooks);
-    try w.cached.put(w.gpa, key, o);
-    return o.value();
-}
-
-// NamedNodeMap: `attributes`, its items made by the prelude's `Attr`.
-
-fn attrsIndex(vm: *Vm, o: *js.Object, i: u32) Error!?Value {
-    const n = hostNode(o);
-    if (i >= n.attrs.items.len) return null;
-    const w = bind.world(vm);
-    const args = [_]Value{ try bind.wrap(vm, n), try vm.newString(n.attrs.items[i].name) };
-    return try vm.call(w.h.makeAttr, Value.undefined, &args);
-}
-
-fn attrsLength(_: *Vm, o: *js.Object) Error!u32 {
-    return @intCast(hostNode(o).attrs.items.len);
-}
-
-fn attrsNamed(vm: *Vm, o: *js.Object, name: []const u8) Error!?Value {
-    if (reservedAttrs(name)) return null;
-    const n = hostNode(o);
-    if (!n.hasAttr(name)) return null;
-    const args = [_]Value{ try bind.wrap(vm, n), try vm.newString(name) };
-    return try vm.call(bind.world(vm).h.makeAttr, Value.undefined, &args);
-}
-
-fn reservedAttrs(name: []const u8) bool {
-    const list = [_][]const u8{ "length", "item", "getNamedItem", "setNamedItem", "removeNamedItem", "getNamedItemNS", "setNamedItemNS", "removeNamedItemNS", "constructor" };
-    for (list) |r| if (std.mem.eql(u8, r, name)) return true;
-    return false;
-}
-
-const attrs_hooks = js.HostHooks{ .get_index = attrsIndex, .length_index = attrsLength, .get_named = attrsNamed };
-
-pub fn attributes(w: *World, n: *Node) Error!Value {
-    const key = world_mod.CacheKey{ .node = n, .kind = .attributes };
-    if (w.cached.get(key)) |o| return o.value();
-    const o = try w.vm.newExoticObject(w.extra.named_node_map, 1, n, &attrs_hooks);
-    try w.cached.put(w.gpa, key, o);
-    return o.value();
-}
+const api_attrs = @import("api_attrs.zig");
+pub const dataset = api_attrs.dataset;
+pub const attributes = api_attrs.attributes;
 
 fn illegalCtor(vm: *Vm, _: Value, _: []const Value) Error!Value {
     return vm.throwError(.TypeError, "Illegal constructor");
@@ -571,10 +509,10 @@ pub fn install(w: *World) Error!void {
     try w.extra.html_collection.defineMethod(vm, "item", 1, collItem);
     try w.extra.html_collection.defineMethod(vm, "namedItem", 1, collNamedItem);
     try bind.methods(vm, w.extra.token_list, &.{
-        .{ .name = "contains", .arity = 1, .f = tokensContains },
-        .{ .name = "add", .arity = 0, .f = tokensAdd },
-        .{ .name = "remove", .arity = 0, .f = tokensRemove },
-        .{ .name = "toggle", .arity = 1, .f = tokensToggle },
+        .{ .name = "contains", .arity = 1, .f = tokensContains, .intr = .dom_token_contains },
+        .{ .name = "add", .arity = 0, .f = tokensAdd, .intr = .dom_token_add },
+        .{ .name = "remove", .arity = 0, .f = tokensRemove, .intr = .dom_token_remove },
+        .{ .name = "toggle", .arity = 1, .f = tokensToggle, .intr = .dom_token_toggle },
         .{ .name = "replace", .arity = 2, .f = tokensReplace },
         .{ .name = "item", .arity = 1, .f = tokensItem },
     });
