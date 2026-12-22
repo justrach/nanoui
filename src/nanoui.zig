@@ -111,7 +111,7 @@ comptime {
     if (builtin.os.tag != .wasi) {
         const host: host_contract.Host = switch (builtin.os.tag) {
             .macos => .macos,
-            .ios => .ios,
+            .ios, .tvos => .ios,
             .windows => .windows,
             .linux => if (is_android) .android else .linux,
             else => unreachable,

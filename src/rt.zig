@@ -105,6 +105,8 @@ fn nanoui_rt_hot_generation() callconv(.c) usize {
 
 fn nanoui_rt_hot_remap(addr: usize) callconv(.c) usize {
     return if (nanoui.hot.supported) nanoui.hot.remapImpl(addr) else 0;
+}
+
 fn nanoui_rt_register_icons(set: *const []const ui.IconSource, opts: *const ui.IconSetOptions) callconv(.c) void {
     ui.registerIcons(set.*, opts.*);
 }
