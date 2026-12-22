@@ -372,6 +372,24 @@ test {
     _ = catalog;
 }
 
+test "Backdrop: gallery material buttons keep the demo and host choices independent" {
+    const builtin = @import("builtin");
+    if (builtin.os.tag == .ios or builtin.abi.isAndroid()) return error.SkipZigTest;
+    var g: Gallery = .{ .page = 8 };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 900 });
+    defer t.deinit();
+    t.settle(2);
+    const original = g.windows.host_backdrop;
+    for ([_]nanoui.Backdrop{ .auto, .blur, .none }, [_][]const u8{ "Auto", "Blur", "None" }) |mode, label| {
+        try t.clickText(label);
+        t.settle(2);
+        try testing.expectEqual(mode, g.windows.demo_backdrop);
+        try testing.expectEqual(original, g.windows.host_backdrop);
+    }
+}
+
 test "a closed demo window clears the pointer only if it is the one held" {
     // What the review asked for: closing the demo through *its own* window
     // must clear `demo_window`, not just the page's Toggle. The identity check

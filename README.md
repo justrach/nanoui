@@ -57,6 +57,7 @@ git clone --recursive https://github.com/justrach/nanoui
 cd nanoui
 zig build run-gallery    # the native UI tour
 zig build run-frameless  # choose a title bar and window buttons in the running example
+zig build run-backdrop   # compare system materials and tint in native UI and a transparent webview
 zig build run-hello      # the webview example
 zig build test           # unit and widget tests
 ```

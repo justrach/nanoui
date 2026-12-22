@@ -35,7 +35,7 @@ pub const blurbs = [pages.len][]const u8{
     "Springs, staggers, shared elements",
     "Every nanoui.kit component",
     "Dockable panes, canvas, transcript",
-    "Window options, on Windows",
+    "Window options and system materials",
 };
 /// The chips, and which of them each page is under.
 const chips = [_][]const u8{ "All", "Widgets", "Effects", "Text" };
