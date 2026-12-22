@@ -478,6 +478,14 @@ zig build run-gallery -Dtarget=aarch64-linux-android   # installed and run there
 What you need, an app's build.zig, and what isn't there yet:
 [docs/android.md](docs/android.md).
 
+### SDL 2
+
+For Linux devices that have SDL 2 and OpenGL ES 3 but no GTK (set-top
+boxes, kiosks), `nanoui.sdl` shows one view in an SDL window: OpenGL ES 3
+or the CPU, a transparent window, a remote's D-pad moving the focus, and
+on X11 and Wayland a loop that sleeps until an event or a wake. Not an
+`App` host: the app owns `main` (`zig build sdl-osd`, [docs/sdl.md](docs/sdl.md)).
+
 ## Apps
 
 ### [nanoterm](https://github.com/justrach/nanoterm) & [nanomon](https://github.com/justrach/nanomon)

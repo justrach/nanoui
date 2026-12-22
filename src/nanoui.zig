@@ -101,6 +101,9 @@ pub const tsgen = @import("tsgen.zig");
 /// (`after_frame`, `nativeHandle`, `ctx`).
 pub const Surface = if (mac) @import("ui/surface.zig").Surface else if (builtin.os.tag == .windows) @import("windows/surface.zig").Surface else void;
 pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
+/// Native UI in an SDL 2 window, for Linux devices with OpenGL ES 3 and no
+/// GTK (set-top boxes, TVs, kiosks): `sdl/sdl.zig`. Not an `App` host.
+pub const sdl = if (builtin.os.tag == .linux and !is_android) @import("sdl/sdl.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
@@ -259,6 +262,8 @@ test {
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
     // Linux global shortcuts: the session's path, X11 keysyms, portal triggers.
     _ = @import("linux/global_shortcuts_model.zig");
+    // The SDL surface: its keys, and (where SDL 2 is installed) its loop, offscreen.
+    if (builtin.os.tag == .linux and !is_android) _ = @import("sdl/sdl.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
     // An HDR output's display info, worked out on any host.

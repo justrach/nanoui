@@ -159,6 +159,18 @@ pub fn build(b: *std.Build) void {
     const nui_tests = b.addTest(.{ .root_module = nui.root_module });
     b.step("test-nui", "Test nui").dependOn(&b.addRunArtifact(nui_tests).step);
 
+    // The SDL host's example (nanoui.sdl, no App): Linux only.
+    if (os == .linux and !target.result.abi.isAndroid()) {
+        const sdl_osd = b.addExecutable(.{ .name = "sdl-osd", .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/sdl-osd/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+        }) });
+        b.installArtifact(sdl_osd);
+        b.step("sdl-osd", "Build the SDL host's example, a media player's OSD").dependOn(&b.addInstallArtifact(sdl_osd, .{}).step);
+    }
+
     if (os == .ios) addIosExample(b, "mobile-activity", target, optimize, nanoui);
     if (target.result.abi.isAndroid()) addAndroidExample(b, "mobile-activity", target, optimize, nanoui);
     // Windows requires a compatibility manifest for the layered child
