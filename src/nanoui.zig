@@ -123,14 +123,13 @@ comptime {
 pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
 pub const WindowOptions = plat.window.Options;
-/// A material the system draws behind a window's client area (Windows 11's
-/// Mica, Acrylic and Tabbed backdrops), and how it is tinted.
+/// Desktop window materials. Use `.auto` or `.blur` across platforms.
 pub const Backdrop = @import("window_types.zig").Backdrop;
 pub const BackdropTint = @import("window_types.zig").BackdropTint;
 /// Windows' backdrop decisions (`supported`, `effective`): which materials
 /// this build can draw. Empty on other systems.
 pub const windows_backdrop = if (builtin.os.tag == .windows) @import("windows/backdrop.zig") else struct {};
-/// `setBackdrop` switches a window's material and tint live. Empty elsewhere.
+/// Windows chrome helpers. Use Window.setBackdrop across platforms.
 pub const windows_chrome = if (builtin.os.tag == .windows) @import("windows/chrome.zig") else struct {};
 pub const PageOptions = @import("window_types.zig").PageOptions;
 pub const PageHeader = @import("window_types.zig").PageHeader;
@@ -268,6 +267,8 @@ test {
     _ = @import("linux/page_scope.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
+    // System material selection and version fallbacks, without a native window.
+    _ = @import("windows/tests_backdrop.zig");
     // An HDR output's display info, worked out on any host.
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.

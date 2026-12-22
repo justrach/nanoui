@@ -101,8 +101,8 @@ pub const Window = struct {
     /// `Options.transparent`: the frame is the window, alpha and all
     /// (`layered.zig`).
     transparent: bool = false,
-    backdrop: @import("../window_types.zig").Backdrop = .none,
-    backdrop_tint: @import("../window_types.zig").BackdropTint = .{},
+    backdrop: window_types.Backdrop = .none,
+    backdrop_tint: window_types.BackdropTint = .{},
     /// Made to present through DirectComposition, for its whole life.
     ///
     /// Not "has a material now": this is fixed at creation, because
@@ -132,16 +132,25 @@ pub const Window = struct {
 
     pub const isMaximized = chrome.maximized;
 
-    /// Switches the window's material and how much of its own background sits
-    /// over it (`chrome.setBackdrop`). The shape a shared caller writes on any
-    /// platform: a no-op everywhere but Windows.
-    pub fn setBackdrop(self: *Window, b: @import("../window_types.zig").Backdrop, tint: @import("../window_types.zig").BackdropTint) void {
+    /// Windows 11 21H2+ for Mica, 22H2+ for Acrylic and Tabbed.
+    /// Switching on a material requires a composition window from creation.
+    pub fn supportsBackdrop(self: *const Window, b: window_types.Backdrop) bool {
+        return b == .none or (self.composition and @import("backdrop.zig").supported(b));
+    }
+
+    pub fn effectiveBackdrop(self: *const Window) window_types.Backdrop {
+        return self.backdrop;
+    }
+
+    pub fn setBackdrop(self: *Window, b: window_types.Backdrop, tint: window_types.BackdropTint) void {
         chrome.setBackdrop(self, b, tint);
     }
+
     pub fn create(app: *App, options: Options) !*Window {
         const self = try app.gpa.create(Window);
         errdefer app.gpa.destroy(self);
-        self.* = .{ .app = app, .main_thread = std.Thread.getCurrentId(), .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .on_resize = options.on_resize, .on_key = options.on_key, .on_fullscreen = options.on_fullscreen, .width = options.width, .height = options.height, .theme = options.theme, .min_width = options.min_width, .min_height = options.min_height, .opacity = options.opacity, .transparent = options.transparent and !options.decorations and !@import("backdrop.zig").effective(options.backdrop).isMaterial(), .decorations = options.decorations, .backdrop = @import("backdrop.zig").effective(options.backdrop), .backdrop_tint = options.backdrop_tint };
+        const material = if (app.gui) @import("backdrop.zig").effective(options.backdrop) else .none;
+        self.* = .{ .app = app, .main_thread = std.Thread.getCurrentId(), .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .on_resize = options.on_resize, .on_key = options.on_key, .on_fullscreen = options.on_fullscreen, .width = options.width, .height = options.height, .theme = options.theme, .min_width = options.min_width, .min_height = options.min_height, .opacity = options.opacity, .transparent = options.transparent and !options.decorations and !material.isMaterial(), .decorations = options.decorations, .backdrop = material, .backdrop_tint = options.backdrop_tint };
         // A page is made once the window it fills exists, below.
         var page_options: ?PageOptions = null;
         switch (options.content) {
@@ -166,10 +175,11 @@ pub const Window = struct {
             if (chrome.chromeless(self)) self.surface.?.ctx.title_bar_height = chrome.title_bar_height;
         }
         var title: [512]u16 = undefined;
-        // `chrome.baseStyle` picks it: `WS_POPUP` for a borderless or backdrop
-        // window (`WS_CAPTION` would put the system caption over the band),
-        // `WS_OVERLAPPEDWINDOW` for a titled one otherwise.
-        var style: u32 = chrome.baseStyle(options.decorations, options.title_bar, options.backdrop);
+        // Windows 11: a custom title bar must reserve the captionless frame
+        // even when a composition-ready window starts with no material.
+        // The frame is fixed at creation. The actual material stays unchanged.
+        const frame_backdrop = if (options.composition_ready) .auto else options.backdrop;
+        var style: u32 = chrome.baseStyle(options.decorations, options.title_bar, frame_backdrop);
         if (options.decorations and !options.resizable) style &= ~@as(u32, w.WS_THICKFRAME | w.WS_MAXIMIZEBOX);
         // The extended style: out of the taskbar and Alt-Tab, and layered for an
         // opacity below 1. `WS_EX_LAYERED` is what makes

@@ -157,7 +157,15 @@ pub const Window = struct {
     pub fn setOpacity(_: *Window, _: f64) void {}
     /// No system material on a phone; accepted so a shared window
     /// description compiles (`Options.backdrop`).
-    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
+    pub fn setBackdrop(_: *Window, _: window_types.Backdrop, _: window_types.BackdropTint) void {}
+
+    pub fn supportsBackdrop(_: *const Window, b: window_types.Backdrop) bool {
+        return b == .none;
+    }
+
+    pub fn effectiveBackdrop(_: *const Window) window_types.Backdrop {
+        return .none;
+    }
 
     /// The window is the screen.
     pub fn monitorSize(self: *Window) [2]f64 {

@@ -6,19 +6,34 @@ const testing = std.testing;
 const backdrop = @import("backdrop.zig");
 const types = @import("../window_types.zig");
 
-test "Backdrop: each material has the value Windows' DWMWA_SYSTEMBACKDROP_TYPE gives it" {
-    try testing.expectEqual(@as(?u32, null), types.Backdrop.none.dwmSystemBackdropType());
-    try testing.expectEqual(@as(?u32, 2), types.Backdrop.mica.dwmSystemBackdropType());
-    try testing.expectEqual(@as(?u32, 3), types.Backdrop.acrylic.dwmSystemBackdropType());
-    // Tabbed is Mica Alt's other name, and the same attribute value.
-    try testing.expectEqual(@as(?u32, 4), types.Backdrop.mica_alt.dwmSystemBackdropType());
-    try testing.expectEqual(@as(?u32, 4), types.Backdrop.tabbed.dwmSystemBackdropType());
-    try testing.expectEqual(types.Backdrop.mica_alt.dwmSystemBackdropType(), types.Backdrop.tabbed.dwmSystemBackdropType());
+test "Backdrop: Windows materials and aliases map to DWM values" {
+    try testing.expectEqual(null, backdrop.dwmSystemBackdropType(.none));
+    try testing.expectEqual(@as(?u32, 2), backdrop.dwmSystemBackdropType(.mica));
+    try testing.expectEqual(@as(?u32, 2), backdrop.dwmSystemBackdropType(.auto));
+    try testing.expectEqual(@as(?u32, 3), backdrop.dwmSystemBackdropType(.acrylic));
+    try testing.expectEqual(@as(?u32, 3), backdrop.dwmSystemBackdropType(.blur));
+    try testing.expectEqual(@as(?u32, 4), backdrop.dwmSystemBackdropType(.mica_alt));
+    try testing.expectEqual(@as(?u32, 4), backdrop.dwmSystemBackdropType(.tabbed));
 }
 
 test "Backdrop: only a material is one" {
     try testing.expect(!types.Backdrop.none.isMaterial());
     for ([_]types.Backdrop{ .mica, .acrylic, .mica_alt, .tabbed }) |b| try testing.expect(b.isMaterial());
+}
+
+test "Backdrop: resolve aliases before version fallback and ignore foreign names" {
+    try testing.expectEqual(types.Backdrop.mica, backdrop.effectiveAt(22621, .auto));
+    try testing.expectEqual(types.Backdrop.acrylic, backdrop.effectiveAt(22621, .blur));
+    try testing.expectEqual(types.Backdrop.mica, backdrop.effectiveAt(22000, .blur));
+    try testing.expectEqual(types.Backdrop.none, backdrop.effectiveAt(19045, .auto));
+    try testing.expect(backdrop.supportedAt(22000, .auto));
+    try testing.expect(!backdrop.supportedAt(22000, .blur));
+    try testing.expect(backdrop.supportedAt(22621, .blur));
+    for ([_]types.Backdrop{ .vibrancy, .liquid_glass, .background_effect }) |b| {
+        try testing.expectEqual(types.Backdrop.none, backdrop.effectiveAt(22621, b));
+        try testing.expect(!backdrop.supportedAt(22621, b));
+        try testing.expectEqual(null, backdrop.dwmSystemBackdropType(b));
+    }
 }
 
 test "effective: what a build can draw, and what it falls back to" {
