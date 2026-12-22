@@ -54,6 +54,8 @@ const Fixture = struct {
     /// BindShortcuts calls seen, and one never replied to (`hang`).
     binds: usize = 0,
     held: ?*anyopaque = null,
+    /// Set as a BindShortcuts arrives, so before its reply is read.
+    quit_on_bind: ?*bool = null,
 
     fn sessionPath(f: *const Fixture) []const u8 {
         return f.session[0..f.session_len];
@@ -110,7 +112,10 @@ fn onMethod(_: ?*anyopaque, sender: [*:0]const u8, _: [*:0]const u8, _: [*:0]con
     const m = std.mem.span(member);
     const options = gio.child(params, if (std.mem.eql(u8, m, "CreateSession")) 0 else 3);
     defer gio.unref(options);
-    if (std.mem.eql(u8, m, "BindShortcuts")) f.binds += 1;
+    if (std.mem.eql(u8, m, "BindShortcuts")) {
+        f.binds += 1;
+        if (f.quit_on_bind) |flag| flag.* = true;
+    }
     if (f.mode == .hang and std.mem.eql(u8, m, "BindShortcuts")) {
         f.held = invocation;
         return;
@@ -224,7 +229,12 @@ fn stopFixture(f: *Fixture) void {
     if (f.reg != 0) _ = gio.api.g_dbus_connection_unregister_object(f.conn, f.reg);
     if (f.info) |i| gio.api.g_dbus_node_info_unref(i);
     if (f.conn) |c| {
-        gio.api.g_dbus_connection_call(c, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName", gio.api.g_variant_new("(s)", test_name.ptr), null, gio.no_flags, gio.timeout_ms, null, null, null);
+        // Waited for: the client's calls come back on this same connection,
+        // and the bus answers in order, so by then none is on its way. GDBus
+        // crashes on a call that arrives as the connection's last user goes.
+        var err: ?*anyopaque = null;
+        gio.unref(gio.api.g_dbus_connection_call_sync(c, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName", gio.api.g_variant_new("(s)", test_name.ptr), null, gio.no_flags, gio.timeout_ms, null, &err));
+        if (err) |e| gio.api.g_error_free(e);
         gio.api.g_object_unref(c);
     }
     f.* = .{};
@@ -458,6 +468,19 @@ test "the GlobalShortcuts portal: a quit ends the wait for the dialog and for th
         }
     }.done);
     try std.testing.expectEqual(@as(usize, 1), f.request_closes);
+
+    // The dialog open, the reply that says so not read yet: the call is
+    // cancelled, and the request is closed all the same.
+    quitting = false;
+    f.quit_on_bind = &quitting;
+    try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
+    f.quit_on_bind = null;
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.request_closes >= 2;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 2), f.request_closes);
 
     // The method itself unanswered: the call is cancelled, and finishes first.
     quitting = false;

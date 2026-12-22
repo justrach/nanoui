@@ -243,7 +243,11 @@ pub const Client = struct {
             if (!cancelled) std.log.scoped(.nanoui).warn("global shortcut portal {s}: {s}", .{ method, std.mem.span(ge.message) });
             gio.api.g_error_free(e);
             gio.unref(wait.results);
-            return if (cancelled) error.ShortcutUnavailable else error.GlobalShortcutsUnsupported;
+            if (!cancelled) return error.GlobalShortcutsUnsupported;
+            // The quit came before the reply was read, not before the portal
+            // was asked: its dialog may be open already.
+            closeAt(conn, path, request_iface);
+            return error.ShortcutUnavailable;
         }
         gio.unref(c.reply);
         var timer: Timer = .{};
