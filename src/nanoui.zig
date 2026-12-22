@@ -329,6 +329,7 @@ test {
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
             _ = @import("windows/tests_webview2_security.zig");
+            _ = @import("windows/tests_webview2_request.zig");
             _ = @import("windows/tests_webview2_download.zig");
             _ = @import("windows/tests_webview2_download_unit.zig");
             _ = @import("windows/tests_webview2_drop.zig");

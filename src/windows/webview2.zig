@@ -415,6 +415,11 @@ pub const NavigationStartingArgs = struct {
     pub fn setCancel(a: *Com, cancel: BOOL) HRESULT {
         return a.slot(*const fn (*Com, BOOL) callconv(.winapi) HRESULT, 8)(a, cancel);
     }
+
+    /// The same for a navigation's redirects and its completion.
+    pub fn navigationId(a: *Com, out: *u64) HRESULT {
+        return a.slot(*const fn (*Com, *u64) callconv(.winapi) HRESULT, 9)(a, out);
+    }
 };
 
 /// `ICoreWebView2NewWindowRequestedEventArgs`:
@@ -438,6 +443,10 @@ pub const NavigationCompletedArgs = struct {
 
     pub fn webErrorStatus(a: *Com, out: *u32) HRESULT {
         return a.slot(*const fn (*Com, *u32) callconv(.winapi) HRESULT, 4)(a, out);
+    }
+
+    pub fn navigationId(a: *Com, out: *u64) HRESULT {
+        return a.slot(*const fn (*Com, *u64) callconv(.winapi) HRESULT, 5)(a, out);
     }
 };
 

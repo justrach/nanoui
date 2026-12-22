@@ -182,6 +182,7 @@ pub const NavigationStarting = struct {
                 if (p.downloads.items.items.len != 0) p.downloads.cancelAll();
                 if (p.drop_host) |d| d.onNavigate();
                 p.invalidateFileDragGesture();
+                nav.onNewNavigation(p, a);
             }
             if (p.queue.dead) {
                 _ = wv.NavigationStartingArgs.setCancel(a, 1);

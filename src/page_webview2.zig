@@ -70,6 +70,8 @@ pub const Page = struct {
     file_drag: file_drag.Host = .{},
     pending_req: page_request.PendingState = .{},
     scope: page_request.ActiveScope = .{},
+    /// The latest navigation to start since `scope` was set: its own.
+    scope_nav: ?u64 = null,
     /// An opted-in backend policy could not be installed.
     filter_blocked: bool = false,
     /// Docked in a native-UI window (`Window.dockPage`): placed by the app
