@@ -113,8 +113,8 @@ fn keyUp(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void {
     const ign = objc.fromNSString(objc.msg(?objc.Object, event, "charactersIgnoringModifiers", .{}));
     if (ign.len == 0) return;
     const cp = std.unicode.utf8Decode(ign[0..@min(ign.len, cf.seqLen(ign[0]))]) catch return;
-    const key = shortcutKey(event, code, cp, in);
-    in.queueKeyUp(s.gpa, .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift });
+    const key = shortcutKey(event, code, cp, in.shift);
+    in.queueKeyUp(s.gpa, .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift, .digit = keys.printedDigit(code, key) });
     if (s.in_frame) s.requestFrame() else s.frame();
 }
 
@@ -134,13 +134,8 @@ fn performKeyEquivalent(obj: objc.Object, _: objc.SEL, event: objc.Object) callc
 
 /// The key a shortcut names for this event: the character without
 /// modifiers (Shift+1 is '1' with Shift, not '!'), ASCII lowered;
-/// function keys as AppKit's code points. A Command, Control or Option
-/// chord on the digit row names the digit (`keys.chordKey`).
-pub fn shortcutKey(event: objc.Object, code: u16, ignoring: u21, in: *const input.Input) u21 {
-    return keys.chordKey(code, layoutKey(event, code, ignoring, in.shift), in.cmd or in.ctrl or in.alt);
-}
-
-fn layoutKey(event: objc.Object, code: u16, ignoring: u21, shift: bool) u21 {
+/// function keys as AppKit's code points.
+pub fn shortcutKey(event: objc.Object, code: u16, ignoring: u21, shift: bool) u21 {
     const key = input.Shortcut.keyOf(ignoring);
     // Shift is the one modifier `charactersIgnoringModifiers` keeps.
     if (!shift or ignoring >= 0xF700 or ignoring == 0x19 or ignoring < 0x20) return key;
@@ -177,7 +172,7 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
     const ign = objc.fromNSString(objc.msg(?objc.Object, event, "charactersIgnoringModifiers", .{}));
     if (ign.len > 0) {
         const cp = std.unicode.utf8Decode(ign[0..@min(ign.len, cf.seqLen(ign[0]))]) catch 0;
-        const key = shortcutKey(event, code, cp, in);
+        const key = shortcutKey(event, code, cp, in.shift);
         // A custom editor can take paging on key-down before AppKit
         // interprets the event as a text command.
         const special = switch (key) {
@@ -188,7 +183,7 @@ pub fn deliver(s: *Surface, event: objc.Object) void {
         // Option too: a text field with Emacs's keys takes ⌥B, ⌥F, ⌥D.
         if (in.cmd or (!composing and (in.ctrl or in.alt or special or no_field))) {
             s.ctx.shortcut_taken = false;
-            in.shortcut = .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift };
+            in.shortcut = .{ .key = key, .cmd = in.cmd, .ctrl = in.ctrl, .alt = in.alt, .shift = in.shift, .digit = keys.printedDigit(code, key) };
             s.frame();
             if (!Surface.alive(tok)) return;
             in.shortcut = null;

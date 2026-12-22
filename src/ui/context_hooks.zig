@@ -370,7 +370,7 @@ fn keyActivate(c: *Context) bool {
 pub fn shortcut(c: *Context, want_in: ctx_mod.Shortcut) bool {
     const want = want_in.native();
     const s = (c.input.shortcut orelse return false).native();
-    if (s.key != want.key or s.cmd != want.cmd or s.ctrl != want.ctrl or s.alt != want.alt or s.shift != want.shift) return false;
+    if ((s.key != want.key and (s.digit == 0 or s.digit != want.key)) or s.cmd != want.cmd or s.ctrl != want.ctrl or s.alt != want.alt or s.shift != want.shift) return false;
     c.shortcut_taken = true;
     c.changed = true;
     c.input.shortcut = null;

@@ -1,6 +1,7 @@
 //! macOS hidden-window tests verifying unclaimed AppKit key-down delivery
 //! (Page Up / Page Down, Shift/Option modifiers, repeat, no key-up action)
-//! and IME/command exclusion while a text field holds focus.
+//! and IME/command exclusion while a text field holds focus, and how a
+//! shortcut names a digit-row key on a layout without digits there.
 const std = @import("std");
 const testing = std.testing;
 const objc = @import("objc.zig");
@@ -156,17 +157,19 @@ test "recognized AppKit editing commands and IME composition still return handle
     try testing.expectEqual(@as(usize, 0), state.raw_fallthrough);
 }
 
-test "an Option or Command chord on a digit key names the digit on a layout without digits there" {
+test "a digit-row key offers the digit printed on it beside the character its layout types" {
     const View = struct {
         text: ui.TextBuffer = .{},
         keys: [4]?input.Shortcut = .{ null, null, null, null },
         count: usize = 0,
+        first: u32 = 0,
 
         fn render(v: *@This(), c: *ui.Context) void {
             if (c.input.shortcut) |s| {
                 if (v.count < v.keys.len) v.keys[v.count] = s;
                 v.count += 1;
             }
+            if (c.shortcut(.{ .key = '1', .alt = true })) v.first += 1;
             _ = ui.textField(c, &v.text, .{});
         }
     };
@@ -178,33 +181,38 @@ test "an Option or Command chord on a digit key names the digit on a layout with
     defer state.text.deinit();
     state.text.set("ab");
     state.text.focus();
-    const w = try app.newWindow(.{ .title = "chord digits", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
+    const w = try app.newWindow(.{ .title = "digit row", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
     const surface = w.surface.?;
     surface.frame();
     state.count = 0;
 
-    // AZERTY: the 1 key (code 18) types `&` unshifted, and Option+1 a
-    // layout symbol. The chord still names '1'.
+    // AZERTY: the 1 key (code 18) types `&` unshifted. Option+1 is `&`
+    // with the digit '1', and takes the view's Option+1.
     objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 18, alt_flag, "\u{F8FF}", "&", objc.NO)});
-    // Swedish: Option+2 (code 19) types `@`; the key is '2'.
+    // Its 6 key (code 22) types `-`: Command+- stays `-`, the digit '6' beside it.
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 22, command_flag, "-", "-", objc.NO)});
+    // Swedish: Option+2 (code 19) types `@`, its key is '2': no second key.
     objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 19, alt_flag, "@", "2", objc.NO)});
-    // Command+1 on AZERTY is '1' too.
-    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 18, command_flag, "&", "&", objc.NO)});
     try testing.expectEqual(@as(usize, 3), state.count);
-    try testing.expectEqual(@as(u21, '1'), state.keys[0].?.key);
+    try testing.expectEqual(@as(u21, '&'), state.keys[0].?.key);
+    try testing.expectEqual(@as(u21, '1'), state.keys[0].?.digit);
     try testing.expect(state.keys[0].?.alt);
-    try testing.expectEqual(@as(u21, '2'), state.keys[1].?.key);
-    try testing.expect(state.keys[1].?.alt);
-    try testing.expectEqual(@as(u21, '1'), state.keys[2].?.key);
-    try testing.expect(state.keys[2].?.cmd);
+    try testing.expectEqual(@as(u32, 1), state.first);
+    try testing.expectEqual(@as(u21, '-'), state.keys[1].?.key);
+    try testing.expectEqual(@as(u21, '6'), state.keys[1].?.digit);
+    try testing.expect(state.keys[1].?.cmd);
+    try testing.expectEqual(@as(u21, '2'), state.keys[2].?.key);
+    try testing.expectEqual(@as(u21, 0), state.keys[2].?.digit);
 }
 
-test "a key without a chord keeps the character its layout types" {
+test "a digit-row key is named alike going down and up, whatever modifiers change between" {
     const View = struct {
-        key: ?u21 = null,
+        down: ?input.Shortcut = null,
+        up: ?input.Shortcut = null,
 
         fn render(v: *@This(), c: *ui.Context) void {
-            if (c.input.shortcut) |s| v.key = s.key;
+            if (c.input.shortcut) |s| v.down = s;
+            if (c.input.key_up) |u| v.up = u;
         }
     };
     const pool = objc.Pool.push();
@@ -212,12 +220,15 @@ test "a key without a chord keeps the character its layout types" {
     const app = try makeApp(testing.allocator);
     defer freeApp(app);
     var state: View = .{};
-    const w = try app.newWindow(.{ .title = "plain digit key", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
+    const w = try app.newWindow(.{ .title = "digit up", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
     const surface = w.surface.?;
     surface.frame();
 
-    // With no text field, a bare press is offered as a key binding: the
-    // AZERTY 1 key stays `&`.
-    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 18, 0, "&", "&", objc.NO)});
-    try testing.expectEqual(@as(?u21, '&'), state.key);
+    // AZERTY: Option+1 goes down, Option is let go, then the 1 key.
+    objc.msg(void, surface.nsview, "keyDown:", .{keyEventOf(10, 18, alt_flag, "\u{F8FF}", "&", objc.NO)});
+    objc.msg(void, surface.nsview, "keyUp:", .{keyEventOf(11, 18, 0, "&", "&", objc.NO)});
+    try testing.expectEqual(@as(u21, '&'), state.down.?.key);
+    try testing.expectEqual(@as(u21, '&'), state.up.?.key);
+    try testing.expectEqual(@as(u21, '1'), state.up.?.digit);
+    try testing.expect(!state.up.?.alt);
 }

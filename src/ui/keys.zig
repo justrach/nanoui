@@ -98,16 +98,12 @@ pub fn ansiChar(code: u16) u21 {
     };
 }
 
-/// The key a Command, Control or Option chord (`chord`) on Mac virtual
-/// key `code` names, given the key its layout types there (`key`). Some
-/// layouts type other characters on the digit row without Shift (AZERTY's
-/// `&` on 1, Czech's `+`); a chord there names the digit, so ⌥1 and ⌘1
-/// work on every layout. Letters and other keys keep the layout's
-/// character, as Command shortcuts do on AZERTY and Dvorak.
-pub fn chordKey(code: u16, key: u21, chord: bool) u21 {
-    if (!chord or (key >= '0' and key <= '9')) return key;
+/// The digit printed on Mac virtual key `code`, where its layout types
+/// something else there (`key`, unshifted): AZERTY's `&` on the 1 key,
+/// Czech's `+`. 0 off the digit row and where the layout types the digit.
+pub fn printedDigit(code: u16, key: u21) u21 {
     const ansi = ansiChar(code);
-    return if (ansi >= '0' and ansi <= '9') ansi else key;
+    return if (ansi >= '0' and ansi <= '9' and key != ansi) ansi else 0;
 }
 
 test "shifted punctuation names its key" {
@@ -116,16 +112,15 @@ test "shifted punctuation names its key" {
     try std.testing.expectEqual(@as(u21, '1'), ansiChar(18));
 }
 
-test "a chord on a digit key names the digit whatever the layout types there" {
-    // AZERTY's 1 key types `&` and Czech's types `+` without Shift.
-    try std.testing.expectEqual(@as(u21, '1'), chordKey(18, '&', true));
-    try std.testing.expectEqual(@as(u21, '2'), chordKey(19, '+', true));
-    // A layout with digits there keeps them, as does a key off the digit row.
-    try std.testing.expectEqual(@as(u21, '2'), chordKey(19, '2', true));
-    try std.testing.expectEqual(@as(u21, 'q'), chordKey(0, 'q', true));
-    try std.testing.expectEqual(@as(u21, '-'), chordKey(27, '-', true));
-    // Without Command, Control or Option the key is what the layout types.
-    try std.testing.expectEqual(@as(u21, '&'), chordKey(18, '&', false));
+test "a digit-row key names the digit printed on it where its layout types something else" {
+    // AZERTY's 1 key types `&`, Czech's 1 key `+` and its 2 key `ě`.
+    try std.testing.expectEqual(@as(u21, '1'), printedDigit(18, '&'));
+    try std.testing.expectEqual(@as(u21, '1'), printedDigit(18, '+'));
+    try std.testing.expectEqual(@as(u21, '2'), printedDigit(19, 0x11B));
+    // A layout with digits there, and keys off the digit row, have none.
+    try std.testing.expectEqual(@as(u21, 0), printedDigit(19, '2'));
+    try std.testing.expectEqual(@as(u21, 0), printedDigit(0, 'q'));
+    try std.testing.expectEqual(@as(u21, 0), printedDigit(27, '-'));
 }
 
 test "labels" {
