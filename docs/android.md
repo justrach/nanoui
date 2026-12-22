@@ -51,6 +51,28 @@ fits Android: nanoui translates the one and asks Android's resolver instead.
 
 Not yet: pages, TalkBack accessibility, more than three buttons in a message, and predictive Back's animation. See the [Android roadmap](roadmap.md#android) and [benchmarks](benchmarks.md#android).
 
+## Launch background
+
+From Android 12, a cold launch shows a splash screen: the launcher icon on
+the window's background, then that background until the app's first frame.
+Without one of the app's, the color is the system theme's (near black in
+dark mode, near white in light). An app gives its own, light and dark, as
+`ui.Color.hex` takes them:
+
+```zig
+const apk = android.apk(b, lib, .{
+    .name = "Notes",
+    .id = "com.example.notes",
+    .launch_background = .{ .light = 0xf5f5f7, .dark = 0x1c1c1e },
+});
+```
+
+Those are nanoui's own theme's backgrounds. The window keeps the color the
+app launched with when dark mode changes while it runs (the app handles
+`uiMode` itself); nanoui's surface covers it. The splash screen shows the
+adaptive icon in the launcher's mask; a bitmap `icon` alone is shrunk
+inside a plain shape of Android's.
+
 ## App activity
 
 Set `App.Options.on_activity = .{ .ctx = &state, .func = activityChanged }`

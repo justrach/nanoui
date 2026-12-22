@@ -17,6 +17,10 @@ pub const Shortcut = struct {
     ctrl: bool = false,
     alt: bool = false,
     shift: bool = false,
+    /// The digit printed on the key, where its layout types something else
+    /// there (AZERTY's `&` on the 1 key); 0 otherwise. `Context.shortcut`
+    /// takes a binding for either, so Option+1 and Command+- both work.
+    digit: u21 = 0,
 
     pub const up: u21 = 0xF700;
     pub const down: u21 = 0xF701;
