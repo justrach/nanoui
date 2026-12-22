@@ -13,6 +13,7 @@
 //! newest), the target API's platform in it, and needs Java for apksigner
 //! and keytool.
 const std = @import("std");
+const theme = @import("theme.zig");
 
 pub const Options = struct {
     /// The name under the icon ("Gallery").
@@ -28,6 +29,10 @@ pub const Options = struct {
     icon: ?std.Build.LazyPath = null,
     /// An optional layered launcher icon on API 26 and newer.
     adaptive_icon: ?AdaptiveIcon = null,
+    /// The window's color from launch to the app's first frame: Android
+    /// 12's splash screen around the icon, then the window behind the app's
+    /// surface. The system theme's (near black or near white) when null.
+    launch_background: ?LaunchBackground = null,
     /// What the app may do. nanoui.http needs the network.
     permissions: []const []const u8 = &.{"android.permission.INTERNET"},
     /// The Android the app is made for (its behaviors), whose platform
@@ -45,6 +50,14 @@ pub const AdaptiveIcon = struct {
     background: std.Build.LazyPath,
     /// Optional PNG alpha mask for themed launchers on API 33 and newer.
     monochrome: ?std.Build.LazyPath = null,
+};
+
+/// Colors as `ui.Color.hex` takes them (0xRRGGBB): an app gives its
+/// theme's background, as `.{ .light = 0xf5f5f7, .dark = 0x1c1c1e }` for
+/// nanoui's own.
+pub const LaunchBackground = struct {
+    light: u24,
+    dark: u24,
 };
 
 pub const Keystore = struct {
@@ -293,7 +306,11 @@ pub fn apk(b: *std.Build, lib: *std.Build.Step.Compile, opts: Options) std.Build
     // The manifest and the theme, compiled and linked by aapt2.
     const files = b.addWriteFiles();
     const manifest = files.add("AndroidManifest.xml", manifestXml(b, lib.name, target, opts));
-    _ = files.add("res/values/themes.xml", themes);
+    _ = files.add("res/values/themes.xml", theme.themeXml(opts.launch_background != null));
+    if (opts.launch_background) |colors| {
+        _ = files.add("res/values/launch_background.xml", theme.launchBackgroundXml(b.allocator, colors.light));
+        _ = files.add("res/values-night/launch_background.xml", theme.launchBackgroundXml(b.allocator, colors.dark));
+    }
     if (opts.icon) |icon| _ = files.addCopyFile(icon, "res/mipmap/icon.png");
     if (opts.adaptive_icon) |icon| {
         _ = files.addCopyFile(icon.foreground, "res/drawable-nodpi/icon_foreground.png");
@@ -387,22 +404,6 @@ fn failed(b: *std.Build, lib: *std.Build.Step.Compile, why: []const u8) std.Buil
     lib.step.dependOn(&fail.step);
     return lib.getEmittedBin();
 }
-
-/// A full-screen theme of the system's, light or dark with it, which
-/// AlertDialogs follow too; bars see-through over the app's view.
-const themes =
-    \\<?xml version="1.0" encoding="utf-8"?>
-    \\<resources>
-    \\  <style name="NanoUI" parent="@android:style/Theme.DeviceDefault.DayNight">
-    \\    <item name="android:windowActionBar">false</item>
-    \\    <item name="android:windowNoTitle">true</item>
-    \\    <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
-    \\    <item name="android:statusBarColor">@android:color/transparent</item>
-    \\    <item name="android:navigationBarColor">@android:color/transparent</item>
-    \\  </style>
-    \\</resources>
-    \\
-;
 
 fn adaptiveIconXml(comptime has_monochrome: bool) []const u8 {
     return

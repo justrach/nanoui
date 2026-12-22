@@ -178,7 +178,7 @@ src/kit/              nanoui.kit: components after GPUI Kit (buttons, overlays, 
                       menu.zig: submenus; safe_triangle.zig: aim prediction (on by default)
 tools/*.Dockerfile    Linux (GTK, Xvfb) and Windows (Wine) test images
 tools/ios/            app bundles (bundle.zig, finish.sh, check-bundle.sh), the Simulator (sim.sh), Zig's lib fixed (zig-lib.sh)
-tools/android/        APKs (apk.zig: the SDK, the manifest, aapt2, pack.zig, apksigner), run.sh, emulator.sh
+tools/android/        APKs (apk.zig: the SDK, the manifest and theme.zig's theme, aapt2, pack.zig, apksigner), run.sh, emulator.sh
 examples/             hello (webview), counter and gallery (native UI), menu (safe triangle), browser (local and remote pages)
 hillclimb/            headless benchmarks against mygo (its own package)
 apps/nanoterm/        the first app: a Warp-like terminal with ACP agents
@@ -219,7 +219,7 @@ sh tools/android/emulator.sh   # an Android emulator without a window (stop: sh 
 zig build run-gallery -Dtarget=aarch64-linux-android   # the gallery on it (or a phone), its log here
 zig build test-bin -Dtarget=aarch64-linux-android --prefix zig-out/android-tests   # the tests for a device:
 adb push zig-out/android-tests/bin/nanoui-tests /data/local/tmp && adb shell /data/local/tmp/nanoui-tests
-zig build test-tools      # the Android build tools' own tests (zip writing, the manifest)
+zig build test-tools      # the Android build tools' own tests (zip writing, the manifest, the theme)
 sh tools/version.sh 0.2.1 # set the version; commit, push tag v0.2.1 to release
 cd hillclimb && zig build run -- --label "change"   # climb: compare with mygo and history
 cd apps/nanomon && zig build test --fork=../..     # an app (a submodule) against this nanoui, not its pinned one

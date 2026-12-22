@@ -324,9 +324,9 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "nanoui", .module = nanoui }},
     }) });
     b.step("test-headless", "Run an offscreen client against the public NanoUI module").dependOn(&b.addRunArtifact(headless_test).step);
-    // The Android tools' own tests (zip writing, versions, the manifest), on this machine.
+    // The Android tools' own tests (zip writing, versions, the manifest, the theme), on this machine.
     const tools_step = b.step("test-tools", "Test the Android build tools");
-    for ([_][]const u8{ "tools/android/pack.zig", "tools/android/apk.zig" }) |path| {
+    for ([_][]const u8{ "tools/android/pack.zig", "tools/android/apk.zig", "tools/android/theme.zig" }) |path| {
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(path), .target = b.graph.host }) });
         tools_step.dependOn(&b.addRunArtifact(t).step);
     }
