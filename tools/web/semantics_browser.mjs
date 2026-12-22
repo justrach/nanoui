@@ -28,8 +28,13 @@ export async function checkSemantics(browser, url, errors) {
         layer.publish(JSON.stringify({ items: [field], focus: field }));
         const node = layer.editorAt(1, 1);
         node.dispatchEvent(new CompositionEvent('compositionstart'));
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: '你', isComposing: true }));
         node.dispatchEvent(new CompositionEvent('compositionend', { data: '你' }));
-        node.dispatchEvent(new InputEvent('input', { inputType: 'insertFromComposition', data: '你' }));
+        // Chromium normalizes insertFromComposition to an empty inputType.
+        // Model the extra input event from engines that report it after compositionend.
+        const commit = new InputEvent('input', { data: '你' });
+        Object.defineProperty(commit, 'inputType', { value: 'insertFromComposition' });
+        node.dispatchEvent(commit);
         node.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'x' }));
       }
       layer.destroy();
