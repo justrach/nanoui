@@ -98,10 +98,34 @@ pub fn ansiChar(code: u16) u21 {
     };
 }
 
+/// The key a Command, Control or Option chord (`chord`) on Mac virtual
+/// key `code` names, given the key its layout types there (`key`). Some
+/// layouts type other characters on the digit row without Shift (AZERTY's
+/// `&` on 1, Czech's `+`); a chord there names the digit, so ⌥1 and ⌘1
+/// work on every layout. Letters and other keys keep the layout's
+/// character, as Command shortcuts do on AZERTY and Dvorak.
+pub fn chordKey(code: u16, key: u21, chord: bool) u21 {
+    if (!chord or (key >= '0' and key <= '9')) return key;
+    const ansi = ansiChar(code);
+    return if (ansi >= '0' and ansi <= '9') ansi else key;
+}
+
 test "shifted punctuation names its key" {
     try std.testing.expectEqual(@as(?u21, '1'), unshiftedUs('!'));
     try std.testing.expectEqual(@as(?u21, null), unshiftedUs('a'));
     try std.testing.expectEqual(@as(u21, '1'), ansiChar(18));
+}
+
+test "a chord on a digit key names the digit whatever the layout types there" {
+    // AZERTY's 1 key types `&` and Czech's types `+` without Shift.
+    try std.testing.expectEqual(@as(u21, '1'), chordKey(18, '&', true));
+    try std.testing.expectEqual(@as(u21, '2'), chordKey(19, '+', true));
+    // A layout with digits there keeps them, as does a key off the digit row.
+    try std.testing.expectEqual(@as(u21, '2'), chordKey(19, '2', true));
+    try std.testing.expectEqual(@as(u21, 'q'), chordKey(0, 'q', true));
+    try std.testing.expectEqual(@as(u21, '-'), chordKey(27, '-', true));
+    // Without Command, Control or Option the key is what the layout types.
+    try std.testing.expectEqual(@as(u21, '&'), chordKey(18, '&', false));
 }
 
 test "labels" {
