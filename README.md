@@ -368,7 +368,7 @@ Android's SDK and NDK). On a Mac, `zig build -Dtarget=x86_64-linux-gnu` or
 
 The CPU renderer matches the Metal one pixel for pixel, and a test compares
 them; others compare the OpenGL renderer with the CPU one, with OpenGL 3.3
-and with OpenGL ES 3, in a context without a window. On Linux, OpenGL is
+and with OpenGL ES 3, in a context without a window. On Linux, [OpenGL](docs/desktop-parity.md#linux-renderers) is
 required for native UI: when GTK cannot create a context, the window closes
 instead of falling back to the CPU. `NANOUI_RENDERER=cpu` asks for the CPU
 renderer explicitly (a shaped window uses it too, to read its shape).

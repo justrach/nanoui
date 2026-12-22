@@ -183,6 +183,17 @@ Automation on the window's UI thread (`UseComThreading | ServerSideProvider`):
   disabled or element-not-available statuses if the element is disabled,
   removed, or its window has closed.
 
+## Linux renderers
+
+Native views use OpenGL by default. Set `NANOUI_RENDERER=cpu` to draw
+them on the CPU. GTK 4 also chooses a process-wide renderer for compositing.
+
+When a native view starts GTK 4, nanoui defaults to `GSK_RENDERER=gl` and
+`GDK_DISABLE=vulkan` for OpenGL, or `cairo` and `gl,vulkan` for CPU rendering.
+Setting `GSK_RENDERER` before launch skips both process-wide defaults.
+An existing `GDK_DISABLE` is always preserved.
+When a WebView starts GTK, nanoui leaves the choice to GTK.
+
 ## Widget-style windows on Linux
 
 An overlay (a voice assistant's bubble, a clean feed on a second display)
