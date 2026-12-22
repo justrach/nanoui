@@ -47,8 +47,8 @@ records whether the behavior actually works.
 | `App.registerGlobalShortcut` | yes | stub | yes | yes | stub | n/a | iOS and Android have no such API |
 | the host's spell checker marks focused text | yes | no | no | no | no | no | only macOS's checker is wired |
 | `Options.ignores_mouse` lets clicks through | yes | n/a | yes | no | n/a | n/a | Windows is not wired yet |
-| `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface |
-| `Options.all_spaces` shows it on every workspace | yes | n/a | yes | no | n/a | n/a | Windows has no public call; Wayland: only as a layer surface |
+| `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface, or on XWayland |
+| `Options.all_spaces` shows it on every workspace | yes | n/a | yes | no | n/a | n/a | Windows has no public call; Wayland: only as a layer surface, or on XWayland |
 | the Edit menu's Undo and Redo show `Context.offerUndo` | yes | no | no | no | no | n/a | nanoui builds no menu bar there; Ctrl+Z and Ctrl+Shift+Z reach the view either way |
 
 Linux and Windows hand `on_open_urls` the command line's arguments that

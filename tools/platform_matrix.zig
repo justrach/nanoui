@@ -301,7 +301,7 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Options.always_on_top keeps the window above others",
-        .why = "Wayland: only as a layer surface; xdg-shell has no such request",
+        .why = "Wayland: only as a layer surface, or on XWayland; xdg-shell has no such request",
         .macos = .yes,
         .linux = .yes,
         .windows = .yes,
@@ -314,7 +314,7 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Options.all_spaces shows it on every workspace",
-        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface",
+        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface, or on XWayland",
         .macos = .yes,
         .linux = .yes,
         .windows = .no,

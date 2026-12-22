@@ -268,6 +268,7 @@ test {
     // Linux widget-style windows (above, every workspace, click-through):
     // what each toolkit and session is asked, platform-free.
     _ = @import("linux/widget_model.zig");
+    _ = @import("linux/place_model.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
     _ = @import("android/ui_jobs.zig");
@@ -365,6 +366,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
         // Above, every desktop, click-through: read back from the X server.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_place.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/load_order.zig");
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");

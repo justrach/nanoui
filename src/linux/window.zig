@@ -4,6 +4,7 @@
 //! are GTK 3's.
 const std = @import("std");
 const gtk = @import("gtk.zig");
+const x11 = @import("x11.zig");
 const titlebar = @import("titlebar.zig");
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
@@ -12,6 +13,7 @@ const page_request = @import("../page_request.zig");
 const window_types = @import("../window_types.zig");
 const ui = @import("../ui/ui.zig");
 const window_widget = @import("window_widget.zig");
+const widget_place = @import("widget_place.zig");
 const widget_model = @import("widget_model.zig");
 
 pub const Asset = window_types.Asset;
@@ -92,6 +94,7 @@ pub const Window = struct {
         // is loaded (`gtk.layerShellLib`), so say it before GTK comes up. An
         // overlay may become one on Wayland (`widget_model.wantsLayer`).
         if (options.layer_shell != null or widget_model.wantsLayer(.of(options))) gtk.wants_layer_shell = true;
+        if (widget_model.wantsLayer(.of(options))) @import("layer_probe.zig").overlay = true;
         try app.startGtk(page_options != null);
         if (!app.gui) return self;
         const win = if (gtk.v4) gtk.v4api.gtk_window_new() else gtk.v3.gtk_window_new(0);
@@ -173,8 +176,14 @@ pub const Window = struct {
             return false;
         }
         const l = &gtk.layer_shell;
-        if (l.gtk_layer_is_supported() == 0) {
+        // Asked on X11, the library complains, as a critical warning.
+        if (x11.isX11() or l.gtk_layer_is_supported() == 0) {
             if (!quiet) std.log.warn("nanoui: no layer-shell protocol on this session (Wayland only); this window is ordinary", .{});
+            return false;
+        }
+        // The library says yes even where GTK never calls it.
+        if (!gtk.layer_shell_ahead) {
+            if (!quiet) std.log.warn("nanoui: GTK was loaded before gtk4-layer-shell, so this window is ordinary: call App.wantLayerShell before a timer or a watch, and start an app whose first window is a page with LD_PRELOAD=libgtk4-layer-shell.so.0", .{});
             return false;
         }
         const n = @min(ls.namespace.len, self.layer_namespace.len - 1);
@@ -209,6 +218,9 @@ pub const Window = struct {
 
     fn onCloseRequest(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) c_int {
         const self: *Window = @ptrCast(@alignCast(data));
+        // Before the app is asked: it may close the window itself, and under
+        // GTK 3 that frees it at once.
+        widget_place.keep(self);
         return @intFromBool(!self.canClose());
     }
 
@@ -276,6 +288,7 @@ pub const Window = struct {
     /// Final App teardown has already resolved pending close decisions.
     pub fn destroyNow(self: *Window) void {
         self.cancelFileChooser();
+        widget_place.keep(self);
         // Destroying it calls `finish`, which frees it.
         if (self.gtkwindow) |win| {
             if (gtk.v4) gtk.v4api.gtk_window_destroy(win) else gtk.v3.gtk_widget_destroy(win);
@@ -309,6 +322,7 @@ pub const Window = struct {
             w = gtk.api.gtk_widget_get_allocated_width(win);
             h = gtk.api.gtk_widget_get_allocated_height(win);
             if (w <= 0 or h <= 0) gtk.v4api.gtk_window_get_default_size(win, &w, &h);
+            if (widget_place.where(self, win)) |at| return .{ .x = at[0], .y = at[1], .width = @floatFromInt(w), .height = @floatFromInt(h) };
         } else {
             gtk.v3.gtk_window_get_position(win, &x, &y);
             gtk.v3.gtk_window_get_size(win, &w, &h);
@@ -328,12 +342,14 @@ pub const Window = struct {
 
     pub fn setPosition(self: *Window, x: f64, y: f64) void {
         const win = self.gtkwindow orelse return;
-        if (!gtk.v4) gtk.v3.gtk_window_move(win, @intFromFloat(x), @intFromFloat(y));
+        if (gtk.v4) return widget_place.ask(self, win, .{ .points = .{ x, y } });
+        gtk.v3.gtk_window_move(win, @intFromFloat(x), @intFromFloat(y));
     }
 
     pub fn center(self: *Window) void {
         const win = self.gtkwindow orelse return;
-        if (!gtk.v4) gtk.v3.gtk_window_set_position(win, 1);
+        if (gtk.v4) return widget_place.ask(self, win, .centered);
+        gtk.v3.gtk_window_set_position(win, 1);
     }
 
     /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
@@ -407,6 +423,7 @@ pub const Window = struct {
 
     pub fn hide(self: *Window) void {
         const win = self.gtkwindow orelse return;
+        widget_place.keep(self);
         gtk.api.gtk_widget_set_visible(win, 0);
     }
 

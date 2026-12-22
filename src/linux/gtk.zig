@@ -3,6 +3,7 @@
 //! libraries at build time, so Linux builds come from any machine. Each
 //! function is looked up by its name from the field of the same name.
 const std = @import("std");
+const load_order = @import("load_order.zig");
 
 pub const Widget = anyopaque;
 pub const Event = anyopaque;
@@ -57,6 +58,8 @@ pub const Api = struct {
     g_signal_handler_disconnect: *const fn (instance: *anyopaque, id: c_ulong) callconv(.c) void,
     g_memory_input_stream_new_from_data: *const fn (data: [*]const u8, len: isize, destroy: ?*anyopaque) callconv(.c) *anyopaque,
     g_slist_free: *const fn (list: ?*anyopaque) callconv(.c) void,
+    // GDK's, before GTK starts: the backends it may use, the first first.
+    gdk_set_allowed_backends: *const fn (backends: [*:0]const u8) callconv(.c) void,
     // GTK, the same in 3 and 4.
     gtk_settings_reset_property: *const fn (*anyopaque, [*:0]const u8) callconv(.c) void,
     gtk_settings_get_default: *const fn () callconv(.c) ?*anyopaque,
@@ -152,6 +155,7 @@ pub const Api3 = struct {
     gtk_window_set_position: *const fn (w: *Widget, pos: c_int) callconv(.c) void,
     gdk_window_begin_move_drag_for_device: *const fn (window: *anyopaque, device: *anyopaque, button: c_int, root_x: c_int, root_y: c_int, time: u32) callconv(.c) void,
     gtk_window_set_keep_above: *const fn (w: *Widget, on: c_int) callconv(.c) void,
+    gtk_window_set_type_hint: *const fn (w: *Widget, hint: c_int) callconv(.c) void,
     gtk_window_set_skip_taskbar_hint: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_set_skip_pager_hint: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_get_skip_taskbar_hint: *const fn (w: *Widget) callconv(.c) c_int,
@@ -280,9 +284,30 @@ var layer_shell_state: enum { unknown, loaded, missing } = .unknown;
 var layer_shell_lib: ?*anyopaque = null;
 var layer_shell_lib_tried = false;
 
+const layer_shell_name = "libgtk4-layer-shell.so.0";
+
 /// Set before GTK is first loaded, by a window that asks for one: whether
 /// gtk4-layer-shell should be loaded ahead of GTK 4.
 pub var wants_layer_shell = false;
+
+/// GTK's calls to libwayland go through gtk4-layer-shell, so a layer surface
+/// can be had: it was preloaded (`LD_PRELOAD`), linked or opened by the app,
+/// or nanoui loaded it ahead of GTK 4. Not when something had loaded GTK 4
+/// first: a page's WebKitGTK, or a timer or a watch set before the first
+/// window.
+pub var layer_shell_ahead = false;
+
+/// Whether the process finds gtk4-layer-shell's own function where it looks
+/// for libwayland's: only then is its shim called. That both are loaded says
+/// nothing: the library brings libwayland along, and one loaded for itself
+/// alone (Mesa's EGL loads it) is in nobody else's way.
+fn shimFirst(shim: *anyopaque) bool {
+    const name = "wl_proxy_marshal_array_flags";
+    const wayland = std.c.dlopen("libwayland-client.so.0", .{ .LAZY = true, .NOLOAD = true }) orelse return false;
+    defer _ = std.c.dlclose(wayland);
+    const found = std.c.dlsym(null, name) orelse return false; // RTLD_DEFAULT
+    return found == std.c.dlsym(shim, name) and found != std.c.dlsym(wayland, name);
+}
 
 /// The gtk4-layer-shell handle. Loaded into the global scope *before* GTK 4
 /// where a layer surface is wanted, and that order is the whole point:
@@ -294,7 +319,7 @@ pub var wants_layer_shell = false;
 fn layerShellLib() ?*anyopaque {
     if (!layer_shell_lib_tried) {
         layer_shell_lib_tried = true;
-        const libs = [_][*:0]const u8{ "libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so" };
+        const libs = [_][*:0]const u8{ layer_shell_name, "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so" };
         layer_shell_lib = for (libs) |name| {
             if (std.c.dlopen(name, .{ .LAZY = true, .GLOBAL = true })) |h| break h;
         } else null;
@@ -312,6 +337,10 @@ pub fn loadLayerShell() bool {
     };
     return layer_shell_state == .loaded;
 }
+
+// GdkWindowTypeHint's (GTK 3).
+pub const type_hint_normal = 0;
+pub const type_hint_utility = 5;
 
 // gtk4-layer-shell's enums.
 pub const layer_background = 0;
@@ -379,6 +408,11 @@ pub fn ready() bool {
     return display.?;
 }
 
+/// GTK has been started, or has failed to: its backend is chosen.
+pub fn started() bool {
+    return display != null;
+}
+
 /// Loads GTK and what it links (GDK, GLib, cairo): GTK 4 where it's
 /// installed, else GTK 3 (`wantsThree`, `force3`); false when neither is.
 /// Enough for GLib's timers and watches: `ready` starts it for windows.
@@ -387,7 +421,12 @@ pub fn load() bool {
     protectStartupEnvp();
     if (!wantsThree() and !force3) {
         // Ahead of GTK 4, when a layer surface is coming: see `layerShellLib`.
-        if (wants_layer_shell) _ = layerShellLib();
+        // One that is here already (preloaded, or the app's) is only made
+        // global, before GTK is.
+        const in_time = load_order.inTime(layer_shell_name, "libgtk-4.so.1");
+        if (wants_layer_shell or load_order.isLoaded(layer_shell_name)) if (layerShellLib()) |shim| {
+            layer_shell_ahead = in_time and shimFirst(shim);
+        };
         if (std.c.dlopen("libgtk-4.so.1", .{ .LAZY = true, .GLOBAL = true })) |lib| {
             if (table(Api, lib, &api) and table(Api4, lib, &v4api)) {
                 v4 = true;

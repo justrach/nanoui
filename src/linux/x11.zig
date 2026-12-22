@@ -9,6 +9,7 @@
 const std = @import("std");
 const gtk = @import("gtk.zig");
 const model = @import("widget_model.zig");
+const place_model = @import("place_model.zig");
 
 pub const Atom = c_ulong;
 pub const Xid = c_ulong;
@@ -19,6 +20,11 @@ const Xlib = struct {
     XGetWindowProperty: *const fn (dpy: *anyopaque, w: Xid, property: Atom, offset: c_long, length: c_long, delete: c_int, kind: Atom, actual_kind: *Atom, actual_format: *c_int, n: *c_ulong, bytes_after: *c_ulong, data: *?[*]u8) callconv(.c) c_int,
     XSendEvent: *const fn (dpy: *anyopaque, w: Xid, propagate: c_int, mask: c_long, event: *const Event) callconv(.c) c_int,
     XDefaultRootWindow: *const fn (dpy: *anyopaque) callconv(.c) Xid,
+    XMoveWindow: *const fn (dpy: *anyopaque, w: Xid, x: c_int, y: c_int) callconv(.c) c_int,
+    XTranslateCoordinates: *const fn (dpy: *anyopaque, from: Xid, to: Xid, x: c_int, y: c_int, to_x: *c_int, to_y: *c_int, child: *Xid) callconv(.c) c_int,
+    XQueryTree: *const fn (dpy: *anyopaque, w: Xid, top: *Xid, parent: *Xid, children: *?[*]Xid, n: *c_uint) callconv(.c) c_int,
+    XGetGeometry: *const fn (dpy: *anyopaque, w: Xid, top: *Xid, x: *c_int, y: *c_int, width: *c_uint, height: *c_uint, border: *c_uint, depth: *c_uint) callconv(.c) c_int,
+    XQueryPointer: *const fn (dpy: *anyopaque, w: Xid, top: *Xid, child: *Xid, root_x: *c_int, root_y: *c_int, x: *c_int, y: *c_int, mask: *c_uint) callconv(.c) c_int,
     XFlush: *const fn (dpy: *anyopaque) callconv(.c) c_int,
     XSetInputFocus: *const fn (dpy: *anyopaque, focus: Xid, revert_to: c_int, time: c_ulong) callconv(.c) c_int,
     XFree: *const fn (data: ?*anyopaque) callconv(.c) c_int,
@@ -133,17 +139,23 @@ pub fn propertyWindow(xevent: *const anyopaque) ?Xid {
 
 /// `xevent` (an XEvent, from GDK) changes `h`'s `WM_STATE`, which a window
 /// manager writes as it takes the window on (ICCCM) and clears as it lets
-/// it go, and the manager now holds it, shown or iconic. From then on it
-/// acts on client messages about the window; before, it drops them.
-pub fn managedBy(xevent: *const anyopaque, h: Handle) bool {
+/// it go: its hold on the window now, or null for any other event. Shown,
+/// it acts on client messages about the window; before, it drops them.
+pub fn holdNow(xevent: *const anyopaque, h: Handle) ?Handle.Hold {
     const ev: *const PropertyEvent = @ptrCast(@alignCast(xevent));
-    if (ev.kind != property_notify or ev.window != h.xid) return false;
-    const wm_state = h.atom("WM_STATE");
-    if (ev.atom != wm_state) return false;
-    var buf: [2]u64 = undefined;
-    const got = h.readCardinals("WM_STATE", wm_state, &buf) orelse return false;
-    // NormalState 1, IconicState 3; WithdrawnState 0 is let go.
-    return got.len >= 1 and (got[0] == 1 or got[0] == 3);
+    if (ev.kind != property_notify or ev.window != h.xid) return null;
+    if (ev.atom != h.atom("WM_STATE")) return null;
+    return h.hold();
+}
+
+const configure_notify = 22;
+
+/// The window that `xevent` says is somewhere else, or of another size
+/// (ConfigureNotify, the manager's own too). Its window is where a
+/// PropertyNotify has it.
+pub fn configuredWindow(xevent: *const anyopaque) ?Xid {
+    const ev: *const PropertyEvent = @ptrCast(@alignCast(xevent));
+    return if (ev.kind == configure_notify) ev.window else null;
 }
 
 /// GDK's display, for `GdkX11Display::xevent`; null off X11.
@@ -204,6 +216,107 @@ pub const Handle = struct {
         defer gdk.gdk_x11_display_error_trap_pop_ignored(h.display);
         const all: c_long = model.all_desktops;
         _ = xlib.XChangeProperty(h.dpy, h.xid, h.atom("_NET_WM_DESKTOP"), xa_cardinal, 32, prop_mode_replace, @ptrCast(&all), 1);
+        _ = xlib.XFlush(h.dpy);
+    }
+
+    /// Moves the window, in the screen's pixels: a manager that holds it is
+    /// asked to, and decides.
+    pub fn move(h: Handle, x: c_int, y: c_int) void {
+        gdk.gdk_x11_display_error_trap_push(h.display);
+        defer gdk.gdk_x11_display_error_trap_pop_ignored(h.display);
+        _ = xlib.XMoveWindow(h.dpy, h.xid, x, y);
+        _ = xlib.XFlush(h.dpy);
+    }
+
+    /// The window's corner on the screen, in pixels, as `outer` its frame's,
+    /// where a manager has put it in one, border and all, and as `inside` its
+    /// own. Most managers take the place in `move` for the frame's (ICCCM's
+    /// north-west gravity), which is what GTK 3 calls the position.
+    pub fn corners(h: Handle) ?place_model.Place.Corners {
+        gdk.gdk_x11_display_error_trap_push(h.display);
+        defer gdk.gdk_x11_display_error_trap_pop_ignored(h.display);
+        const frame = h.outermost() orelse return null;
+        var top: Xid = 0;
+        var outer: [2]c_int = undefined;
+        var size: [2]c_uint = undefined;
+        var border: c_uint = 0;
+        var depth: c_uint = 0;
+        if (xlib.XGetGeometry(h.dpy, frame, &top, &outer[0], &outer[1], &size[0], &size[1], &border, &depth) == 0) return null;
+        if (frame == h.xid) return .{ .outer = outer, .inside = outer };
+        // From the frame's corner, inside its border, and not the screen's:
+        // a move between the two questions leaves that as it is, where the
+        // answers would otherwise be of before and after it.
+        var within: [2]c_int = undefined;
+        var child: Xid = 0;
+        if (xlib.XTranslateCoordinates(h.dpy, h.xid, frame, 0, 0, &within[0], &within[1], &child) == 0) return null;
+        const line: c_int = @intCast(border);
+        return .{ .outer = outer, .inside = .{ outer[0] + line + within[0], outer[1] + line + within[1] } };
+    }
+
+    /// The window that is the screen's own child: the manager's frame around
+    /// this one, or this one. In an error trap.
+    fn outermost(h: Handle) ?Xid {
+        var outer = h.xid;
+        // A manager puts a window in one frame, or in one inside another.
+        for (0..8) |_| {
+            var top: Xid = 0;
+            var parent: Xid = 0;
+            var children: ?[*]Xid = null;
+            var n: c_uint = 0;
+            if (xlib.XQueryTree(h.dpy, outer, &top, &parent, &children, &n) == 0) return null;
+            if (children) |c| _ = xlib.XFree(@ptrCast(c));
+            if (parent == top or parent == 0) break;
+            outer = parent;
+        }
+        return outer;
+    }
+
+    /// A window manager's hold on the window.
+    pub const Hold = enum {
+        /// It holds the window, shown or iconic, and says so (`WM_STATE`).
+        shown,
+        /// It says it doesn't, and still has the window in its frame: i3
+        /// does while the window is out of view.
+        away,
+        none,
+    };
+
+    pub fn hold(h: Handle) Hold {
+        var buf: [2]u64 = undefined;
+        // NormalState 1, IconicState 3 (ICCCM); WithdrawnState 0 is let go.
+        if (h.readCardinals("WM_STATE", h.atom("WM_STATE"), &buf)) |got| {
+            if (got.len >= 1 and (got[0] == 1 or got[0] == 3)) return .shown;
+        }
+        gdk.gdk_x11_display_error_trap_push(h.display);
+        defer gdk.gdk_x11_display_error_trap_pop_ignored(h.display);
+        const frame = h.outermost() orelse return .none;
+        return if (frame == h.xid) .none else .away;
+    }
+
+    /// Where the pointer is, in the screen's pixels.
+    pub fn pointer(h: Handle) ?[2]c_int {
+        gdk.gdk_x11_display_error_trap_push(h.display);
+        defer gdk.gdk_x11_display_error_trap_pop_ignored(h.display);
+        var root_window: Xid = 0;
+        var child: Xid = 0;
+        var at: [2]c_int = undefined;
+        var inside: [2]c_int = undefined;
+        var mask: c_uint = 0;
+        if (xlib.XQueryPointer(h.dpy, xlib.XDefaultRootWindow(h.dpy), &root_window, &child, &at[0], &at[1], &inside[0], &inside[1], &mask) == 0) return null;
+        return at;
+    }
+
+    /// A utility window (`_NET_WM_WINDOW_TYPE`, the kind wanted most first),
+    /// or an ordinary one again: before it is mapped. A dialog second, for
+    /// bspwm: it reads the whole list, and floats a dialog but not a
+    /// utility window. It centers a dialog too, so only where nanoui moves
+    /// the window once it is held (GTK 4, `widget_place.zig`).
+    pub fn setUtility(h: Handle, on: bool) void {
+        gdk.gdk_x11_display_error_trap_push(h.display);
+        defer gdk.gdk_x11_display_error_trap_pop_ignored(h.display);
+        const all = [_]c_ulong{ h.atom("_NET_WM_WINDOW_TYPE_UTILITY"), h.atom("_NET_WM_WINDOW_TYPE_DIALOG"), h.atom("_NET_WM_WINDOW_TYPE_NORMAL") };
+        const types: []const c_ulong = if (on) &all else all[2..];
+        _ = xlib.XChangeProperty(h.dpy, h.xid, h.atom("_NET_WM_WINDOW_TYPE"), xa_atom, 32, prop_mode_replace, @ptrCast(types.ptr), @intCast(types.len));
         _ = xlib.XFlush(h.dpy);
     }
 
@@ -305,16 +418,47 @@ pub fn focusNowhere() bool {
     return true;
 }
 
+/// The root window of GDK's display, before any window of the app's; null off X11.
+pub fn root() ?Handle {
+    const display = gdkDisplay() orelse return null;
+    const dpy = gdk.gdk_x11_display_get_xdisplay(display) orelse return null;
+    return .{ .display = display, .dpy = dpy, .xid = xlib.XDefaultRootWindow(dpy) };
+}
+
 /// The root window of `h`'s screen, to read what a window manager put there.
 pub fn rootOf(h: Handle) Handle {
     return .{ .display = h.display, .dpy = h.dpy, .xid = xlib.XDefaultRootWindow(h.dpy) };
 }
 
+/// The window manager is one that stacks windows (`model.stacks`), by the
+/// name on the window the root names. Not where there is none, or off X11.
+pub fn managerStacks() bool {
+    const top = root() orelse return false;
+    var check: [1]u64 = undefined;
+    const got = top.readCardinals("_NET_SUPPORTING_WM_CHECK", xa_window, &check) orelse return false;
+    // `wmname`, for Java's sake, writes another manager's name on the root
+    // itself, over a tiler's: a manager's own window is never the root.
+    if (got.len != 1 or got[0] == 0 or got[0] == top.xid) return false;
+    const named: Handle = .{ .display = top.display, .dpy = top.dpy, .xid = @intCast(got[0]) };
+    gdk.gdk_x11_display_error_trap_push(top.display);
+    defer gdk.gdk_x11_display_error_trap_pop_ignored(top.display);
+    var actual: Atom = 0;
+    var format: c_int = 0;
+    var n: c_ulong = 0;
+    var after: c_ulong = 0;
+    var data: ?[*]u8 = null;
+    // AnyPropertyType: UTF8_STRING, or a STRING from an older manager.
+    if (xlib.XGetWindowProperty(named.dpy, named.xid, named.atom("_NET_WM_NAME"), 0, 64, 0, 0, &actual, &format, &n, &after, &data) != 0) return false;
+    const name = data orelse return false;
+    defer _ = xlib.XFree(name);
+    return format == 8 and model.stacks(name[0..@intCast(n)]);
+}
+
 /// The root window has a window manager that follows the EWMH
 /// (`_NET_SUPPORTING_WM_CHECK`); Xvfb alone has none.
 pub fn hasWindowManager(h: Handle) bool {
-    const root = rootOf(h);
+    const top = rootOf(h);
     var buf: [1]u64 = undefined;
-    const got = root.readCardinals("_NET_SUPPORTING_WM_CHECK", xa_window, &buf) orelse return false;
+    const got = top.readCardinals("_NET_SUPPORTING_WM_CHECK", xa_window, &buf) orelse return false;
     return got.len == 1 and got[0] != 0;
 }

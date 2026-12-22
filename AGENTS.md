@@ -149,7 +149,10 @@ src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
                       global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
                       global_shortcuts_model: tested everywhere), window_widget
-                      (widget-style windows; widget_model: what each session is asked),
+                      (widget-style windows; widget_model: what each session is asked;
+                      widget_place, place_model: where an overlay is, which GTK 4 leaves to nanoui;
+                      load_order: whether gtk4-layer-shell came in time for GTK;
+                      layer_probe: Wayland or XWayland for an overlay, before GTK starts),
                       drop_files (files dropped on native views);
                       webkit: WebKitGTK, loaded with dlopen
 src/windows/          Win32 backend: app, window, surface (events, frames) +

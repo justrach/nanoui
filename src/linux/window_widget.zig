@@ -24,11 +24,18 @@
 //!   nanoui adds them to the property at once, for a manager that reads it
 //!   as it takes the window on.
 //!
+//! An overlay out of the taskbar is a utility window (`model.utility`), so
+//! tiling managers float it, but where windows only stack: GTK 3 has a hint for it, and GTK 4, which has
+//! none, leaves the property to nanoui, written once the window has an XID
+//! and before it is first mapped, when a manager reads it.
+//!
 //! A window that asks none of this connects nothing and calls nothing here.
 const std = @import("std");
 const gtk = @import("gtk.zig");
 const x11 = @import("x11.zig");
 const model = @import("widget_model.zig");
+const place_model = @import("place_model.zig");
+const widget_place = @import("widget_place.zig");
 const Window = @import("window.zig").Window;
 
 pub const Widget = struct {
@@ -50,9 +57,20 @@ pub const Widget = struct {
     xevent_id: c_ulong = 0,
     /// GTK 3 on X11: the same, through GDK's event filter.
     filtered: bool = false,
+    /// A manager has taken it on while GTK has it hidden (`holdNow`).
+    held_late: bool = false,
+    /// How often a manager has been asked again since it took the window on.
+    asked_again: u8 = 0,
+    /// It was followed until it closed (`detach`): `on_close` may still ask
+    /// where it was.
+    closing: bool = false,
     /// Above was asked for at some time: shown again, or taken on, the
     /// window is asked for what `want` says now, either way.
     above_asked: bool = false,
+    /// The window says it is a utility window (`model.utility`).
+    utility: bool = false,
+    /// GTK 4 on X11: where the window goes next (`widget_place.zig`).
+    place: place_model.Place = .{},
 };
 
 const Api3 = struct {
@@ -113,6 +131,20 @@ pub fn setup(self: *Window, win: *gtk.Widget, options: anytype) void {
         if (w.want.ignores_mouse) shape3(win, true);
     }
     hook(self, win);
+    setKind(w, win);
+}
+
+/// Hidden, the window says which kind it is, for the manager that takes it
+/// on when it is next shown: a utility window, where the manager may tile
+/// (`model.stacks`), or an ordinary one again.
+/// GTK 4 has no window to say it of until it is realized (`onRealize`).
+fn setKind(w: *Widget, win: *gtk.Widget) void {
+    const on = model.utility(w.want) and !w.layer and !x11.managerStacks();
+    if (on == w.utility) return;
+    if (!gtk.v4) {
+        gtk.v3.gtk_window_set_type_hint(win, if (on) gtk.type_hint_utility else gtk.type_hint_normal);
+    } else (x11.handle(win) orelse return).setUtility(on);
+    w.utility = on;
 }
 
 /// What this session won't do for the window, said once.
@@ -121,7 +153,7 @@ fn warnGaps(w: *const Widget) void {
     const g = model.gaps(w.want, if (x11.isX11()) .x11 else .wayland, w.layer);
     if (!g.any()) return;
     warned = true;
-    std.log.warn("nanoui: Wayland lets no window ask to stay above others, be on every workspace or leave the task list (xdg-shell has no such request): {s}{s}{s}left to the compositor. An undecorated always_on_top, all_spaces window is a layer surface instead where GTK 4, gtk4-layer-shell and the compositor's layer-shell protocol are all there.", .{
+    std.log.warn("nanoui: Wayland lets no window ask to stay above others, be on every workspace or leave the task list (xdg-shell has no such request): {s}{s}{s}left to the compositor. An undecorated always_on_top, all_spaces window is a layer surface instead where GTK 4, gtk4-layer-shell and the compositor's layer-shell protocol are all there, and otherwise starts the app on XWayland if it is made before anything else starts GTK.", .{
         if (g.above) "always_on_top, " else "",
         if (g.all_spaces) "all_spaces, " else "",
         if (g.skip_taskbar) "skip_taskbar, " else "",
@@ -138,6 +170,7 @@ pub fn setAbove(self: *Window, on: bool) void {
     if (w.layer or !load()) return;
     warnGaps(w);
     hook(self, win);
+    if (!mapped(win)) setKind(w, win);
     if (!gtk.v4) return gtk.v3.gtk_window_set_keep_above(win, @intFromBool(on));
     // Hidden, the next map writes it; shown, the manager that holds the
     // window owns its state, and is asked now, and again whenever one
@@ -187,7 +220,8 @@ fn region4(self: *Window, win: *gtk.Widget) void {
 /// What happens to the window from now on is followed. Once.
 fn hook(self: *Window, win: *gtk.Widget) void {
     const w = &self.widget;
-    if (w.hooked) return;
+    // `on_close` may still ask for something: the window is freed after it.
+    if (w.hooked or self.closed) return;
     w.hooked = true;
     const after = 1; // G_CONNECT_AFTER: once GTK's own handler has run.
     if (!gtk.v4) {
@@ -202,7 +236,9 @@ fn hook(self: *Window, win: *gtk.Widget) void {
     _ = gtk.api.g_signal_connect_data(win, "realize", @ptrCast(&onRealize), self, null, after);
     _ = gtk.api.g_signal_connect_data(win, "unrealize", @ptrCast(&onUnrealize), self, null, 0);
     _ = gtk.api.g_signal_connect_data(win, "map", @ptrCast(&onMap), self, null, after);
+    _ = gtk.api.g_signal_connect_data(win, "unmap", @ptrCast(&onUnmap4), self, null, after);
     if (api4.gtk_widget_get_realized(win) != 0) onRealize(win, self);
+    widget_place.onHook(self, win);
 }
 
 fn onRealize(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
@@ -215,11 +251,14 @@ fn onRealize(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
         w.layout_id = gtk.api.g_signal_connect_data(surface, "layout", @ptrCast(&onLayout), self, null, 0);
     }
     region4(self, win);
+    setKind(w, win);
 }
 
 fn onUnrealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const self: *Window = @ptrCast(@alignCast(data));
     unfollow(&self.widget);
+    // The next X window starts ordinary.
+    self.widget.utility = false;
 }
 
 fn unfollow(w: *Widget) void {
@@ -241,7 +280,9 @@ fn onLayout(_: *anyopaque, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) v
 /// what the window manager last said: what the app asked is asked again.
 fn onUnmap3(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const self: *Window = @ptrCast(@alignCast(data));
+    self.widget.asked_again = 0;
     ask3(&self.widget, win);
+    setKind(&self.widget, win);
 }
 
 /// GTK 3 asks for what `want` says: while the window is hidden, for the
@@ -254,20 +295,34 @@ fn ask3(w: *const Widget, win: *gtk.Widget) void {
 /// GTK 3 on X11: every raw event passes here on its way to GDK, and on.
 fn onFilter3(xevent: *const anyopaque, _: ?*anyopaque, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Window = @ptrCast(@alignCast(data));
-    if (taken(self, xevent)) |win| ask3(&self.widget, win);
+    const win = self.gtkwindow orelse return 0;
+    if (holdNow(&self.widget, win, xevent)) |hold| if (askAgain(&self.widget, hold)) ask3(&self.widget, win);
     return 0;
 }
 
-/// A window manager has just taken the shown window on: it holds it, and
-/// acts on what it is asked from now on. Each time: a manager slow to let
-/// go of the window as it was before a hide may take it on twice.
-fn taken(self: *Window, xevent: *const anyopaque) ?*gtk.Widget {
+/// A window manager's hold on the shown window has just changed: `.shown`,
+/// it has taken the window on and acts on what it is asked from now on. Null
+/// for any other event. Each time: a manager slow to let go of the window
+/// as it was before a hide may take it on twice. Or only once, and say so
+/// when the window is hidden again: shown at once, that still holds (`onMap`).
+fn holdNow(w: *Widget, win: *gtk.Widget, xevent: *const anyopaque) ?x11.Handle.Hold {
     const changed = x11.propertyWindow(xevent) orelse return null;
-    const win = self.gtkwindow orelse return null;
-    if (!mapped(win)) return null;
     const h = x11.handle(win) orelse return null;
-    if (changed != h.xid or !x11.managedBy(xevent, h)) return null;
-    return win;
+    if (changed != h.xid) return null;
+    const hold = x11.holdNow(xevent, h) orelse return null;
+    if (mapped(win)) return hold;
+    w.held_late = hold == .shown;
+    return null;
+}
+
+/// Whether a manager that has just said how it holds the window is asked
+/// again. A few times at most: some (JWM) say so anew at each request, and
+/// the two would answer each other for as long as the window is shown.
+fn askAgain(w: *Widget, hold: x11.Handle.Hold) bool {
+    if (hold != .shown) w.asked_again = 0;
+    if (hold != .shown or w.asked_again == 3) return false;
+    w.asked_again += 1;
+    return true;
 }
 
 fn mapped(win: *gtk.Widget) bool {
@@ -286,15 +341,35 @@ fn onMap(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     var buf: [4][*:0]const u8 = undefined;
     h.addStates(states.names(&buf));
     if (model.ewmhAllDesktops(w.want, .gtk4, .x11, w.layer)) h.setAllDesktops();
+    widget_place.onMap(self, win);
+    if (w.held_late) onHold(self, win, .shown);
+    w.held_late = false;
+}
+
+fn onUnmap4(win: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
+    const self: *Window = @ptrCast(@alignCast(data));
+    self.widget.asked_again = 0;
+    self.widget.held_late = false;
+    widget_place.onUnmap(self);
+    setKind(&self.widget, win);
 }
 
 /// GTK 4 on X11: every raw event of the display passes here, and on to
 /// GDK (false: not handled).
 fn onXEvent(_: *anyopaque, xevent: *const anyopaque, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Window = @ptrCast(@alignCast(data));
-    const win = taken(self, xevent) orelse return 0;
-    if (x11.handle(win)) |h| reconcile(&self.widget, h);
+    const win = self.gtkwindow orelse return 0;
+    if (holdNow(&self.widget, win, xevent)) |hold| {
+        onHold(self, win, hold);
+    } else if (x11.configuredWindow(xevent)) |moved| {
+        if (mapped(win)) if (x11.handle(win)) |h| if (moved == h.xid) widget_place.onConfigured(self, win);
+    }
     return 0;
+}
+
+fn onHold(self: *Window, win: *gtk.Widget, hold: x11.Handle.Hold) void {
+    if (askAgain(&self.widget, hold)) if (x11.handle(win)) |h| reconcile(&self.widget, h);
+    widget_place.onHold(self, win, hold);
 }
 
 /// GTK 4: the window manager that now holds the window is asked for what
@@ -314,13 +389,14 @@ pub fn detach(self: *Window) void {
     unfollow(w);
     if (!w.hooked) return;
     w.hooked = false;
+    w.closing = true;
     if (w.display) |display| gtk.api.g_signal_handler_disconnect(display, w.xevent_id);
     w.display = null;
     if (w.filtered) x11.unfilter(&onFilter3, self);
     w.filtered = false;
     const win = self.gtkwindow orelse return;
     const match = 8 | 16; // G_SIGNAL_MATCH_FUNC | G_SIGNAL_MATCH_DATA
-    inline for (.{ &onRealize, &onUnrealize, &onMap, &onUnmap3 }) |func| {
+    inline for (.{ &onRealize, &onUnrealize, &onMap, &onUnmap3, &onUnmap4 }) |func| {
         _ = gtk.api.g_signal_handlers_disconnect_matched(win, match, 0, 0, null, @ptrCast(@constCast(func)), self);
     }
 }
