@@ -151,7 +151,9 @@ src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dial
                       global_shortcuts_model: tested everywhere), window_widget
                       (widget-style windows; widget_model: what each session is asked),
                       drop_files (files dropped on native views);
-                      webkit: WebKitGTK, loaded with dlopen
+                      webkit: WebKitGTK, loaded with dlopen;
+                      page_scope: which of a page's loads has loadPageRequest's headers
+                      (tested everywhere)
 src/windows/          Win32 backend: app, window, surface (events, frames) +
                       surface_gpu (paint, D3D11 present), d3d (swap chain),
                       ime (IMM32), win32 (the extern layer), desktop, dialog,

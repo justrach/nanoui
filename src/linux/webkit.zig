@@ -57,8 +57,10 @@ pub const RequestApi = struct {
     webkit_web_view_load_request: *const fn (view: Obj, request: Obj) callconv(.c) void,
     webkit_navigation_policy_decision_get_navigation_action: *const fn (decision: Obj) callconv(.c) ?Obj,
     webkit_navigation_action_get_request: *const fn (action: Obj) callconv(.c) ?Obj,
+    webkit_navigation_action_is_redirect: *const fn (action: Obj) callconv(.c) c_int,
     webkit_policy_decision_ignore: *const fn (decision: Obj) callconv(.c) void,
     soup_message_headers_replace: *const fn (hdrs: Obj, name: Str, value: Str) callconv(.c) void,
+    soup_message_headers_get_one: *const fn (hdrs: Obj, name: Str) callconv(.c) OptStr,
 };
 
 /// WebKitGTK 6.0's own: the profile is a network session.
@@ -112,7 +114,6 @@ pub var api: Api = undefined;
 pub var v6: Api6 = undefined;
 pub var v4x: Api4x = undefined;
 pub var req_api: RequestApi = undefined;
-pub var nav_is_redirect: ?*const fn (action: Obj) callconv(.c) c_int = null;
 pub var has_request_api = false;
 pub var dl_api: DownloadApi = undefined;
 pub var dl6: DownloadSource6 = undefined;
@@ -206,7 +207,6 @@ pub fn load() bool {
         if (!table(Api, lib, &api) or !table(Api6, lib, &v6)) return false;
         six = true;
         has_request_api = optionalTable(RequestApi, lib, &req_api);
-        if (has_request_api) nav_is_redirect = lookupSym(?*const fn (Obj) callconv(.c) c_int, lib, "webkit_navigation_action_is_redirect");
         has_download_api = optionalTable(DownloadApi, lib, &dl_api) and optionalTable(DownloadSource6, lib, &dl6);
     } else {
         const lib = for (names4x) |n| {
@@ -214,16 +214,10 @@ pub fn load() bool {
         } else return false;
         if (!table(Api, lib, &api) or !table(Api4x, lib, &v4x)) return false;
         has_request_api = optionalTable(RequestApi, lib, &req_api);
-        if (has_request_api) nav_is_redirect = lookupSym(?*const fn (Obj) callconv(.c) c_int, lib, "webkit_navigation_action_is_redirect");
         has_download_api = optionalTable(DownloadApi, lib, &dl_api);
     }
     state = .loaded;
     return true;
-}
-
-fn lookupSym(comptime T: type, lib: *anyopaque, name: [*:0]const u8) T {
-    const sym = std.c.dlsym(lib, name) orelse std.c.dlsym(null, name) orelse return null;
-    return @ptrCast(@alignCast(sym));
 }
 
 fn optionalTable(comptime T: type, lib: *anyopaque, out: *T) bool {
