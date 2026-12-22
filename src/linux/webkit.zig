@@ -65,6 +65,9 @@ pub const RequestApi = struct {
 
 /// WebKitGTK 6.0's own: the profile is a network session.
 pub const Api6 = struct {
+    // GdkRGBA uses four floats in GTK 4 and four doubles in GTK 3.
+    webkit_web_view_set_background_color: *const fn (view: Obj, rgba: *const [4]f32) callconv(.c) void,
+    webkit_web_view_get_background_color: *const fn (view: Obj, rgba: *[4]f32) callconv(.c) void,
     webkit_web_context_new: *const fn () callconv(.c) Obj,
     webkit_network_session_new: *const fn (data: Str, cache: Str) callconv(.c) Obj,
     webkit_network_session_new_ephemeral: *const fn () callconv(.c) ?Obj,
@@ -73,6 +76,8 @@ pub const Api6 = struct {
 /// WebKitGTK 4.x's own: the profile is a data manager, and script messages
 /// arrive wrapped.
 pub const Api4x = struct {
+    webkit_web_view_set_background_color: *const fn (view: Obj, rgba: *const [4]f64) callconv(.c) void,
+    webkit_web_view_get_background_color: *const fn (view: Obj, rgba: *[4]f64) callconv(.c) void,
     webkit_web_context_new_with_website_data_manager: *const fn (manager: Obj) callconv(.c) ?Obj,
     webkit_website_data_manager_get_type: *const fn () callconv(.c) usize,
     webkit_website_data_manager_new_ephemeral: *const fn () callconv(.c) ?Obj,

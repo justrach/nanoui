@@ -93,6 +93,13 @@ pub const Page = struct {
         errdefer gpa.destroy(self);
 
         const view = try newView(window, options.private);
+        // Available since WebKitGTK 2.8, before our 2.40 minimum.
+        if (options.transparent) {
+            if (wk.six)
+                wk.v6.webkit_web_view_set_background_color(view, &.{ 0, 0, 0, 0 })
+            else
+                wk.v4x.webkit_web_view_set_background_color(view, &.{ 0, 0, 0, 0 });
+        }
         const manager = wk.api.webkit_web_view_get_user_content_manager(view);
         self.* = .{
             .queue = page.Queue(Window).init(window, options),

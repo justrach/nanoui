@@ -480,6 +480,113 @@ test "WKWebView reports the sending URL for main frame and cross-origin iframe c
     try testing.expectEqual(@as(?[]const u8, null), (RecordedReq{ .raw = req }).headerValue("x-test-scope"));
 }
 
+fn checkPageBackground(win: *Window, transparent: bool) !void {
+    if (mac) {
+        const objc = @import("objc.zig");
+        const view = win.page.?.webview;
+        // Check the resulting view, including after navigation and material changes.
+        try testing.expectEqual(!transparent, objc.msg(bool, view, "isOpaque", .{}));
+        try testing.expectEqual(win.nswindow, objc.msg(objc.Object, view, "window", .{}));
+    } else {
+        const wk = @import("linux/webkit.zig");
+        const view = win.page.?.view;
+        const alpha: f64 = if (transparent) 0 else 1;
+        if (wk.six) {
+            var rgba: [4]f32 = undefined;
+            wk.v6.webkit_web_view_get_background_color(view, &rgba);
+            try testing.expectEqual(alpha, rgba[3]);
+        } else {
+            var rgba: [4]f64 = undefined;
+            wk.v4x.webkit_web_view_get_background_color(view, &rgba);
+            try testing.expectEqual(alpha, rgba[3]);
+        }
+    }
+}
+
+test "macOS page windows apply the initial theme and switch back to inherited appearance" {
+    if (!mac) return error.SkipZigTest;
+    const objc = @import("objc.zig");
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeHiddenApp(testing.allocator);
+    defer freeApp(app);
+    const win = try app.newWindow(.{
+        .visible = false,
+        .backdrop = .auto,
+        .theme = nanoui.ui.Theme.dark_theme,
+        .content = .{ .page = .{ .private = true, .transparent = true, .defer_initial_load = true } },
+    });
+    const effect = objc.msg(objc.Object, win.nswindow, "contentView", .{});
+    for ([_]bool{ true, false }) |dark| {
+        if (!dark) win.setTheme(nanoui.ui.Theme.light);
+        const appearance = objc.msg(objc.Object, win.nswindow, "appearance", .{});
+        const name = objc.fromNSString(objc.msg(objc.Object, appearance, "name", .{}));
+        try testing.expectEqualStrings(if (dark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua", name);
+    }
+    win.setTheme(null);
+    try testing.expect(objc.msg(?objc.Object, win.nswindow, "appearance", .{}) == null);
+    try testing.expectEqual(effect, objc.msg(objc.Object, win.nswindow, "contentView", .{}));
+}
+
+test "Backdrop: WebKit transparency is opt-in and preserves page CSS through navigation and material changes" {
+    if (!mac and !linux) return error.SkipZigTest;
+    const pool = if (mac) @import("objc.zig").Pool.push() else {};
+    defer if (mac) pool.pop();
+    const app = try makeHiddenApp(testing.allocator);
+    defer freeApp(app);
+    const Background = struct {
+        color: ?bool = null,
+        pub fn painted(self: *@This(), solid: bool) void {
+            self.color = solid;
+        }
+    };
+    var report: Background = .{};
+    try app.bind(&report);
+    const script =
+        \\<script>nanoui.call("Background.painted", getComputedStyle(document.body).backgroundColor === "rgb(17, 34, 51)")</script>
+    ;
+    const assets = [_]nanoui.Asset{
+        .{ .path = "/index.html", .data = "<!doctype html><body>" ++ script },
+        .{ .path = "/solid.html", .data = "<!doctype html><body style='background:#112233'>" ++ script },
+    };
+    // Register the native widget first, as in the Backdrop example. Its
+    // cached GTK type must never be reused for the WebKit view.
+    var native: struct {
+        fn view(_: *@This(), _: *nanoui.ui.Context) void {}
+    } = .{};
+    if (linux) _ = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&native, @TypeOf(native).view) } });
+    for ([_]bool{ false, true }) |transparent| {
+        report.color = null;
+        const win = try app.newWindow(.{
+            .visible = false,
+            .backdrop = if (linux and transparent) .none else .auto,
+            .content = .{ .page = .{ .url = "/", .assets = &assets, .transparent = transparent } },
+        });
+        defer win.close();
+        if (linux) {
+            // Even a page opened without a material must be ready to add
+            // the blur node without replacing its WebKit view later.
+            const can = @import("linux/transparent.zig").canBlur();
+            const name: *const fn (*anyopaque) callconv(.c) [*:0]const u8 =
+                @ptrCast(@alignCast(std.c.dlsym(null, "g_type_name_from_instance").?));
+            try testing.expectEqual(can, win.supportsBackdrop(.blur));
+            try testing.expectEqualStrings(if (can) "NanouiWebView" else "WebKitWebView", std.mem.span(name(win.page.?.view)));
+        }
+        try checkPageBackground(win, transparent);
+        for ([_]nanoui.Backdrop{ .auto, .blur, .none, .auto }, 0..) |b, i| {
+            const solid = i == 1 or i == 2;
+            win.setBackdrop(b, .{});
+            if (linux) try testing.expectEqual(b != .none and win.supportsBackdrop(b), win.effectiveBackdrop().isMaterial());
+            if (i > 0) win.setPageUrl(if (solid) "/solid.html" else "/");
+            const deadline = clock.now() + 15;
+            while (report.color == null and clock.now() < deadline) platform.runFor(0.01);
+            try testing.expectEqual(@as(?bool, solid), report.color);
+            report.color = null;
+            try checkPageBackground(win, transparent);
+        }
+    }
+}
+
 test {
     _ = @import("tests_page_ipc.zig");
 }

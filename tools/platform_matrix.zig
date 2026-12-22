@@ -230,6 +230,19 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "PageOptions.transparent",
+        .why = "Desktop only. iOS ignores the flag. macOS 10.14+ needs the private drawsBackground KVC key on WKWebViewConfiguration.",
+        .macos = .yes,
+        .ios = .stub,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/page_webkit.zig", .needle = "objc.nsString(\"drawsBackground\")", .want = .present },
+            .{ .path = "src/page_webkitgtk.zig", .needle = "webkit_web_view_set_background_color", .want = .present },
+            .{ .path = "src/page_webview2.zig", .needle = "dock.prepareBackground(self, ctl)", .want = .present },
+        },
+    },
+    .{
         .name = "PageOptions.ipc_policy",
         .macos = .yes,
         .ios = .yes,

@@ -57,10 +57,11 @@ pub const PageOptions = struct {
     /// instead of filling the window's content; the app places it with
     /// `Page.setFrame`. For `Window.dockPage` in a native-UI window.
     parent: ?*anyopaque = null,
-    /// No background of its own: what is under the page (a docked page's
-    /// native UI) shows where the page draws nothing. WebView2's default
-    /// background alpha 0 (Windows); on macOS the app turns WKWebView's
-    /// `drawsBackground` off itself.
+    /// Let the window material or underlying view show through unpainted
+    /// areas. The page's own CSS backgrounds still apply. WebKitGTK 2.40+
+    /// and WebView2 Controller2 (SDK 1.0.774.44+) support this. macOS 10.14+
+    /// uses WKWebViewConfiguration's private KVC key `drawsBackground` when
+    /// available. Otherwise the page keeps its default background.
     transparent: bool = false,
     /// Called with the platform's webview configuration (macOS: the
     /// WKWebViewConfiguration) before the webview is made: preferences,

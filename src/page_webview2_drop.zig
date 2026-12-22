@@ -464,11 +464,6 @@ fn privateCompositionController(env: *Com, parent: w.HWND, handler: *Com) HRESUL
 }
 
 pub fn readyDocked(p: *Page, ctl: *Com) void {
-    if (p.queue.options.transparent) {
-        const hr = dock.setDefaultBackground(ctl, .{ .a = 0, .r = 0, .g = 0, .b = 0 });
-        if (hr < 0) std.log.warn("nanoui: put_DefaultBackgroundColor failed (0x{x}): the page is opaque", .{@as(u32, @bitCast(hr))});
-    }
-    if (p.queue.dead) return;
     const host = p.drop_host orelse return;
     if (p.frame_px) |r| host.setBounds(ctl, r);
     if (p.queue.dead) return;

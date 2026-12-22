@@ -42,6 +42,7 @@ extern "c" fn class_addMethod(cls: Class, name: SEL, imp: *const anyopaque, type
 extern "c" fn class_addProtocol(cls: Class, protocol: Protocol) BOOL;
 extern "c" fn class_addIvar(cls: Class, name: [*:0]const u8, size: usize, alignment: u8, types: [*:0]const u8) BOOL;
 extern "c" fn class_getInstanceVariable(cls: Class, name: [*:0]const u8) ?Ivar;
+extern "c" fn class_getProperty(cls: Class, name: [*:0]const u8) ?*anyopaque;
 extern "c" fn ivar_getOffset(v: Ivar) isize;
 extern "c" fn object_getClass(obj: Object) Class;
 extern "c" fn objc_autoreleasePoolPush() ?*anyopaque;
@@ -53,6 +54,10 @@ pub fn class(comptime name: [:0]const u8) Class {
 
 pub fn classOpt(comptime name: [:0]const u8) ?Class {
     return objc_getClass(name);
+}
+
+pub fn hasProperty(obj: Object, name: [:0]const u8) bool {
+    return class_getProperty(object_getClass(obj), name) != null;
 }
 
 pub fn sel(name: [:0]const u8) SEL {

@@ -10,6 +10,7 @@ const Window = window.Window;
 const App = @import("app.zig").App;
 const ipc = @import("../ipc.zig").ipc(Window, App);
 const wv = @import("webview2.zig");
+const dock = @import("../page_webview2_dock.zig");
 const w = @import("win32.zig");
 const Com = wv.Com;
 const HRESULT = wv.HRESULT;
@@ -68,6 +69,8 @@ const Fake = struct {
     view: ?*Com = null,
     registered: ?*Com = null,
     close_on_view: ?*App = null,
+    close_on_background: ?*App = null,
+    background: ?dock.Color = null,
     close_on_register: ?*App = null,
     caption_script: [512]u8 = undefined,
     caption_len: usize = 0,
@@ -132,6 +135,18 @@ const Fake = struct {
     }
     fn settings(_: *Com, out: *?*Com) callconv(.winapi) HRESULT {
         out.* = null;
+        return wv.S_OK;
+    }
+    fn controller2(c: *Com, iid: *const wv.Guid, out: *?*anyopaque) callconv(.winapi) HRESULT {
+        if (!std.meta.eql(dock.iid_controller2, iid.*)) return -1;
+        _ = c.addRef();
+        out.* = c;
+        return wv.S_OK;
+    }
+    fn setBackground(c: *Com, color: dock.Color) callconv(.winapi) HRESULT {
+        const f = self(c);
+        f.background = color;
+        if (f.close_on_background) |app| app.destroy();
         return wv.S_OK;
     }
     fn filter(_: *Com, _: [*:0]const u16, _: u32) callconv(.winapi) HRESULT {
@@ -225,6 +240,27 @@ test "WebView2: reentrant close while getting the controller's view stops setup"
     try testing.expectEqual(@as(usize, 1), ctl.closes);
     try testing.expectEqual(@as(u32, 1), ctl.refs);
     try testing.expectEqual(@as(u32, 1), view.refs);
+}
+
+test "Backdrop: WebView2 sets a transparent base on main and docked pages before showing them" {
+    var table = Fake.table();
+    table[0] = &Fake.controller2;
+    table[27] = &Fake.setBackground;
+    for ([_]bool{ false, true }) |docked| {
+        const host = try Host.init();
+        const p = try host.makePage(docked, null);
+        p.queue.options.transparent = true;
+        const h = try p.makeHandler(handlers.CtlCreated);
+        defer h.release();
+        var view: Fake = .{};
+        // Close during the setter, before either kind of page can use a HWND.
+        var ctl: Fake = .{ .com = .{ .vtable = &table }, .view = &view.com, .close_on_background = host.app };
+        try testing.expectEqual(wv.S_OK, completion(h, 0, &ctl.com));
+        try testing.expectEqual(dock.Color{ .a = 0, .r = 0, .g = 0, .b = 0 }, ctl.background.?);
+        try testing.expectEqual(0, ctl.visible_calls);
+        try testing.expectEqual(1, ctl.refs);
+        try testing.expectEqual(1, view.refs);
+    }
 }
 
 test "WebView2: a registration completed after reentrant close is removed" {

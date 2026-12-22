@@ -144,6 +144,12 @@ pub const Page = struct {
             const store = objc.msg(objc.Object, objc.class("WKWebsiteDataStore"), "nonPersistentDataStore", .{});
             objc.msg(void, config, "setWebsiteDataStore:", .{store});
         }
+        // macOS 10.14+: WebKit reads this private KVC key when creating the page.
+        // Check the backing property first, since KVC throws for an unknown key.
+        if (!ios and options.transparent and objc.hasProperty(config, "_drawsBackground")) {
+            const no = objc.msg(objc.Object, objc.class("NSNumber"), "numberWithBool:", .{objc.NO});
+            objc.msg(void, config, "setValue:forKey:", .{ no, objc.nsString("drawsBackground") });
+        }
         if (options.configure) |f| f(options.configure_ctx, @ptrCast(config));
 
         // Docked: in the app's view, placed by `setFrame`; else the window's.
