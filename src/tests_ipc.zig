@@ -279,3 +279,15 @@ test "a URL too long to keep clears the current one" {
     q.setCurrent(&long);
     try testing.expectEqualStrings("", q.current_url);
 }
+
+test "the URL a page has can be loaded again, whole or in part" {
+    // WKWebView's and WebView2's `on_load_error` are given `current_url`
+    // itself, and an app that tries again passes it back.
+    const Q = page_mod.Queue(FakeWindow);
+    var q: Q = .{ .window = undefined, .gpa = testing.allocator, .options = .{} };
+    q.setCurrent("http://localhost:5173/");
+    q.setCurrent(q.current_url);
+    try testing.expectEqualStrings("http://localhost:5173/", q.current_url);
+    q.setCurrent(q.current_url["http://".len..]);
+    try testing.expectEqualStrings("localhost:5173/", q.current_url);
+}

@@ -84,12 +84,14 @@ pub fn Queue(comptime Window: type) type {
 
         /// Records the page now showing, for the bar's "current" mark.
         /// A URL too long to keep clears it: an old one would be a lie.
+        /// `url` may be `current_url` itself: an app that tries again passes
+        /// back what `on_load_error` gave it.
         pub fn setCurrent(self: *Self, url: []const u8) void {
             if (url.len > self.current_buf.len) {
                 self.current_url = "";
                 return;
             }
-            @memcpy(self.current_buf[0..url.len], url);
+            @memmove(self.current_buf[0..url.len], url);
             self.current_url = self.current_buf[0..url.len];
         }
 
