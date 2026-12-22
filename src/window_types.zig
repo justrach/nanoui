@@ -485,9 +485,10 @@ pub fn Options(comptime Window: type) type {
         /// with nothing square behind its corners). For a borderless window
         /// (`decorations = false`); ignored on one with a frame. Windows:
         /// per-pixel alpha (`UpdateLayeredWindow`, the CPU renderer), and
-        /// clicks on what isn't drawn fall through. Linux (GTK 3): an RGBA
-        /// window where a compositor runs; where none does, the window is
-        /// cut to what is more than half opaque. Elsewhere it changes nothing.
+        /// clicks on what isn't drawn fall through. Linux uses a transparent
+        /// window background on GTK 4 and an RGBA visual on GTK 3. Without
+        /// a compositor GTK 3 cuts the window to what is more than half
+        /// opaque. This option alone never requests a system material.
         transparent: bool = false,
         /// Keeps the window out of the taskbar and out of Alt-Tab
         /// (`WS_EX_TOOLWINDOW` on Windows; the skip-taskbar and skip-pager

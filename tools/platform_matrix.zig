@@ -287,6 +287,23 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "Window.Options.backdrop and live material selection",
+        .why = "Desktop system materials only. Linux needs GTK 4.24+ and ext-background-effect-v1 on Wayland.",
+        .macos = .yes,
+        .ios = .stub,
+        .linux = .yes,
+        .windows = .yes,
+        .android = .stub,
+        .evidence = &.{
+            .{ .path = "src/backdrop_mac.zig", .needle = "NSGlassEffectView", .want = .present },
+            .{ .path = "src/backdrop_mac.zig", .needle = "NSVisualEffectView", .want = .present },
+            .{ .path = "src/linux/transparent.zig", .needle = "ext_background_effect_manager_v1", .want = .present },
+            .{ .path = "src/linux/backdrop.zig", .needle = "gtk_snapshot_push_blur(", .want = .present },
+            .{ .path = "src/page_webkitgtk.zig", .needle = "WebView.getType(", .want = .present },
+            .{ .path = "src/windows/chrome.zig", .needle = "applyBackdrop(win)", .want = .present },
+        },
+    },
+    .{
         .name = "Options.ignores_mouse lets clicks through",
         .why = "Windows is not wired yet (WS_EX_TRANSPARENT)",
         .macos = .yes,

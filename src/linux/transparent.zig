@@ -82,12 +82,22 @@ const Api4 = struct {
     gtk_css_provider_load_from_data: *const fn (p: *anyopaque, data: [*]const u8, len: isize) callconv(.c) void,
     gtk_style_context_add_provider_for_display: *const fn (display: *anyopaque, provider: *anyopaque, priority: c_uint) callconv(.c) void,
     gtk_widget_add_css_class: *const fn (w: *gtk.Widget, name: [*:0]const u8) callconv(.c) void,
+    gtk_widget_remove_css_class: *const fn (w: *gtk.Widget, name: [*:0]const u8) callconv(.c) void,
 };
 
+// GTK may be built without the Wayland backend.
+const Wayland = struct {
+    gdk_wayland_display_get_type: *const fn () callconv(.c) usize,
+    g_type_check_instance_is_a: *const fn (*anyopaque, usize) callconv(.c) c_int,
+    gdk_wayland_display_query_registry: *const fn (*anyopaque, [*:0]const u8) callconv(.c) c_int,
+};
+
+var wayland: ?Wayland = null;
 var api4: Api4 = undefined;
 var loaded4: ?bool = null;
 /// The provider is the display's, added once for every transparent window.
 var css_added = false;
+var blur_css_added = false;
 /// GTK_STYLE_PROVIDER_PRIORITY_USER: above the theme's own window background.
 const css_priority = 800;
 
@@ -99,25 +109,58 @@ fn load4() bool {
             const sym = std.c.dlsym(lib, name) orelse break :blk false;
             @field(api4, name) = @ptrCast(@alignCast(sym));
         }
+        wayland = wl: {
+            var funcs: Wayland = undefined;
+            inline for (@typeInfo(Wayland).@"struct".field_names) |name| {
+                const sym = std.c.dlsym(lib, name) orelse break :wl null;
+                @field(funcs, name) = @ptrCast(@alignCast(sym));
+            }
+            break :wl funcs;
+        };
         break :blk true;
     };
     return loaded4.?;
 }
 
+fn addCss(display: *anyopaque, added: *bool, css: []const u8) void {
+    if (added.*) return;
+    const provider = api4.gtk_css_provider_new();
+    defer gtk.api.g_object_unref(provider);
+    api4.gtk_css_provider_load_from_data(provider, css.ptr, @intCast(css.len));
+    api4.gtk_style_context_add_provider_for_display(display, provider, css_priority);
+    added.* = true;
+}
+
 fn setupV4(win: *gtk.Widget) Mode {
     if (!load4()) return .none;
     const display = gtk.api.gdk_display_get_default() orelse return .none;
-    if (!css_added) {
-        const provider = api4.gtk_css_provider_new();
-        // Only what takes the class: an app's other windows keep theirs.
-        const css = "window.nanoui-transparent { background: none; }";
-        api4.gtk_css_provider_load_from_data(provider, css, css.len);
-        api4.gtk_style_context_add_provider_for_display(display, provider, css_priority);
-        gtk.api.g_object_unref(provider);
-        css_added = true;
-    }
+    addCss(display, &css_added, "window.nanoui-transparent { background: none; }");
     api4.gtk_widget_add_css_class(win, "nanoui-transparent");
     return .alpha;
+}
+
+/// GTK 4.24+ owns the Wayland surface and its effect object. Check the actual
+/// display (GTK can run under Xwayland), without binding the protocol again.
+pub fn canBlur() bool {
+    if (!gtk.v4 or gtk.v4api.gtk_check_version(4, 24, 0) != null or !load4()) return false;
+    const display = gtk.api.gdk_display_get_default() orelse return false;
+    const wl = wayland orelse return false;
+    return wl.g_type_check_instance_is_a(display, wl.gdk_wayland_display_get_type()) != 0 and
+        wl.gdk_wayland_display_query_registry(display, "ext_background_effect_manager_v1") != 0;
+}
+
+/// Keep the explicit transparency class when the material is removed.
+pub fn setBlur(win: *gtk.Widget, on: bool) void {
+    const class = "nanoui-blur";
+    if (!on) return api4.gtk_widget_remove_css_class(win, class);
+    const display = gtk.api.gdk_display_get_default() orelse return;
+    // GTK 4.24 rebuilds the rounded blur mask pixel by pixel and includes
+    // the window shadow in the snapshot. Keep the blur rectangular
+    // without disabling decorations, so GTK still handles edge resizing.
+    addCss(display, &blur_css_added,
+        \\window.nanoui-blur { background: none; box-shadow: none; border-radius: 0; }
+    );
+    api4.gtk_widget_add_css_class(win, class);
 }
 
 /// Before the child draws: the window cleared to nothing.

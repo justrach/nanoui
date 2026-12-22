@@ -27,7 +27,7 @@ const Api = struct {
 };
 
 pub var api: Api = undefined;
-/// GTK 3's only (GTK 4's GL areas are opaque unless asked otherwise).
+/// GTK 3 only. GTK 4 already uses a texture with an alpha channel.
 var set_has_alpha: ?*const fn (area: *gtk.Widget, on: c_int) callconv(.c) void = null;
 var state: enum { unknown, loaded, missing } = .unknown;
 
@@ -45,11 +45,10 @@ fn load() bool {
     return state == .loaded;
 }
 
-/// A GL area asking for OpenGL 3.0, opaque unless `alpha` (a transparent
-/// window's); null without OpenGL.
-pub fn new(alpha: bool) ?*gtk.Widget {
+/// Request OpenGL 3.0. Only GTK 3 needs the alpha choice at creation.
+pub fn new(alpha: bool, snapshot_blur: bool) ?*gtk.Widget {
     if (!load()) return null;
-    const area = api.gtk_gl_area_new();
+    const area = if (snapshot_blur) @import("backdrop.zig").newArea(true) else api.gtk_gl_area_new();
     api.gtk_gl_area_set_use_es(area, 0);
     api.gtk_gl_area_set_required_version(area, 3, 0);
     if (set_has_alpha) |f| f(area, @intFromBool(alpha));

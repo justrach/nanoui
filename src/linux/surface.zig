@@ -77,8 +77,9 @@ pub const Surface = struct {
         // A shaped window reads its shape from the CPU's pixels; otherwise
         // OpenGL is required. There is no silent CPU fallback.
         const use_cpu = window.app.cpu_only or window.transparent == .shape;
-        const gl_area = if (use_cpu) null else (glarea.new(window.transparent == .alpha) orelse return error.OpenGLUnavailable);
-        const area = gl_area orelse g.gtk_drawing_area_new();
+        const alpha = window.transparent == .alpha or window.backdrop.isMaterial();
+        const gl_area = if (use_cpu) null else (glarea.new(alpha, window.snapshot_blur) orelse return error.OpenGLUnavailable);
+        const area = gl_area orelse if (window.snapshot_blur) @import("backdrop.zig").newArea(false) else g.gtk_drawing_area_new();
         // Keep the area alive through removal of its tick and IM callbacks.
         _ = g.g_object_ref_sink(area);
         self.* = .{
@@ -98,8 +99,7 @@ pub const Surface = struct {
         self.ctx.renderer = if (self.gl) "OpenGL" else "CPU";
         self.ctx.input.window_active = window.isFocused();
         self.active_signal = g.g_signal_connect_data(window.gtkwindow.?, "notify::is-active", @ptrCast(&onActive), self, null, 0);
-        // No theme background under a transparent window's view.
-        self.ctx.transparent_root = window.transparent != .none;
+        self.updateBackground();
         self.watches.start(self, &appearanceChanged);
         ime.connect(self);
         drop_files.connect(self);
@@ -172,7 +172,7 @@ pub const Surface = struct {
         const drop = drop_files.beforeBuild(self);
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
-        if (self.window.controls) |*controls| controls.center(c.title_bar_height);
+        if (self.window.controls) |*controls| controls.center(c.title_bar_height, gtk.v4 and self.gl);
         ime.afterBuild(self);
         if (drop) |item| item.finish(true);
         self.in_frame = false;
@@ -247,9 +247,15 @@ pub const Surface = struct {
         return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items, .time = self.ctx.time };
     }
 
+    pub fn updateBackground(self: *Surface) void {
+        const win = self.window;
+        self.ctx.transparent_root = win.transparent != .none or win.backdrop.isMaterial();
+        self.ctx.root_alpha = if (win.backdrop.isMaterial()) win.backdrop_tint.opacity else 0;
+    }
+
     /// What the frame is drawn over: nothing, in a transparent window.
     fn clearColor(self: *Surface) types.Color {
-        return if (self.window.transparent != .none) .transparent else self.ctx.theme.background;
+        return if (self.ctx.transparent_root) .transparent else self.ctx.theme.background;
     }
 
     fn updateCursor(self: *Surface) void {

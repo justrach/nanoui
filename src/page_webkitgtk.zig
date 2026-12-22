@@ -92,7 +92,7 @@ pub const Page = struct {
         const self = try gpa.create(Page);
         errdefer gpa.destroy(self);
 
-        const view = try newView(app, options.private);
+        const view = try newView(window, options.private);
         const manager = wk.api.webkit_web_view_get_user_content_manager(view);
         self.* = .{
             .queue = page.Queue(Window).init(window, options),
@@ -229,9 +229,11 @@ pub const Page = struct {
 };
 
 /// A view in the app's shared profile, or an isolated ephemeral profile for `private` pages.
-fn newView(app: *App, private: bool) !*gtk.Widget {
+fn newView(window: *Window, private: bool) !*gtk.Widget {
+    const app = window.app;
     const g = &gtk.api;
-    const kind = wk.api.webkit_web_view_get_type();
+    const base = wk.api.webkit_web_view_get_type();
+    const kind = if (window.snapshot_blur) @import("linux/backdrop.zig").WebView.getType(base) else base;
     if (private) {
         if (wk.six) {
             const context = try contextOf(app);
