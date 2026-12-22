@@ -24,6 +24,8 @@ pub fn open(options: Options) ?Made {
     // SDL 2.24 and later keep a transparent EGL window's alpha with
     // this; before it, `Native.clearOpaque` does on Wayland.
     if (options.transparent) _ = sdl.SDL_SetHint("SDL_VIDEO_EGL_ALLOW_TRANSPARENCY", "1");
+    // SDL 3 asks GLX for OpenGL ES first, and gives up where GLX has none.
+    if (c.over_sdl3) _ = sdl.SDL_SetHint("SDL_VIDEO_X11_FORCE_EGL", "1");
     if (options.gles and setGlAttributes(options.transparent)) {
         if (create(options, c.WINDOW_OPENGL)) |window| {
             if (makeContext(window, options.vsync)) |made| return made;
@@ -140,6 +142,9 @@ pub const Native = struct {
     /// X11: how many events Xlib has read and not handed out.
     queued_fn: ?*const fn (*anyopaque, c_int) callconv(.c) c_int = null,
     marshal: ?*const fn (*anyopaque, u32, ...) callconv(.c) void = null,
+    /// Wayland: wl_display_prepare_read and wl_display_cancel_read.
+    prepare_fn: ?*const fn (*anyopaque) callconv(.c) c_int = null,
+    cancel_fn: ?*const fn (*anyopaque) callconv(.c) void = null,
 
     pub fn of(window: *c.Window) Native {
         var info = std.mem.zeroes(c.WmInfo);
@@ -163,6 +168,10 @@ pub const Native = struct {
         if (std.c.dlsym(lib, if (wl) "wl_display_flush" else "XFlush")) |f| n.flush_fn = @ptrCast(@alignCast(f));
         if (wl) {
             if (std.c.dlsym(lib, "wl_proxy_marshal")) |f| n.marshal = @ptrCast(@alignCast(f));
+            if (std.c.dlsym(lib, "wl_display_cancel_read")) |cancel| if (std.c.dlsym(lib, "wl_display_prepare_read")) |prepare| {
+                n.cancel_fn = @ptrCast(@alignCast(cancel));
+                n.prepare_fn = @ptrCast(@alignCast(prepare));
+            };
         } else if (std.c.dlsym(lib, "XEventsQueued")) |f| {
             n.queued_fn = @ptrCast(@alignCast(f));
         }
@@ -175,6 +184,19 @@ pub const Native = struct {
         const queued = n.queued_fn orelse return false;
         // QueuedAlready: no read, no flush.
         return queued(n.display.?, 0) > 0;
+    }
+
+    /// Before a wait on the socket, `endWait` after it. Another thread that
+    /// reads the same Wayland display (a video sink's, a driver's) reads
+    /// SDL's events too, and the socket no longer says so. False when some
+    /// are there already. Until `endWait`, libwayland lets no thread read.
+    pub fn beginWait(n: Native) bool {
+        const prepare = n.prepare_fn orelse return true;
+        return prepare(n.display.?) == 0;
+    }
+
+    pub fn endWait(n: Native) void {
+        if (n.cancel_fn) |cancel| cancel(n.display.?);
     }
 
     /// Sends what the client queued for the display.

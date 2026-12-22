@@ -29,11 +29,55 @@ test "a wake from another thread draws one frame, then the loop idles" {
     _ = s.pump();
     if (offscreen(s)) try std.testing.expectEqual(before + 1, state.frames);
     try std.testing.expect(s.next == .none);
+    _ = showLooks(s);
     try std.testing.expectEqual(@as(c_int, -1), @import("loop.zig").timeout(s));
+}
+
+/// Waits out the looks after the first frame, with an SDL that has them
+/// (`Waker.swap_resizes`: 2.0.14 on Wayland), and what they learn. How
+/// many times the window was drawn meanwhile.
+fn showLooks(s: *sdl.Surface) u32 {
+    var presents: u32 = 0;
+    var quiet: u32 = 0;
+    for (0..200) |_| {
+        const last = s.last_present;
+        _ = s.pump();
+        if (s.last_present != last) presents += 1;
+        quiet = if (@import("loop.zig").timeout(s) == -1) quiet + 1 else 0;
+        if (quiet == 2) break;
+        // With nothing due a wait would have no end.
+        if (quiet == 0) s.wait();
+    }
+    return presents;
 }
 
 fn offscreen(s: *sdl.Surface) bool {
     return std.mem.eql(u8, s.videoDriver(), "offscreen");
+}
+
+test "an SDL that tells of a new size only as it swaps has the first frame shown again, and then rests" {
+    var state: Remote = .{};
+    const s = try openCpu(&state, .{});
+    defer s.destroy();
+    shared.settle(s, &state.frames);
+    _ = showLooks(s);
+    const frames = state.frames;
+    // As the loop starts on Wayland with SDL 2.0.14.
+    s.waker.swap_resizes = true;
+    s.waker.shown_again = 0;
+    s.waker.first_present = @import("../ui/clock.zig").now();
+    _ = s.pump();
+    const ms = @import("loop.zig").timeout(s);
+    try std.testing.expect(ms > 0 and ms <= 100);
+    const presents = showLooks(s);
+    // Another frame of the app's needs none: its swap tells of the size.
+    s.pending = true;
+    const after = showLooks(s);
+    if (!offscreen(s)) return;
+    try std.testing.expectEqual(@as(u32, 3), presents);
+    try std.testing.expectEqual(@as(u32, 1), after);
+    // Nothing was built for them: the frame shown is the last one.
+    try std.testing.expectEqual(frames + 1, state.frames);
 }
 
 test "a hidden window draws nothing and waits, whatever wakes it; shown, it draws" {

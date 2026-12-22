@@ -57,10 +57,22 @@ pub const Api = struct {
 
 pub var api: Api = undefined;
 var loaded = false;
+/// The version loaded.
+pub var version: Version = undefined;
+/// The library is sdl2-compat, SDL 2's functions over SDL 3: what newer
+/// distributions install as SDL 2. It counts its patch versions from 50.
+pub var over_sdl3 = false;
+
+/// Whether the SDL loaded is older than 2.0.`patch`.
+pub fn before(patch: u8) bool {
+    return version.major == 2 and version.minor == 0 and version.patch < patch;
+}
 
 /// Loads SDL 2's functions; false when it is not installed.
 pub fn load() bool {
     if (loaded) return true;
+    // SDL takes the launcher's token out of the environment, as GTK does.
+    @import("../linux/gtk.zig").protectStartupEnvp();
     const lib = std.c.dlopen("libSDL2-2.0.so.0", .{ .LAZY = true }) orelse
         std.c.dlopen("libSDL2.so", .{ .LAZY = true }) orelse return false;
     inline for (@typeInfo(Api).@"struct".field_names) |name| {
@@ -71,6 +83,8 @@ pub fn load() bool {
         };
         @field(api, name) = @ptrCast(@alignCast(sym));
     }
+    api.SDL_GetVersion(&version);
+    over_sdl3 = version.patch >= 50;
     loaded = true;
     return true;
 }
@@ -213,6 +227,8 @@ pub const K_UP = scancodeKey(82);
 pub const K_KP_ENTER = scancodeKey(88);
 pub const K_SELECT = scancodeKey(119);
 pub const K_AC_BACK = scancodeKey(270);
+/// SDL 3's number for it, which sdl2-compat passes on; Sleep in SDL 2.
+pub const K_AC_BACK_SDL3 = scancodeKey(282);
 
 comptime {
     // On every target built, not only where the tests run: 32-bit too.

@@ -1,10 +1,11 @@
 //! A surface's loop: SDL's events, frames when they are due, and nothing
-//! in between. Where SDL waits for events without polling (X11 from
-//! 2.0.16, Wayland from 2.0.18) the loop waits in SDL; before that
-//! `SDL_WaitEventTimeout` wakes every millisecond, so there the loop waits
-//! in `poll` on the window system's socket and an eventfd that `wake`
-//! writes, and lets SDL read what came. A window with no such socket
-//! (KMS/DRM, offscreen) waits as SDL does, which polls in every SDL 2.
+//! in between. Where SDL waits for events without polling (from 2.0.18)
+//! the loop waits in SDL; before that `SDL_WaitEventTimeout` wakes every
+//! millisecond (on X11, 2.0.16's sleeps through a SIGTERM instead), so
+//! there the loop waits in `poll` on the window system's socket and an
+//! eventfd that `wake` writes, and lets SDL read what came. A window with
+//! no such socket (KMS/DRM, offscreen) waits as SDL does, which polls in
+//! every SDL 2.
 const std = @import("std");
 const c = @import("c.zig");
 const events = @import("events.zig");
@@ -29,6 +30,10 @@ const repeat_ms: c_int = 20;
 /// second leaves its event to the next one).
 const push_looks: u8 = 25;
 
+/// When the loop shows the last frame again to learn the size its window
+/// got (`Waker.swap_resizes`), in seconds from the first present.
+const look_times = [_]f64{ 0.1, 0.4, 1.2 };
+
 /// Wakes the surface's loop from any thread: SDL's own event, or the
 /// eventfd the loop waits on beside the window system's socket.
 pub const Waker = struct {
@@ -48,6 +53,15 @@ pub const Waker = struct {
     owner: std.Thread.Id = 0,
     /// SDL repeats keys while its events are read (Wayland, before 2.0.18).
     client_repeat: bool = false,
+    /// SDL tells of a new size only as it swaps (Wayland, before 2.0.16).
+    /// The display gives a window its size as it maps, after the first swap,
+    /// and an idle app makes no second one: the loop shows the first frame
+    /// again a few times (`look_times`), and no more than that.
+    swap_resizes: bool = false,
+    /// When the first frame reached the window, with `swap_resizes`.
+    first_present: f64 = 0,
+    /// How many of `look_times` are past.
+    shown_again: u8 = 0,
     /// A wake is on its way: more of them before it lands are one.
     queued: std.atomic.Value(bool) = .init(false),
 
@@ -63,7 +77,7 @@ pub const Waker = struct {
         // By the driver's name: the window's handles may not be had (a
         // libwayland-client that is SDL's own, not the system's).
         const wayland = isDriver("wayland");
-        if (sdlWaits(v, wayland)) {
+        if (sdlWaits(v)) {
             if (w.kind == 0) std.log.warn("nanoui: SDL has no event left for wakes: frames come from input only", .{});
             // Any SDL 2's wait polls where the window system has no socket.
             if (!wayland and !isDriver("x11")) std.log.info(polls, .{ v.major, v.minor, v.patch });
@@ -71,6 +85,7 @@ pub const Waker = struct {
         }
         if (!w.watch(window)) std.log.info(polls, .{ v.major, v.minor, v.patch });
         w.client_repeat = wayland;
+        w.swap_resizes = wayland and v.patch < 16;
     }
 
     /// Waits on the window system's socket and an eventfd for wakes from
@@ -146,10 +161,10 @@ fn isDriver(name: []const u8) bool {
     return std.mem.eql(u8, std.mem.span(c.api.SDL_GetCurrentVideoDriver() orelse return false), name);
 }
 
-/// Whether this SDL waits for events without waking every millisecond.
-pub fn sdlWaits(v: c.Version, wayland: bool) bool {
-    if (v.major > 2 or v.minor > 0) return true;
-    return v.patch >= @as(u8, if (wayland) 18 else 16);
+/// Whether this SDL waits for events without waking every millisecond,
+/// and wakes for a signal.
+pub fn sdlWaits(v: c.Version) bool {
+    return v.major > 2 or v.minor > 0 or v.patch >= 18;
 }
 
 /// Runs until the window closes or `quitLoop`.
@@ -181,8 +196,20 @@ pub fn pump(s: *Surface) bool {
     if (motion) |*m| events.handle(s, m);
     if (s.waker.fd >= 0 and s.waker.take()) s.pending = true;
     if (s.pending or due(s, clock.now())) _ = s.frame();
+    if (lookAt(s)) |at| if (s.canDraw() and clock.now() >= at) {
+        s.waker.shown_again += 1;
+        s.unshown = true;
+    };
     s.show();
+    if (s.waker.swap_resizes and s.waker.first_present == 0) s.waker.first_present = s.last_present;
     return !s.quit.load(.acquire);
+}
+
+/// When to show the last frame again next (`Waker.swap_resizes`), if at all.
+fn lookAt(s: *const Surface) ?f64 {
+    const w = &s.waker;
+    if (!w.swap_resizes or w.first_present == 0 or w.shown_again == look_times.len) return null;
+    return w.first_present + look_times[w.shown_again];
 }
 
 /// A frame's time came: the next beat, or the later one a view asked for.
@@ -212,6 +239,8 @@ pub fn wait(s: *Surface) void {
             s.waker.looks -= 1;
             if (ms < 0 or ms > repeat_ms) ms = repeat_ms;
         }
+        if (!s.waker.native.beginWait()) return;
+        defer s.waker.native.endWait();
         // Replies SDL queued while it read (a pong, a configure's ack).
         s.waker.native.flush();
         if (s.waker.native.readAhead()) return;
@@ -240,19 +269,22 @@ pub fn timeout(s: *Surface) c_int {
     if (!s.canDraw()) return -1;
     if (s.pending or s.unshown) return 0;
     const now = clock.now();
-    const left: f64 = switch (s.next) {
-        .beat => if (s.vsync) return 0 else s.beat_at - now,
-        .later => s.next_at - now,
-        .none => return -1,
+    const never = std.math.inf(f64);
+    const next: f64 = switch (s.next) {
+        .beat => if (s.vsync) return 0 else s.beat_at,
+        .later => s.next_at,
+        .none => never,
     };
+    const at = @min(next, lookAt(s) orelse never);
+    if (at == never) return -1;
+    const left = at - now;
     if (left <= 0) return 0;
     return @intFromFloat(@ceil(@min(left, 3600) * 1000));
 }
 
 test "which SDL waits without polling" {
-    try std.testing.expect(!sdlWaits(.{ .major = 2, .minor = 0, .patch = 14 }, false));
-    try std.testing.expect(sdlWaits(.{ .major = 2, .minor = 0, .patch = 16 }, false));
-    try std.testing.expect(!sdlWaits(.{ .major = 2, .minor = 0, .patch = 16 }, true));
-    try std.testing.expect(sdlWaits(.{ .major = 2, .minor = 0, .patch = 18 }, true));
-    try std.testing.expect(sdlWaits(.{ .major = 2, .minor = 32, .patch = 4 }, true));
+    try std.testing.expect(!sdlWaits(.{ .major = 2, .minor = 0, .patch = 14 }));
+    try std.testing.expect(!sdlWaits(.{ .major = 2, .minor = 0, .patch = 16 }));
+    try std.testing.expect(sdlWaits(.{ .major = 2, .minor = 0, .patch = 18 }));
+    try std.testing.expect(sdlWaits(.{ .major = 2, .minor = 32, .patch = 4 }));
 }

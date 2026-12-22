@@ -2,7 +2,8 @@
 //! Skipped where SDL 2 isn't installed or has no such driver. Keys and
 //! text go in as SDL's own events, through the surface's loop. Here: what
 //! the tests share, then keys, the D-pad's focus and text; the loop and
-//! the window are in `tests_loop.zig`, the pointer in `tests_pointer.zig`.
+//! the window are in `tests_loop.zig`, the pointer in `tests_pointer.zig`,
+//! the D-pad among boxes that clip in `tests_dpad.zig`.
 const std = @import("std");
 const c = @import("c.zig");
 const sdl = @import("sdl.zig");
@@ -123,7 +124,8 @@ pub fn text(s: *sdl.Surface, what: []const u8) void {
     t.kind = c.TEXTINPUT;
     t.window = s.window_id;
     @memcpy(t.text[0..what.len], what);
-    _ = c.api.SDL_PushEvent(&e);
+    // sdl2-compat crashes on a text event that is pushed.
+    if (c.over_sdl3) @import("events.zig").handle(s, &e) else _ = c.api.SDL_PushEvent(&e);
     _ = s.pump();
 }
 
@@ -176,6 +178,7 @@ test "Back is the view's escape, unless the app's hook takes it first" {
 }
 
 test "a key with no keycode goes by its scancode, and an alias makes it Back" {
+    if (c.load() and c.over_sdl3) return error.SkipZigTest; // sdl2-compat changes an event that is pushed.
     var state: Remote = .{};
     const Hook = struct {
         fn call(ptr: ?*anyopaque, sym: i32, down: bool) bool {
@@ -211,13 +214,7 @@ test "typed text reaches the focused field" {
     defer s.destroy();
     _ = s.pump();
     _ = s.pump();
-    var e = std.mem.zeroes(c.Event);
-    const t: *c.TextInputEvent = @ptrCast(&e);
-    t.kind = c.TEXTINPUT;
-    t.window = s.window_id;
-    @memcpy(t.text[0..5], "café");
-    _ = c.api.SDL_PushEvent(&e);
-    _ = s.pump();
+    text(s, "café");
     try std.testing.expectEqualStrings("café", state.field.buf.items);
 }
 
@@ -291,6 +288,32 @@ test "in a grid the D-pad goes to the button that way, not the next Tab stop" {
     try std.testing.expectEqual(@as(?usize, 3), state.clicked);
 }
 
+test "a key the app takes types nothing, and what it changed is drawn" {
+    var state: Remote = .{ .with_field = true };
+    defer state.field.buf.deinit(std.heap.c_allocator);
+    const Hook = struct {
+        fn call(_: ?*anyopaque, sym: i32, _: bool) bool {
+            return sym == 'q';
+        }
+    };
+    const s = try openCpu(&state, .{ .on_key = .{ .ptr = null, .call = Hook.call } });
+    defer s.destroy();
+    settle(s, &state.frames);
+    tap(s, c.K_TAB);
+    try std.testing.expect(s.ctx.focused_text != null);
+    settle(s, &state.frames);
+    const before = state.frames;
+    push(s, c.KEYDOWN, 'q');
+    _ = s.pump();
+    try std.testing.expect(state.frames > before);
+    text(s, "q");
+    push(s, c.KEYUP, 'q');
+    push(s, c.KEYDOWN, 'w');
+    _ = s.pump();
+    text(s, "w");
+    try std.testing.expectEqualStrings("w", state.field.buf.items);
+}
+
 test "Space presses the focused button, and a character with no field is the view's text" {
     var state: Remote = .{};
     const s = try openCpu(&state, .{ .dpad = true });
@@ -325,6 +348,7 @@ test "a key's modifiers are the ones it came with" {
 }
 
 test "a shortcut's key types nothing into the field" {
+    if (c.load() and c.over_sdl3) return error.SkipZigTest; // sdl2-compat changes an event that is pushed.
     var state: Remote = .{ .with_field = true };
     const s = try openCpu(&state, .{});
     defer s.destroy();
@@ -339,6 +363,12 @@ test "a shortcut's key types nothing into the field" {
     k.keysym.mod = 0x0100;
     _ = c.api.SDL_PushEvent(&e);
     text(s, "f");
+    try std.testing.expectEqualStrings("", state.field.buf.items);
+    // Nor does Ctrl and a digit, for which SDL gives text on X11.
+    k.keysym.sym = '1';
+    k.keysym.mod = 0x0040;
+    _ = c.api.SDL_PushEvent(&e);
+    text(s, "1");
     try std.testing.expectEqualStrings("", state.field.buf.items);
     // The next key, plain, types.
     push(s, c.KEYDOWN, 'g');

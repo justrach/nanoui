@@ -72,7 +72,8 @@ fn held(s: *Surface, mod: u16) keys.Mods {
 /// scancodes of its own for some keys) goes by its scancode, the
 /// way SDL names every key that has no character; then the app's aliases.
 fn keycode(s: *Surface, k: c.Keysym) i32 {
-    const sym = if (k.sym == 0 and k.scancode > 0) c.scancodeKey(k.scancode) else k.sym;
+    var sym = if (k.sym == 0 and k.scancode > 0) c.scancodeKey(k.scancode) else k.sym;
+    if (c.over_sdl3 and sym == c.K_AC_BACK_SDL3) sym = c.K_AC_BACK;
     for (s.options.key_aliases) |a| if (a.from == sym) return a.to;
     return sym;
 }
@@ -83,7 +84,12 @@ fn key(s: *Surface, k: *const c.KeyboardEvent) void {
     const sym = keycode(s, k.keysym);
     // Text with no key of its own (an on-screen keyboard) is typed again.
     if (!down) s.drop_text = false;
-    if (s.options.on_key) |hook| if (hook.call(hook.ptr, sym, down)) return;
+    if (s.options.on_key) |hook| if (hook.call(hook.ptr, sym, down)) {
+        // Taken: it types nothing, and what the app changed is drawn.
+        s.drop_text = down;
+        s.pending = true;
+        return;
+    };
     // The key's own modifiers: SDL reads many events at once, and what
     // is held by the time this one is handled may be something else.
     var mods = held(s, k.keysym.mod);
@@ -95,7 +101,9 @@ fn key(s: *Surface, k: *const c.KeyboardEvent) void {
         mods.alt = false;
         in.alt = false;
     }
-    s.drop_text = mods.alt or mods.cmd;
+    // SDL gives text for Ctrl and a digit on X11, and before 2.0.18 for
+    // Ctrl and any key on Wayland.
+    s.drop_text = mods.ctrl or mods.alt or mods.cmd;
     const p = keys.press(sym, mods, editing, s.options.dpad);
     if (p.shortcut) |sc| {
         const plain_ctrl = sc.ctrl and !sc.alt and !sc.cmd;
@@ -165,9 +173,12 @@ fn left(s: *Surface) void {
 }
 
 fn button(s: *Surface, b: *const c.MouseButtonEvent) void {
-    if (b.window != s.window_id) return;
+    // Before 2.0.22 SDL names no window for a button let go outside it, and
+    // gives the window's nearest point: it was let go over nothing there.
+    const outside = b.window == 0 and b.kind == c.MOUSEBUTTONUP and s.ctx.input.down;
+    if (b.window != s.window_id and !outside) return;
     _ = modifiers(s);
-    s.ctx.input.mouse = s.pointOf(b.x, b.y);
+    s.ctx.input.mouse = if (outside) .{ .x = -1e6, .y = -1e6 } else s.pointOf(b.x, b.y);
     const down = b.kind == c.MOUSEBUTTONDOWN;
     switch (b.button) {
         c.BUTTON_LEFT => {
@@ -190,17 +201,20 @@ fn button(s: *Surface, b: *const c.MouseButtonEvent) void {
 fn wheel(s: *Surface, w: *const c.MouseWheelEvent) void {
     if (w.window != s.window_id) return;
     _ = modifiers(s);
-    // SDL counts the wheel's notches, up and right positive; a notch is
-    // 48 points.
-    const flipped: i32 = if (w.direction == 1) -1 else 1;
-    const dx: f32 = @floatFromInt(w.x * flipped * -48);
-    const dy: f32 = @floatFromInt(w.y * flipped * 48);
-    if (dx == 0 and dy == 0) return;
-    if (dy != 0 and s.ctx.applyScroll(dy)) {
-        _ = s.frame();
-        s.ctx.updateHot();
-    } else if (s.ctx.wants_wheel) {
-        s.ctx.input.scroll = .{ .x = dx, .y = dy };
-        _ = s.frame();
-    }
+    // SDL counts the wheel's notches, up and right positive (left before
+    // 2.0.18), the way the user's setting has them (`direction` only says
+    // that it turned them); a notch is 48 points.
+    const right: i32 = if (c.before(18)) -1 else 1;
+    const dx: f32 = @floatFromInt(w.x * right * -48);
+    const dy: f32 = @floatFromInt(w.y * 48);
+    const took = dy != 0 and s.ctx.applyScroll(dy);
+    // What no list took is the view's, if it reads the wheel; sideways,
+    // the frame scrolls the row under the pointer.
+    const read = dy != 0 and !took and (s.ctx.wants_wheel or s.ctx.wheelAt());
+    if (!took and !read and dx == 0) return;
+    s.ctx.input.scroll = .{ .x = dx, .y = if (read) dy else 0 };
+    // A frame that only moves what a list drew reads no sideways wheel.
+    if (dx != 0) s.ctx.retain.scroll_delta = false;
+    _ = s.frame();
+    if (took) s.ctx.updateHot();
 }

@@ -13,9 +13,17 @@ const Panel = struct {
     with_field: bool = false,
     /// More rows than the window holds, in a box that scrolls.
     long: bool = false,
+    /// A row wider than the window, that scrolls sideways.
+    wide: bool = false,
 
     fn view(s: *Panel, ctx: *ui.Context) void {
         s.frames += 1;
+        if (s.wide) {
+            ui.row(ctx, .{ .width = .fill, .gap = 8, .scroll_x = true });
+            defer ui.end(ctx);
+            for ([_][]const u8{ "A", "B", "C", "D", "E", "F", "G", "H" }) |name| _ = ui.button(ctx, name, .{ .width = .{ .px = 200 } });
+            return;
+        }
         if (s.long) {
             ui.scroll(ctx, .{ .width = .fill, .height = .fill, .gap = 8 });
             defer ui.end(ctx);
@@ -91,6 +99,25 @@ test "a click presses the button: move, down and up in one turn of the loop, or 
     try std.testing.expectEqual(@as(u32, 2), state.clicks);
 }
 
+test "a button let go outside the window is let go, though SDL names no window" {
+    var state: Panel = .{};
+    const s = try open(&state, .{ .gles = false });
+    defer s.destroy();
+    const at = onButton(s);
+    mouse(s, c.MOUSEMOTION, at[0], at[1]);
+    mouse(s, c.MOUSEBUTTONDOWN, at[0], at[1]);
+    _ = s.pump();
+    try std.testing.expect(s.ctx.input.down);
+    // As SDL before 2.0.22 sends it, at the window's nearest point, which
+    // the button may reach; no driver of the tests' does.
+    var e = std.mem.zeroes(c.Event);
+    const b: *c.MouseButtonEvent = @ptrCast(&e);
+    b.* = .{ .kind = c.MOUSEBUTTONUP, .timestamp = 0, .window = 0, .which = 0, .button = c.BUTTON_LEFT, .state = 0, .clicks = 1, .pad = 0, .x = at[0], .y = at[1] };
+    @import("events.zig").handle(s, &e);
+    try std.testing.expect(!s.ctx.input.down);
+    try std.testing.expectEqual(@as(u32, 0), state.clicks);
+}
+
 test "with a scale of its own the view is smaller and the pointer lands where it shows" {
     var state: Panel = .{};
     const s = try open(&state, .{ .gles = false, .scale = 2 });
@@ -104,6 +131,7 @@ test "with a scale of its own the view is smaller and the pointer lands where it
 }
 
 test "the wheel scrolls what is under the pointer" {
+    if (c.load() and c.over_sdl3) return error.SkipZigTest; // sdl2-compat changes an event that is pushed.
     var state: Panel = .{ .long = true };
     const s = try open(&state, .{ .gles = false });
     defer s.destroy();
@@ -117,6 +145,79 @@ test "the wheel scrolls what is under the pointer" {
     _ = s.pump();
     _ = s.pump();
     try std.testing.expect(s.ctx.nodes.items[2].rect.y < first);
+}
+
+fn wheel(s: *sdl.Surface, x: i32, y: i32, direction: u32) void {
+    var e = std.mem.zeroes(c.Event);
+    const w: *c.MouseWheelEvent = @ptrCast(&e);
+    w.* = .{ .kind = c.MOUSEWHEEL, .timestamp = 0, .window = s.window_id, .which = 0, .x = x, .y = y, .direction = direction };
+    @import("events.zig").handle(s, &e);
+    _ = s.pump();
+    _ = s.pump();
+}
+
+test "a wheel the user's setting turned around scrolls as it says" {
+    var state: Panel = .{ .long = true };
+    const s = try open(&state, .{ .gles = false });
+    defer s.destroy();
+    mouse(s, c.MOUSEMOTION, 100, 100);
+    _ = s.pump();
+    const top = s.ctx.nodes.items[2].rect.y;
+    wheel(s, 0, -2, 0);
+    const once = s.ctx.nodes.items[2].rect.y;
+    try std.testing.expect(once < top);
+    wheel(s, 0, -2, 1);
+    try std.testing.expect(s.ctx.nodes.items[2].rect.y < once);
+}
+
+test "a sideways wheel scrolls a row under the pointer, and back" {
+    var state: Panel = .{ .wide = true };
+    const s = try open(&state, .{ .gles = false });
+    defer s.destroy();
+    mouse(s, c.MOUSEMOTION, 100, 20);
+    _ = s.pump();
+    const left = s.ctx.nodes.items[2].rect.x;
+    const right = sdlRight();
+    wheel(s, 2 * right, 0, 0);
+    try std.testing.expect(s.ctx.nodes.items[2].rect.x < left);
+    wheel(s, -2 * right, 0, 0);
+    try std.testing.expectEqual(left, s.ctx.nodes.items[2].rect.x);
+}
+
+/// A notch to the right, as the SDL loaded counts it.
+fn sdlRight() i32 {
+    return if (c.before(18)) -1 else 1;
+}
+
+/// A list that scrolls down, in a box that scrolls sideways.
+const Sheet = struct {
+    fn view(_: *Sheet, ctx: *ui.Context) void {
+        ui.row(ctx, .{ .width = .fill, .height = .fill, .scroll_x = true });
+        defer ui.end(ctx);
+        ui.column(ctx, .{ .width = .{ .px = 2000 }, .height = .{ .px = 200 }, .scroll = true });
+        defer ui.end(ctx);
+        var name: [8]u8 = undefined;
+        for (0..40) |i| _ = ui.button(ctx, std.fmt.bufPrint(&name, "Row {d}", .{i}) catch "", .{});
+    }
+};
+
+test "a wheel turned both ways at once scrolls both ways" {
+    var state: Sheet = .{};
+    const s = try shared.openView(.init(&state, Sheet.view), .{ .gles = false });
+    defer s.destroy();
+    mouse(s, c.MOUSEMOTION, 100, 50);
+    _ = s.pump();
+    _ = s.pump();
+    const row = for (s.ctx.nodes.items, 0..) |n, i| {
+        if (n.interactive) break i;
+    } else unreachable;
+    const from = s.ctx.nodes.items[row].rect;
+    for (0..3) |_| wheel(s, sdlRight(), -1, 0);
+    s.pending = true;
+    _ = s.pump();
+    const to = s.ctx.nodes.items[row].rect;
+    try std.testing.expectEqual(@as(f32, -144), to.x - from.x);
+    try std.testing.expect(to.y < from.y);
 }
 
 test "Ctrl+V, A, C and X in a field go through SDL's clipboard" {

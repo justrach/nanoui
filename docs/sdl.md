@@ -29,20 +29,30 @@ from any machine (`-Dtarget=arm-linux-gnueabi`, say).
 
 ## What it ran on
 
-All of it with Mesa's software OpenGL ES, in containers and under qemu:
-no GPU's driver, no vendor's compositor and no device yet.
+All but the last with Mesa's software OpenGL ES, in containers and under
+qemu.
 
-- The tests: SDL 2.30 and 2.32 on the offscreen driver; SDL 2.0.14,
-  2.0.16, 2.0.18 and 2.0.22 on X11 (Xvfb) and on Wayland (headless
-  sway); as a 32-bit ARM binary under qemu, SDL 2.32, offscreen.
+- The tests: SDL 2.24 to 2.32 on the offscreen driver; 2.0.14 to 2.32 on
+  X11 (Xvfb), each release but the odd-numbered ones; 2.0.14 to 2.0.22,
+  2.30 and 2.32 on Wayland (headless sway); as a 32-bit ARM binary under
+  qemu, SDL 2.32, offscreen; and sdl2-compat 2.32 over SDL 3.4 (below).
 - A probe outside this tree, for what tests can't see, with SDL 2.0.14,
   2.0.16, 2.0.18, 2.0.22 and 2.32. No wakeup while idle: on Xvfb with
   each of the five, on headless weston with 2.0.14 and 2.32, on sway
   with 2.0.14 to 2.0.22. Keys from the window system: on Xvfb with each
   of the five. A held key repeating: on sway with 2.0.14 to 2.0.22. A
   transparent window over a coloured desktop: on sway with 2.0.14.
+- One device: a 32-bit ARM board with its GPU vendor's OpenGL ES 3
+  driver and the vendor's SDL 2.0.14 on Wayland. The view drew; that
+  SDL's keys are not read (see "Not there").
 
 SDL 2.0.14 is the oldest it ran with.
+
+Newer distributions install sdl2-compat as SDL 2: its functions, over
+SDL 3. The host reads that library's Back key by SDL 3's number, and asks
+it for EGL on X11 (the hint `SDL_VIDEO_X11_FORCE_EGL`), without which it
+gives no OpenGL ES there. Three tests are skipped on it, for it changes or
+crashes on an event that is pushed.
 
 ## Options
 
@@ -55,7 +65,7 @@ SDL 2.0.14 is the oldest it ran with.
 | `dpad` | a remote: arrows move the focus, which is ringed (below) |
 | `cursor` | false hides the pointer's cursor |
 | `gles` | false: the CPU renderer always |
-| `vsync` | false: the swap never waits; the loop paces frames at 60 a second. The host drops it by itself when swaps return well inside the display's period, which a frame slow to draw hides |
+| `vsync` | false: the swap never waits; the loop paces frames at 60 a second. The host drops it by itself, for good, when swaps return well inside the display's period as it was at `create`; a frame slow to draw hides that |
 | `on_key` | SDL keycodes before the view sees them (media keys) |
 | `key_aliases` | keycodes read as others: a device's own Back key as Escape |
 
@@ -79,17 +89,29 @@ each refresh while something moves, or when a view's timer is due.
 `wake()` and `quitLoop()` are safe from any thread;
 `Context.requestFrameFromAnyThread` reaches `wake()` too.
 
-SDL waits for events without polling from 2.0.16 on X11 and 2.0.18 on
-Wayland. Before that its wait wakes every millisecond, so there the loop
-waits in `poll` on the display's socket and an eventfd that `wake()`
-writes; an SDL event another thread pushes ends the wait as well (the
-surface is created on the thread that runs its loop).
+SDL waits for events without polling from 2.0.18. Before that its wait
+wakes every millisecond (2.0.16's on X11 doesn't, but sleeps through a
+SIGTERM), so there the loop waits in `poll` on the display's socket and an
+eventfd that `wake()` writes; an SDL event another thread pushes ends the
+wait as well (the surface is created on the thread that runs its loop).
 
 Two waits there are not for an event alone, each because that SDL gives
 no event to wait for. SDL tells of an event another thread pushes before
 it queues it, so the loop looks for it every 20 ms for half a second.
 And while a key is held on Wayland it looks in every 20 ms, for SDL to
 repeat the key as it reads events.
+
+SDL before 2.0.16 tells of a Wayland window's new size only as it swaps.
+The window gets its size as it maps, after the first swap, so the loop shows
+the first frame again three times in the next 1.2 seconds. A window resized
+later, while the app is idle, follows at its next frame: input, a `wake()`.
+(2.0.14 crashes by itself when a display's mode or scale changes while a
+window is open.)
+
+In that SDL a swap that waits (`vsync`) also blocks for as long as the
+compositor shows none of the window, and `quitLoop()` and SIGTERM with it.
+An app that draws while covered (a player whose position moves on) sets
+`vsync = false` there.
 
 A window with no display socket to wait on (KMS/DRM, offscreen) polls
 every millisecond while idle, with any SDL 2: SDL's own wait does, and
@@ -159,11 +181,24 @@ SDL gives no context, instead of skipping them.
 For an app that opens SDL windows of its own: the surface sets SDL's
 OpenGL attributes (OpenGL ES 3, eight bits a channel), the hints
 `SDL_VIDEO_EGL_ALLOW_TRANSPARENCY` (a transparent surface) and
-`SDL_FRAMEBUFFER_ACCELERATION` (above), stops SDL's text input until a
-field has the focus, and with `cursor = false` hides the cursor. They
-stay after `destroy`.
+`SDL_FRAMEBUFFER_ACCELERATION` (above), on sdl2-compat
+`SDL_VIDEO_X11_FORCE_EGL`, stops SDL's text input until a field has the
+focus, and with `cursor = false` hides the cursor. They stay after
+`destroy`.
+
+The loop takes every event off SDL's one queue, and drops those of other
+windows and of controllers: an app that wants them watches for them
+(`SDL_AddEventWatch`).
+
+SDL keeps the display awake while its video runs. An app that should let
+it sleep sets `SDL_VIDEO_ALLOW_SCREENSAVER=1` in the environment before
+`create`.
 
 ## Not there
 
 Input-method composition, an app's own cursor shapes, more than one
 window, and everything `App` does.
+
+Some vendors change SDL's structures. Where `SDL_KeyboardEvent` is laid out
+differently, as on the board above, a remote's keys are not read right:
+nothing at run time tells such an SDL from another.

@@ -19,11 +19,12 @@ pub fn move(c: *Context, dir: Direction) bool {
     const held = c.focus != 0 and std.mem.indexOfScalar(u64, ids, c.focus) != null;
     var best: ?u64 = if (held) null else ids[0];
     if (held) {
-        const from = rectOf(c, c.focus) orelse return false;
+        const from = lastRect(c, c.focus) orelse return false;
+        var sight: Sight = .init(c, ids);
         var best_cost = std.math.inf(f32);
         for (ids) |id| {
             if (id == c.focus) continue;
-            const cost = costOf(from, rectOf(c, id) orelse continue, dir) orelse continue;
+            const cost = costOf(from, sight.rectOf(id) orelse continue, dir) orelse continue;
             if (cost < best_cost) {
                 best_cost = cost;
                 best = id;
@@ -37,15 +38,98 @@ pub fn move(c: *Context, dir: Direction) bool {
     return true;
 }
 
+const none = std.math.maxInt(u32);
+
+/// Where the stops show, for one move of the focus.
+const Sight = struct {
+    c: *const Context,
+    ids: []const u64,
+    /// The node that has the focus.
+    held: u32,
+    /// The last stop's node: stops come in the tree's order.
+    last: u32 = 0,
+    /// The last box that hid a stop, and whether another stop shows in it.
+    box: u32 = none,
+    box_shows: bool = false,
+
+    fn init(c: *const Context, ids: []const u64) Sight {
+        var s: Sight = .{ .c = c, .ids = ids, .held = none };
+        s.held = s.nodeOf(c.focus);
+        return s;
+    }
+
+    /// A stop's node in the last frame, `none` when it had none.
+    fn nodeOf(s: *Sight, id: u64) u32 {
+        const nodes = s.c.nodes.items;
+        for (0..nodes.len) |k| {
+            const i = (s.last + k) % nodes.len;
+            if (nodes[i].id != id) continue;
+            s.last = @intCast(i);
+            return s.last;
+        }
+        return none;
+    }
+
+    /// Where a stop is to be reached: the part of it that shows inside the
+    /// boxes that clip it. A list's rows go on under what is below the
+    /// list, and aren't there. In a box that has the focus too the whole
+    /// stop counts, for that box scrolls to it; and where a box shows none
+    /// of its stops (a long text over a button), the box stands for them.
+    fn rectOf(s: *Sight, id: u64) ?Rect {
+        const at = s.nodeOf(id);
+        if (at == none) return lastRect(s.c, id);
+        const hidden = switch (s.shows(at)) {
+            .part => |r| return r,
+            .hidden => |box| box,
+        };
+        if (hidden != s.box) {
+            const last = s.last;
+            defer s.last = last;
+            s.box = hidden;
+            s.box_shows = for (s.ids) |other| {
+                const o = s.nodeOf(other);
+                if (o != none and s.within(o, hidden) and s.shows(o) == .part) break true;
+            } else false;
+        }
+        if (s.box_shows) return null;
+        return switch (s.shows(hidden)) {
+            .part => |r| r,
+            .hidden => null,
+        };
+    }
+
+    /// The part of a node that shows, or the box that hides all of it.
+    fn shows(s: *const Sight, at: u32) union(enum) { part: Rect, hidden: u32 } {
+        const nodes = s.c.nodes.items;
+        var r = nodes[at].rect;
+        var i = at;
+        // A layer is drawn over the page, and nothing under it clips it.
+        while (nodes[i].style.layer == 0 and nodes[i].parent != none) {
+            i = nodes[i].parent;
+            const st = &nodes[i].style;
+            if (!st.scroll and !st.scroll_x and !st.clip) continue;
+            if (s.held != none and s.within(s.held, i)) continue;
+            r = r.intersect(nodes[i].rect);
+            if (r.w <= 0 or r.h <= 0) return .{ .hidden = i };
+        }
+        return .{ .part = r };
+    }
+
+    fn within(s: *const Sight, node: u32, box: u32) bool {
+        var i = node;
+        while (i != none) : (i = s.c.nodes.items[i].parent) if (i == box) return true;
+        return false;
+    }
+};
+
 /// Where the last frame put a box.
-fn rectOf(c: *const Context, id: u64) ?Rect {
+fn lastRect(c: *const Context, id: u64) ?Rect {
     return c.rects.get(id) orelse c.prev_rects.get(id);
 }
 
 /// Scrolls the boxes around `id` until it is inside them, as far as they
 /// go. True when one scrolled: draw another frame.
 pub fn reveal(c: *Context, id: u64) bool {
-    const none = std.math.maxInt(u32);
     var i: u32 = none;
     for (c.nodes.items, 0..) |n, k| if (n.id == id) {
         i = @intCast(k);

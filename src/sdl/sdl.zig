@@ -49,4 +49,5 @@ test {
     _ = @import("tests_sdl.zig");
     _ = @import("tests_loop.zig");
     _ = @import("tests_pointer.zig");
+    _ = @import("tests_dpad.zig");
 }

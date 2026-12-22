@@ -129,8 +129,9 @@ pub const Surface = struct {
     quit: std.atomic.Value(bool) = .init(false),
     waker: loop.Waker = .{},
     cursor: cursor_mod.State = .{},
-    /// The key just pressed was a shortcut (the view took it, or it came
-    /// with Alt or a GUI key): the text SDL sends for it is not typed.
+    /// The key just pressed was a shortcut (the view or `on_key` took it, or
+    /// it came with Ctrl, Alt or a GUI key): the text SDL sends for it is
+    /// not typed.
     drop_text: bool = false,
     /// The focus ring as the host set it (`ringFocus`).
     ring: ?FocusRing = null,
