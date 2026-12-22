@@ -10,6 +10,7 @@ const page_drop = @import("page_drop.zig");
 const page_request = @import("page_request.zig");
 const page_ipc = @import("page_ipc.zig");
 const linux_drop = @import("linux/page_drop.zig");
+const page_scope = @import("linux/page_scope.zig");
 const file_drag = @import("page_webkitgtk_file_drag.zig");
 const page_download = @import("linux/page_download.zig");
 const window_mod = @import("linux/window.zig");
@@ -29,8 +30,7 @@ pub const Page = struct {
     policy_signal: c_ulong = 0,
     load_changed_signal: c_ulong = 0,
     load_failed_signal: c_ulong = 0,
-    scope: page_request.ActiveScope = .{},
-    scope_started: bool = false,
+    scope: page_scope.LoadScope = .{},
     drop_session: page_drop.Session = .{},
     drop_gtk: linux_drop.State(Page) = .{},
     file_drag: file_drag.Host = .{},
@@ -138,7 +138,7 @@ pub const Page = struct {
         gtk.api.g_signal_handler_disconnect(self.view, self.load_changed_signal);
         gtk.api.g_signal_handler_disconnect(self.view, self.load_failed_signal);
         gtk.api.g_object_unref(self.view);
-        self.scope.clear(self.queue.gpa);
+        self.scope.deinit(self.queue.gpa);
         self.queue.deinit();
         // Closed by a call, drop, download, or policy callback it is still answering:
         // `freeClosed`, `leaveDrop`, `leaveDownload`, or `leaveNav` frees it on return.
@@ -183,13 +183,12 @@ pub const Page = struct {
     pub fn load(self: *Page, url: []const u8) void {
         self.drop_session.onNavigate();
         file_drag.invalidate(self);
-        self.scope.clear(self.queue.gpa);
-        self.scope_started = false;
         var buf: [2048]u8 = undefined;
         const full = page_request.resolveUrl(&buf, url);
         const gpa = self.queue.gpa;
         const z = gpa.dupeSentinel(u8, full, 0) catch return;
         defer gpa.free(z);
+        self.scope.begin(gpa, full, &.{}) catch return;
         self.queue.setCurrent(url);
         self.queue.dom_ready = false;
         wk.api.webkit_web_view_load_uri(self.view, z);
@@ -218,10 +217,11 @@ pub const Page = struct {
             defer gpa.free(z_val);
             wk.req_api.soup_message_headers_replace(hdrs, z_name, z_val);
         }
+        // As WebKit spells it, which is how its policy decisions will.
+        const spelled = if (wk.req_api.webkit_uri_request_get_uri(uri_req)) |u| std.mem.span(u) else full;
+        try self.scope.begin(gpa, spelled, req.headers);
         self.drop_session.onNavigate();
         file_drag.invalidate(self);
-        self.scope.set(gpa, full, req.headers);
-        self.scope_started = false;
         self.queue.setCurrent(req.url);
         self.queue.dom_ready = false;
         wk.req_api.webkit_web_view_load_request(self.view, uri_req);
@@ -335,6 +335,19 @@ fn onTerminated(_: *anyopaque, reason: c_int, _: ?*anyopaque) callconv(.c) void 
 
 const GError = extern struct { domain: u32, code: c_int, message: ?[*:0]const u8 };
 
+/// The headers a navigation would send, for `page_scope`.
+const RequestHeaders = struct {
+    list: ?*anyopaque = null,
+
+    pub fn has(self: RequestHeaders, name: []const u8) bool {
+        const list = self.list orelse return false;
+        var buf: [256]u8 = undefined;
+        // One too long to look up is taken to be there: that keeps it in.
+        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{name}, 0) catch return true;
+        return wk.req_api.soup_message_headers_get_one(list, z) != null;
+    }
+};
+
 fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, data: ?*anyopaque) callconv(.c) c_int {
     // 0 = WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION, 1 = NEW_WINDOW_ACTION, 2 = RESPONSE.
     const self: *Page = @ptrCast(@alignCast(data));
@@ -348,7 +361,8 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
     }
     const nav_policy = self.queue.options.navigation_policy;
     const allow = self.queue.options.allow_request;
-    const need_uri = nav_policy != null or allow != null or (decision_type == 0 and self.scope.origin_url != null);
+    const watching = decision_type == 0 and self.scope.watching();
+    const need_uri = nav_policy != null or allow != null or watching;
     if (!need_uri) return 0;
     const action = wk.req_api.webkit_navigation_policy_decision_get_navigation_action(decision) orelse {
         if (nav_policy != null or allow != null) {
@@ -372,9 +386,11 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
         return 0;
     };
     const uri = std.mem.span(uri_z);
+    const is_redir = wk.req_api.webkit_navigation_action_is_redirect(action) != 0;
+    const headers: RequestHeaders = .{ .list = if (watching) wk.req_api.webkit_uri_request_get_http_headers(req) else null };
+    if (watching) self.scope.deciding(uri, is_redir, headers);
     if (nav_policy) |policy| {
         if (!page.ownUrl(uri)) {
-            const is_redir = if (wk.nav_is_redirect) |f| f(action) != 0 else false;
             const verdict = policy.decide(policy.ctx, .{
                 .url = uri,
                 .is_main_frame = decision_type == 0,
@@ -396,35 +412,39 @@ fn onDecidePolicy(_: *anyopaque, decision: *anyopaque, decision_type: c_int, dat
             }
         }
     }
-    if (decision_type != 0 or self.queue.dead or self.scope.origin_url == null) return 0;
-    if (self.scope.allowsHeadersFor(uri)) return 0;
+    if (decision_type != 0 or self.queue.dead) return 0;
+    // Asked last: the callbacks above may have loaded something else.
+    const answer = self.scope.verdict(uri, is_redir, headers);
+    if (answer == .allow) return 0;
     const gpa = self.queue.gpa;
     const copy = gpa.dupe(u8, uri) catch uri;
     defer if (copy.ptr != uri.ptr) gpa.free(copy);
     wk.req_api.webkit_policy_decision_ignore(decision);
-    self.scope.clear(gpa);
-    self.load(copy);
+    if (answer == .strip) self.load(copy);
     return 1;
 }
 
 fn onLoadChanged(_: *anyopaque, load_event: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Page = @ptrCast(@alignCast(data));
-    if (load_event == 0) {
-        file_drag.invalidate(self);
-        self.queue.window.drag.cancel();
-        if (self.scope.origin_url != null) self.scope_started = true;
-        return;
-    }
-    if (load_event == 3 and self.scope_started) {
-        self.scope.clear(self.queue.gpa);
-        self.scope_started = false;
+    // 0 = WEBKIT_LOAD_STARTED, 2 = COMMITTED. A scope has no use for FINISHED
+    // (3), which follows a cancelled load's failure too.
+    switch (load_event) {
+        0 => {
+            file_drag.invalidate(self);
+            self.queue.window.drag.cancel();
+            self.scope.started();
+        },
+        2 => self.scope.committed(self.queue.gpa),
+        else => {},
     }
 }
 
 fn onLoadFailed(_: *anyopaque, _: c_int, failing_uri: ?[*:0]const u8, gerr: ?*const GError, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Page = @ptrCast(@alignCast(data));
-    if (gerr) |e| if (e.code == 102 or e.code == 302) return 0;
-    self.scope.clear(self.queue.gpa);
+    // 302: another load took its place. 102: a policy or a download did.
+    const code = if (gerr) |e| e.code else 0;
+    self.scope.failed(self.queue.gpa, code == 302);
+    if (code == 102 or code == 302) return 0;
     if (self.queue.dead) return 0;
     const cb = self.queue.options.on_load_error orelse return 0;
     const url = if (failing_uri) |u| std.mem.span(u) else self.queue.current_url;

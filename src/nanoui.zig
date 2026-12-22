@@ -259,6 +259,8 @@ test {
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
     // Linux global shortcuts: the session's path, X11 keysyms, portal triggers.
     _ = @import("linux/global_shortcuts_model.zig");
+    // Whose headers a WebKitGTK page's redirect carries, from its events alone.
+    _ = @import("linux/page_scope.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
     // An HDR output's display info, worked out on any host.
@@ -387,6 +389,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
+        // Its headers where one load replaces another, in WebKitGTK's own order.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_request.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
         return;
     }
