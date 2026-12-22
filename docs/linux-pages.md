@@ -129,6 +129,13 @@ A download whose `download-started` arrives just after its window closed
 cancelled via a weak-referenced orphan guard on the session or context,
 preventing WebKitGTK from saving untracked files to the Downloads folder.
 
+## When a page does not load
+
+WebKitGTK shows an error page of its own, at the URL that failed. An app can
+show something else: a page it asks for in `PageOptions.on_load_error`, with
+`setPageUrl` or `loadPageRequest`, takes the error page's place. A callback
+that asks for none, or whose request is refused, leaves WebKit's.
+
 ## What is not there yet
 
 - A page and native UI in the same window. As on Windows, pages get their whole

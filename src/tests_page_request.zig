@@ -16,17 +16,17 @@ const Window = if (mac) @import("window.zig").Window else if (linux) @import("li
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
-const RecordedReq = struct {
+pub const RecordedReq = struct {
     raw: []u8,
 
-    fn path(self: RecordedReq) []const u8 {
+    pub fn path(self: RecordedReq) []const u8 {
         const sp1 = std.mem.indexOfScalar(u8, self.raw, ' ') orelse return "";
         const rest = self.raw[sp1 + 1 ..];
         const sp2 = std.mem.indexOfScalar(u8, rest, ' ') orelse return rest;
         return rest[0..sp2];
     }
 
-    fn headerValue(self: RecordedReq, name: []const u8) ?[]const u8 {
+    pub fn headerValue(self: RecordedReq, name: []const u8) ?[]const u8 {
         var it = std.mem.splitSequence(u8, self.raw, "\r\n");
         _ = it.next();
         while (it.next()) |line| {
@@ -109,7 +109,7 @@ pub const LoopbackServer = struct {
         return false;
     }
 
-    fn getCopy(self: *LoopbackServer, idx: usize) ?[]u8 {
+    pub fn getCopy(self: *LoopbackServer, idx: usize) ?[]u8 {
         self.mu.lockUncancelable(self.io);
         defer self.mu.unlock(self.io);
         if (idx >= self.reqs.items.len) return null;

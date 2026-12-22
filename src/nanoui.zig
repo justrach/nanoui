@@ -388,6 +388,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
+        // What a WebKitGTK page does after `on_load_error`: another page, or WebKit's own.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_load_error.zig");
         return;
     }
     // Analyze every declaration, used by an example or not.

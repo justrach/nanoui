@@ -38,6 +38,9 @@ pub const Page = struct {
     downloads: page_download.Tracker = .{},
     download_busy: usize = 0,
     nav_busy: usize = 0,
+    /// Loads asked of WebKit so far. `onLoadFailed` tells by it whether the
+    /// app's callback asked for one.
+    loads: usize = 0,
     /// The turn's flush, while one is waiting; a page closed under it
     /// cancels it, so it never fires into freed memory.
     flush_source: c_uint = 0,
@@ -192,6 +195,7 @@ pub const Page = struct {
         defer gpa.free(z);
         self.queue.setCurrent(url);
         self.queue.dom_ready = false;
+        self.loads += 1;
         wk.api.webkit_web_view_load_uri(self.view, z);
     }
 
@@ -224,6 +228,7 @@ pub const Page = struct {
         self.scope_started = false;
         self.queue.setCurrent(req.url);
         self.queue.dom_ready = false;
+        self.loads += 1;
         wk.req_api.webkit_web_view_load_request(self.view, uri_req);
     }
 };
@@ -421,6 +426,10 @@ fn onLoadChanged(_: *anyopaque, load_event: c_int, data: ?*anyopaque) callconv(.
     }
 }
 
+/// 0 has WebKit's own handler load its error page. That would replace a page
+/// the app's callback has just asked for, so it is 1 after such a callback,
+/// and after one that closed the window. Either way the failed load's
+/// FINISHED comes once this returns: it must not end the new load's scope.
 fn onLoadFailed(_: *anyopaque, _: c_int, failing_uri: ?[*:0]const u8, gerr: ?*const GError, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Page = @ptrCast(@alignCast(data));
     if (gerr) |e| if (e.code == 102 or e.code == 302) return 0;
@@ -429,8 +438,12 @@ fn onLoadFailed(_: *anyopaque, _: c_int, failing_uri: ?[*:0]const u8, gerr: ?*co
     const cb = self.queue.options.on_load_error orelse return 0;
     const url = if (failing_uri) |u| std.mem.span(u) else self.queue.current_url;
     const msg = if (gerr) |e| if (e.message) |m| std.mem.span(m) else "Navigation failed" else "Navigation failed";
+    // The callback may close the window, and `self` is still read after it.
+    self.enterNav();
+    defer self.leaveNav();
+    const loads = self.loads;
     cb(self.queue.options.on_load_error_ctx, url, msg);
-    return 0;
+    return @intFromBool(self.queue.dead or self.loads != loads);
 }
 
 /// One context serves every window, so the view says whose page it is.
