@@ -77,9 +77,9 @@ export function createSemantics(canvas, send, pickFile) {
         composing = false;
         node.style.opacity = "0";
         node.style.minWidth = "";
-        // A password takes no input method's text. Browsers mostly keep input
-        // methods out of password fields; one that composes anyway types nothing.
-        if (!password && focused?.id === id) sendText(id, e.data);
+        // A password's too. The browser keeps input methods out of one itself:
+        // what still composes there is a dead key's letter.
+        if (focused?.id === id) sendText(id, e.data);
         node.value = "";
       });
       node.addEventListener("blur", () => {
@@ -90,7 +90,8 @@ export function createSemantics(canvas, send, pickFile) {
       });
       node.addEventListener("input", e => {
         if (composing || e.isComposing) return;
-        if (focused?.id === id && e.inputType !== "insertFromComposition")
+        // compositionend sent what an input method made; Firefox says so again.
+        if (focused?.id === id && e.inputType !== "insertFromComposition" && e.inputType !== "insertCompositionText")
           sendText(id, e.data ?? node.value);
         node.value = "";
       });
