@@ -503,21 +503,39 @@ pub const ThemePreference = struct {
     }
 };
 
-/// GTK 4.20+ uses GtkInterfaceColorScheme (0 unsupported, 1 default,
-/// 2 dark, 3 light). GTK 3 and older GTK 4 use a boolean dark preference.
-pub fn themePreference() ThemePreference {
-    const scheme = "gtk-interface-color-scheme";
-    const legacy = "gtk-application-prefer-dark-theme";
-    if (v4 and v4api.gtk_check_version(4, 20, 0) == null)
-        return .{ .name = scheme, .signal = "notify::" ++ scheme, .dark = 2, .light = 3 };
-    return .{ .name = legacy, .signal = "notify::" ++ legacy, .dark = 1, .light = 0 };
+fn preference(comptime name: [:0]const u8, dark: c_int, light: c_int) ThemePreference {
+    return .{ .name = name, .signal = "notify::" ++ name, .dark = dark, .light = light };
 }
 
-/// Calls `handler` with `data` when GtkSettings' appearance changes: the dark
-/// preference, or the theme name. Returns the handlers, for disconnecting.
-pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [2]c_ulong {
+/// The boolean GTK has always had. GTK 4.20 has `color_scheme` too, and keeps
+/// this one apart from it: named themes follow this one until GTK 4.24, and
+/// so does a page's `prefers-color-scheme` until WebKitGTK 2.54.
+pub const prefer_dark = preference("gtk-application-prefer-dark-theme", 1, 0);
+/// GTK 4.20's GtkInterfaceColorScheme: 0 unsupported, 1 default, 2 dark,
+/// 3 light.
+pub const color_scheme = preference("gtk-interface-color-scheme", 2, 3);
+
+/// Whether the GTK that is loaded is GTK 4 and at least 4.`minor`.
+pub fn atLeast4(minor: c_uint) bool {
+    return v4 and v4api.gtk_check_version(4, minor, 0) == null;
+}
+
+pub fn hasColorScheme() bool {
+    return atLeast4(20);
+}
+
+/// The preference GTK's own widgets follow.
+pub fn themePreference() ThemePreference {
+    return if (hasColorScheme()) color_scheme else prefer_dark;
+}
+
+/// Calls `handler` with `data` when GtkSettings' appearance changes: a dark
+/// preference, or the theme name. Returns the handlers, for disconnecting (0
+/// for a preference this GTK doesn't have).
+pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [3]c_ulong {
     return .{
-        api.g_signal_connect_data(settings, themePreference().signal, handler, data, null, 0),
+        api.g_signal_connect_data(settings, prefer_dark.signal, handler, data, null, 0),
+        if (hasColorScheme()) api.g_signal_connect_data(settings, color_scheme.signal, handler, data, null, 0) else 0,
         api.g_signal_connect_data(settings, "notify::gtk-theme-name", handler, data, null, 0),
     };
 }

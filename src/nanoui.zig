@@ -402,6 +402,8 @@ test {
         // `PageOptions.download` in WebKitGTK, end to end.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
+        // What a page's `prefers-color-scheme` says of its window's theme.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_theme.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
         // Its headers where one load replaces another, in WebKitGTK's own order.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_request.zig");
