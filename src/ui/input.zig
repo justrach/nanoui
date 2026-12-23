@@ -339,11 +339,11 @@ pub const Input = struct {
     pointer_cancelled: bool = false,
     /// Which button the last press was.
     button: Button = .left,
-    /// The pointer is a pen (a tablet's, a pen display's, a browser's
-    /// pen pointer): its pressure, tilt and buttons at `mouse`. Null for a
+    /// The pointer is a pen (a tablet's, a pen display's, an Apple
+    /// Pencil): its pressure, tilt and buttons at `mouse`. Null for a
     /// mouse, a trackpad or a finger. State, not an edge: it holds until
     /// the next pointer event says otherwise. Filled on macOS, Windows and
-    /// the web.
+    /// iOS.
     pen: ?Pen = null,
     /// Host state: the pen in proximity is its eraser end (macOS reports
     /// it once, as the pen comes near).
@@ -471,6 +471,17 @@ pub const Input = struct {
 
     pub fn opsFor(i: *const Input, field: u64) []const TextOp {
         return if (i.ops_field == 0 or i.ops_field == field) i.ops else &.{};
+    }
+
+    /// What the pen said since the last frame waits for one the view builds.
+    pub fn pendingPen(i: *const Input) bool {
+        return i.pen_samples.len > 0 or i.pen_revised.len > 0 or i.pen_gesture != null;
+    }
+
+    /// The pen's points are no stroke's: its touch scrolled, or stopped a fling.
+    pub fn dropPenPath(i: *Input) void {
+        i.pen_samples.clear();
+        i.pen_predicted.clear();
     }
 
     pub fn clearEdges(i: *Input) void {

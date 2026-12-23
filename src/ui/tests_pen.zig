@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const ui = @import("ui.zig");
+const pen_samples = @import("pen_samples.zig");
 
 const Pad = struct {
     seen: usize = 0,
@@ -49,4 +50,70 @@ test "a pen canvas is the hot node's, and its samples are spent by a frame" {
     t.move(60, 60);
     try testing.expectEqual(@as(usize, 0), s.seen);
     t.up();
+}
+
+test "a pen lands on a canvas with the pointer there, and moves no pointer elsewhere" {
+    var s: Pad = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Pad.view), .{ .width = 200, .height = 300 });
+    defer t.deinit();
+    t.moveTo(20, 230);
+    const c = &t.ctx;
+    const below = c.hot;
+    try testing.expect(!pen_samples.lands(c, .{ .x = 50, .y = 280 }));
+    try testing.expectEqual(ui.Point{ .x = 20, .y = 230 }, c.input.mouse);
+    try testing.expectEqual(below, c.hot);
+    try testing.expect(pen_samples.lands(c, .{ .x = 50, .y = 50 }));
+    try testing.expectEqual(ui.Point{ .x = 50, .y = 50 }, c.input.mouse);
+    try testing.expect(c.hot != below and pen_samples.overCanvas(c));
+}
+
+/// A page that scrolls, and what its view saw of the pen.
+const Page = struct {
+    samples: usize = 0,
+    revised: usize = 0,
+    gestures: usize = 0,
+
+    fn view(s: *Page, c: *ui.Context) void {
+        s.samples += c.input.pen_samples.items().len;
+        s.revised += c.input.pen_revised.items().len;
+        if (c.input.pen_gesture != null) s.gestures += 1;
+        ui.scroll(c, .{ .width = .fill, .height = .fill });
+        defer ui.end(c);
+        for (0..100) |i| {
+            ui.keyInt(c, i);
+            ui.textf(c, .{}, "Line {d}", .{i});
+        }
+    }
+};
+
+test "a scroll the last scene can shift is built for what the pen said, once" {
+    var s: Page = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Page.view), .{ .width = 200, .height = 160 });
+    defer t.deinit();
+    const in = &t.ctx.input;
+    const point: ui.PenSample = .{ .at = .{ .x = 50, .y = 50 }, .pen = .{ .contact = true } };
+    t.scroll(50, 80, -10);
+    try testing.expect(t.ctx.stats.retained);
+
+    in.pen_samples.push(point);
+    t.scroll(50, 80, -10);
+    try testing.expectEqual(@as(usize, 1), s.samples);
+    in.pen_revised.push(point);
+    t.scroll(50, 80, -10);
+    try testing.expectEqual(@as(usize, 1), s.revised);
+    in.pen_gesture = .{ .kind = .tap, .preferred = .switch_eraser };
+    t.scroll(50, 80, -10);
+    try testing.expectEqual(@as(usize, 1), s.gestures);
+    try testing.expect(!in.pendingPen());
+
+    // A pen that scrolls draws nothing: its path is dropped, the scene shifts.
+    in.pen_samples.push(point);
+    in.pen_predicted.push(point);
+    in.dropPenPath();
+    t.scroll(50, 80, -10);
+    try testing.expect(t.ctx.stats.retained);
+    try testing.expectEqual(@as(usize, 1), s.samples);
+    try testing.expectEqual(@as(usize, 0), in.pen_predicted.items().len);
 }

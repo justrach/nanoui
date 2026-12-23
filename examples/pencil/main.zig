@@ -3,8 +3,8 @@
 //! predicted points ahead of them, a ring where an Apple Pencil hovers, and
 //! its double-tap or squeeze doing what the user chose in Settings (here,
 //! switching to the eraser and back). Fingers draw too, unless the user
-//! chose "Only Draw with Apple Pencil". On the Mac, Windows and the web a
-//! tablet's pen draws the same way, a sample per event.
+//! chose "Only Draw with Apple Pencil". On the Mac and Windows a tablet's pen
+//! draws the same way, a sample per event; elsewhere it draws as a mouse does.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;

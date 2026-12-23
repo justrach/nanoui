@@ -1,9 +1,9 @@
 //! A pen on a tablet or a pen display: what the pointer's latest event said
 //! about the pen beyond its position (`Input.pen`). The hosts read their
-//! own tablet fields (AppKit's `NSEvent`, Windows' `POINTER_PEN_INFO`, the
-//! browser's `PointerEvent`, UIKit's `UITouch` for an Apple Pencil) and
-//! convert them here, so every platform reports the same units: the W3C
-//! Pointer Events conventions.
+//! own tablet fields (AppKit's `NSEvent`, Windows' `POINTER_PEN_INFO`,
+//! UIKit's `UITouch` for an Apple Pencil) and convert them here, so every
+//! platform reports the same units: the W3C Pointer Events conventions. A
+//! browser's `PointerEvent` converts too, but the web host reads no pen yet.
 const std = @import("std");
 
 pub const Pen = struct {

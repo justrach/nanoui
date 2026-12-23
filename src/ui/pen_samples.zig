@@ -55,7 +55,19 @@ pub fn List(comptime cap: usize) type {
 /// times a second, or later when one is slow.
 pub const Trail = List(48);
 pub const Predicted = List(8);
-pub const Revised = List(16);
+/// Every sample of a frame may have been an estimate.
+pub const Revised = List(Trail.capacity);
+
+/// Adds a point to a frame's samples. A hovering pen asks for no frame the
+/// view doesn't want, so its points pile up; a press starts without them, or
+/// they would take the room of its first ones. The point where a stroke
+/// before it was lifted stays, and keeps the two apart.
+pub fn add(l: *Trail, s: Sample) void {
+    if (s.pen.contact) while (l.len > 0 and !l.buf[l.len - 1].pen.contact) : (l.len -= 1) {
+        if (l.len > 1 and l.buf[l.len - 2].pen.contact) break;
+    };
+    l.push(s);
+}
 
 /// What the user chose for a Pencil gesture in Settings (UIKit's
 /// `UIPencilPreferredAction`). A view honours it: `switch_eraser` swaps
@@ -96,6 +108,23 @@ pub fn draws(c: *Context, index: u32) void {
     c.node(index).pen_input = true;
 }
 
+/// The pointer is over a box that takes the pen (`draws`).
+pub fn overCanvas(c: *const Context) bool {
+    return c.hot != 0 and c.hot_index < c.nodes.items.len and c.nodes.items[c.hot_index].pen_input;
+}
+
+/// Whether a pen that lands at `at` draws there. The pointer is over that
+/// canvas from then on, and stays where it was over anything else.
+pub fn lands(c: *Context, at: types.Point) bool {
+    const before = c.input.mouse;
+    c.input.mouse = at;
+    c.updateHot();
+    if (overCanvas(c)) return true;
+    c.input.mouse = before;
+    c.updateHot();
+    return false;
+}
+
 const testing = std.testing;
 
 test "a full list keeps the oldest samples and the newest" {
@@ -107,6 +136,28 @@ test "a full list keeps the oldest samples and the newest" {
     try testing.expectEqual(@as(f32, 4), l.last().?.at.x);
     l.clear();
     try testing.expect(l.last() == null);
+}
+
+test "a press starts without the points the pen hovered over" {
+    const hover: Pen = .{};
+    const tip: Pen = .{ .contact = true };
+    var l: Trail = .{};
+    for (0..Trail.capacity + 9) |i| add(&l, .{ .at = .{ .x = @floatFromInt(i) }, .pen = hover });
+    try testing.expectEqual(Trail.capacity, l.items().len);
+    for (0..3) |i| add(&l, .{ .at = .{ .x = @floatFromInt(100 + i) }, .pen = tip });
+    try testing.expectEqual(@as(usize, 3), l.items().len);
+    for (l.items(), 100..) |s, x| try testing.expectEqual(@as(f32, @floatFromInt(x)), s.at.x);
+    // Lifted, moved over the glass and pressed again before a frame.
+    for (0..4) |i| add(&l, .{ .at = .{ .x = @floatFromInt(200 + i) }, .pen = hover });
+    add(&l, .{ .at = .{ .x = 300 }, .pen = tip });
+    try testing.expectEqual(@as(usize, 5), l.items().len);
+    try testing.expectEqual(@as(f32, 200), l.items()[3].at.x);
+    try testing.expect(!l.items()[3].pen.contact);
+    try testing.expectEqual(@as(f32, 300), l.last().?.at.x);
+}
+
+test "a frame's samples can all be revised" {
+    try testing.expect(Revised.capacity >= Trail.capacity);
 }
 
 test "unknown preferred actions read as ignore" {

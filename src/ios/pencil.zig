@@ -108,10 +108,10 @@ pub fn record(s: *Surface, t: objc.Object, event: ?objc.Object) types.Point {
     const coalesced: ?objc.Object = if (event) |e| objc.msg(?objc.Object, e, "coalescedTouchesForTouch:", .{t}) else null;
     var n: objc.NSUInteger = if (coalesced) |list| objc.msg(objc.NSUInteger, list, "count", .{}) else 0;
     if (n == 0) {
-        in.pen_samples.push(sampleOf(s.uiview, t));
+        pen_samples.add(&in.pen_samples, sampleOf(s.uiview, t));
     } else {
         var i: objc.NSUInteger = 0;
-        while (i < n) : (i += 1) in.pen_samples.push(sampleOf(s.uiview, objc.msg(objc.Object, coalesced.?, "objectAtIndex:", .{i})));
+        while (i < n) : (i += 1) pen_samples.add(&in.pen_samples, sampleOf(s.uiview, objc.msg(objc.Object, coalesced.?, "objectAtIndex:", .{i})));
     }
     in.pen_predicted.clear();
     if (event) |e| if (objc.msg(?objc.Object, e, "predictedTouchesForTouch:", .{t})) |list| {
@@ -136,6 +136,8 @@ pub fn onlyDrawing() bool {
 fn estimatesUpdated(obj: objc.Object, _: objc.SEL, touches: objc.Object) callconv(.c) void {
     const s = Surface.enter(obj) orelse return;
     defer s.leave();
+    // The view had no samples of a touch that scrolls or stopped a fling.
+    if (s.touch.pencil and (s.touch.scrolling or s.touch.stopper)) return;
     const all = objc.msg(objc.Object, touches, "allObjects", .{});
     const n = objc.msg(objc.NSUInteger, all, "count", .{});
     var any = false;
@@ -208,7 +210,7 @@ fn hovered(obj: objc.Object, _: objc.SEL, r: objc.Object) callconv(.c) void {
         const at = point(objc.msg(objc.CGPoint, r, "locationInView:", .{s.uiview}));
         in.mouse = at;
         in.pen = p;
-        in.pen_samples.push(.{ .at = at, .pen = p, .time = @import("../ui/cf.zig").CACurrentMediaTime() });
+        pen_samples.add(&in.pen_samples, .{ .at = at, .pen = p, .time = @import("../ui/cf.zig").CACurrentMediaTime() });
     } else {
         in.pen = null;
         in.mouse = away;

@@ -9,8 +9,9 @@
 //! and `input.pan`. An Apple Pencil is followed the same way (`pencil.zig`
 //! reads its force, tilt and samples), with two differences: pressed on a
 //! box that takes the pen (`ui.penDraws`) it drags there and never scrolls,
-//! and it rejects the palm: a finger down when it lands is cancelled, and
-//! fingers that land while it is down are ignored.
+//! even when it lands on something still moving, and it rejects the palm: a
+//! finger down when it lands is cancelled, and fingers that land while it is
+//! down are ignored.
 const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("../ui/cf.zig");
@@ -24,6 +25,7 @@ const tap_menu = @import("../ui/tap_menu.zig");
 const drag_payload = @import("../ui/drag_payload.zig");
 const SelectionChange = @import("textinput.zig").SelectionChange;
 const pencil = @import("pencil.zig");
+const pen_samples = @import("../ui/pen_samples.zig");
 
 const Axis = scroll_x.Axis;
 const min_speed = scroll_x.min_fling_speed;
@@ -161,9 +163,10 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         // A finger reads the setting too: it may change while the app runs.
         s.ctx.input.pen_only_drawing = pencil.onlyDrawing();
     }
-    const was_flinging = st.flinging();
-    st.* = .{ .finger = t, .pencil = pen_touch != null, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = was_flinging };
-    // A touch on a fling stops it, as on iOS, and presses nothing.
+    // A touch on a fling stops it, as on iOS, and presses nothing; but the
+    // Pencil on a canvas draws, whatever was still moving.
+    const stopper = st.flinging() and !(pen_touch != null and pen_samples.lands(&s.ctx, p));
+    st.* = .{ .finger = t, .pencil = pen_touch != null, .start = p, .last = p, .last_time = cf.CACurrentMediaTime(), .stopper = stopper };
     if (st.stopper) return;
     if (pen_touch == null and objc.msg(objc.NSUInteger, all, "count", .{}) > 1)
         return pinchStart(s, t, objc.msg(objc.Object, all, "objectAtIndex:", .{@as(objc.NSUInteger, 1)}));
@@ -178,7 +181,7 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     s.ctx.input.mouse = p;
     s.ctx.updateHot();
     s.ctx.input.click_count = @intCast(@max(1, objc.msg(objc.NSUInteger, t, "tapCount", .{})));
-    st.pen_drag = st.pencil and onCanvas(s);
+    st.pen_drag = st.pencil and pen_samples.overCanvas(&s.ctx);
     if (!st.pen_drag and scroll_x.wheelOnTop(&s.ctx, p) and objc.msg(objc.NSUInteger, all, "count", .{}) == 1) {
         st.deferred = true;
         st.swipe_owner = swipe.ownerAt(&s.ctx, p);
@@ -189,12 +192,6 @@ fn began(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     if (s.dead) return;
     s.ctx.pointerDown();
     s.frame();
-}
-
-/// The pointer is over a box that takes the pen (`ui.penDraws`).
-fn onCanvas(s: *Surface) bool {
-    const c = &s.ctx;
-    return c.hot != 0 and c.hot_index < c.nodes.items.len and c.nodes.items[c.hot_index].pen_input;
 }
 
 /// The press a finger on a text page held back (`State.deferred`), made now:
@@ -324,6 +321,8 @@ fn moved(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         }
     }
     if (st.scrolling) {
+        // What the Pencil scrolls with is no stroke.
+        if (st.pencil) s.ctx.input.dropPenPath();
         if (st.wheel and !scroll_x.sameWheeler(&s.ctx, st.start, st.wheel_owner)) return;
         if (dt > 0) {
             const step = if (st.axis == .x) step_x else step_y;
@@ -383,6 +382,10 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
     if (st.scrolling) {
         st.scrolling = false;
         s.ctx.scroll_holding = false;
+        if (st.pencil) {
+            s.ctx.input.dropPenPath();
+            s.ctx.input.pen = null;
+        }
         s.requestFrame();
         // Let go moving: a fling. Held still first: none.
         const recent = cf.CACurrentMediaTime() - st.last_time < 0.08;
@@ -399,7 +402,14 @@ fn ended(obj: objc.Object, _: objc.SEL, touches: objc.Object, event: ?objc.Objec
         if (st.wheel and st.fling == 0) lift(s);
         return;
     }
-    if (st.stopper) return;
+    if (st.stopper) {
+        // Nor does the Pencil's path to here begin the next stroke.
+        if (st.pencil) {
+            s.ctx.input.dropPenPath();
+            lift(s);
+        }
+        return;
+    }
     // A tap on a text page: its press, held back, then its release.
     if (st.deferred) {
         if (went > scroll_x.touch_slop) {

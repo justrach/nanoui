@@ -7,6 +7,7 @@
 const objc = @import("../objc.zig");
 const input = @import("input.zig");
 const pen = @import("pen.zig");
+const pen_samples = @import("pen_samples.zig");
 const Surface = @import("surface.zig").Surface;
 
 pub const methods = [_]objc.Method{
@@ -55,7 +56,7 @@ pub fn read(in: *input.Input, event: objc.Object) void {
 /// The pen's point at `mouse` for this frame's `Input.pen_samples`.
 pub fn sample(in: *input.Input, event: objc.Object) void {
     const p = in.pen orelse return;
-    in.pen_samples.push(.{ .at = in.mouse, .pen = p, .time = objc.msg(f64, event, "timestamp", .{}) });
+    pen_samples.add(&in.pen_samples, .{ .at = in.mouse, .pen = p, .time = objc.msg(f64, event, "timestamp", .{}) });
 }
 
 /// Pressure, tilt or the barrel changed with the pen still: a frame while
