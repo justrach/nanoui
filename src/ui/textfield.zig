@@ -148,6 +148,7 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
             result.changed = true;
         },
         .set_marked => |m| {
+            if (password) return;
             const range = e.marked orelse .{ lo, hi };
             const n = buffer.replace(range[0], range[1], m.text);
             e.marked = if (n == 0) null else .{ range[0], range[0] + n };
@@ -339,6 +340,12 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     var result: Result = .{ .focused = it.focused };
     const requested = buffer.want_caret != null or buffer.want_selection != null;
     const e = textedit.editState(c, it.id, buffer) orelse return result;
+    // A field that became a password drops an input method's draft: it is not
+    // the password's text. (Password fields take no new drafts: `apply`.)
+    if (opts.password) if (e.marked) |m| {
+        keymap.replace(buffer, e, m[0], m[1], "", m[0], &result);
+        e.marked = null;
+    };
     const wrap_w: f32 = if (it.rect) |r| @max(1, r.w - 2 * pad_x) else 1e6;
     const lh_ = c.text.lineHeight(style);
     if (multi) if (c.scroll.get(it.id)) |v| {

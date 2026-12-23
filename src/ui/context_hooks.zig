@@ -507,6 +507,7 @@ pub fn rebuild(c: *Context) void {
 pub fn finish(c: *Context) void {
     c.building = false;
     @import("undo_offer.zig").finishFrame(c);
+    if (c.focused_text) |f| c.focused_password = @import("text_services.zig").isPassword(f, c.focused_password);
     @import("access_document.zig").seal(c);
     if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
     c.focus_is_text = c.focus != 0 and c.focused_text != null;

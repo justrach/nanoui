@@ -35,6 +35,7 @@ pub fn attachArea(s: *Surface) void {
     gtk.connect(scroll, "scroll", @ptrCast(&onScroll), s);
     g4.gtk_widget_add_controller(area, scroll);
     const key = g4.gtk_event_controller_key_new();
+    s.ime_state.controller = key;
     g4.gtk_event_controller_key_set_im_context(key, s.im);
     gtk.connect(key, "key-pressed", @ptrCast(&onKey), s);
     g4.gtk_widget_add_controller(area, key);
@@ -42,7 +43,7 @@ pub fn attachArea(s: *Surface) void {
     gtk.connect(focus, "enter", @ptrCast(&onFocusIn), s);
     gtk.connect(focus, "leave", @ptrCast(&onFocusOut), s);
     g4.gtk_widget_add_controller(area, focus);
-    g4.gtk_im_context_set_client_widget(s.im, area);
+    ime.setClient(s, true);
 }
 
 fn onRealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
@@ -110,7 +111,7 @@ fn onKey(_: *anyopaque, keyval: c_uint, _: c_uint, state: c_uint, data: ?*anyopa
 
 fn onFocusIn(_: *anyopaque, data: ?*anyopaque) callconv(.c) void {
     const s = of(data);
-    gtk.api.gtk_im_context_focus_in(s.im);
+    ime.focusIn(s);
     s.ctx.input.window_active = s.window.isFocused();
     s.frame();
 }

@@ -51,6 +51,7 @@ pub const Surface = struct {
     instances: std.ArrayList(metal.Instance) = .empty,
     pasted: std.ArrayList(u8) = .empty,
     text_queue: textinput.Queue,
+    secure: textinput.Secure = .{},
     size: types.Size = .{},
     scale: f32 = 2,
     /// Of the backing pixels, how many the drawable has each way (`surface_geometry.zig`).
@@ -216,6 +217,7 @@ pub const Surface = struct {
 
     pub fn destroy(self: *Surface) void {
         self.dead = true;
+        textinput.secureEvents(&self.secure, false);
         self.ctx.changed = false;
         self.force_destroy = !self.window.app.running;
         if (!self.in_frame) self.finishDestroy();
@@ -350,6 +352,7 @@ pub const Surface = struct {
         self.last_frame_time = now;
         self.frame_kind = kind;
         self.ctx.transparent_root = self.transparent;
+        const was_composing = textinput.composing(self);
         a11y.beforeFrame(self);
         c.display_info = self.display_info;
         c.surface_colour = self.renderer.colour;
@@ -372,6 +375,7 @@ pub const Surface = struct {
             r = frame_mod.run(c, self.view, &self.text, &self.instances, self.size, self.scale, a11y.themed(self, self.theme()), dt, now - self.start_time);
         }
         if (self.dead) return;
+        textinput.securePassword(self, was_composing);
         @import("../window_lights.zig").Lights.sync(self.window, c.traffic_lights, c.title_bar_height);
         a11y.afterFrame(self);
         self.text_services.afterFrame(self);

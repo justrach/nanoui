@@ -297,7 +297,7 @@ fn of(data: ?*anyopaque) *Surface {
 
 fn onRealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const s = of(data);
-    gtk.v3.gtk_im_context_set_client_window(s.im, gtk.v3.gtk_widget_get_window(s.area));
+    ime.setClient(s, true);
     glStart(s);
 }
 
@@ -506,7 +506,7 @@ fn onActive(_: *gtk.Widget, _: *anyopaque, data: ?*anyopaque) callconv(.c) void 
 }
 fn onFocusIn(_: *gtk.Widget, _: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
     const s = of(data);
-    gtk.api.gtk_im_context_focus_in(s.im);
+    ime.focusIn(s);
     s.ctx.input.window_active = s.window.isFocused();
     s.frame();
     return 0;

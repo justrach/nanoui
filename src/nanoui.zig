@@ -370,6 +370,8 @@ test {
         }
         // The GTK window's: decorations, the taskbar hint, opacity.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
+        // The IM context in password fields.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_ime.zig");
         // `on_open_urls` from the launch, `on_active` from the windows' focus.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
         // Above, every desktop, click-through: read back from the X server.

@@ -91,6 +91,9 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     // A reader's request is the view's to answer, and a published document's
     // rectangles are the view's too: shifting the scene would leave them behind.
     if (c.input.a11y_select != null or c.input.a11y_reveal != null or c.access.documents.len > 0) return false;
+    // The pen's points and gestures are the view's too, once: kept, a stroke
+    // drawn since would join the next.
+    if (c.input.pendingPen()) return false;
     // A drop from another app is the view's to take (`Context.dropAt`).
     if (c.input.drop != null) return false;
     const moved = changedOffset(c) orelse return false;
