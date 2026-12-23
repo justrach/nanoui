@@ -316,7 +316,7 @@ Methods may return error unions; an error rejects the page's promise with
 the error's name. Assets are served from the `nanoui://localhost/` scheme.
 Elements styled `--app-region: drag` move frameless windows.
 
-[macOS runtime startup options](docs/macos-runtime.md) · [One view on desktop and in the browser](docs/shared-view-hosts.md)
+[macOS runtime startup options](docs/macos-runtime.md) · [One view on desktop and in the browser](docs/shared-view-hosts.md) · [A surface inside a host's view](docs/hosted-surface.md)
 
 ## Testing without a window
 

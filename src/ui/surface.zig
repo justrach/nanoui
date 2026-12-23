@@ -32,6 +32,7 @@ pub const KeysReleased = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyo
 pub const DisplayChange = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, s: *Surface) void };
 const gpu = @import("gpu.zig");
 const display = @import("surface_display.zig");
+const hosted = @import("surface_hosted.zig");
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 const pacing = @import("pacing.zig");
 const link_pace = @import("surface_pacing.zig");
@@ -116,6 +117,10 @@ pub const Surface = struct {
     /// Behind a stage (`attachBackdrop`): presents in a transaction when
     /// native views or geometry move.
     hosted: bool = false,
+    /// In a view the host already shows (`createWithHost`), not the window's
+    /// own content view: `finishDestroy` unparents the view, and
+    /// `setHostRect` moves or resizes it.
+    in_host: bool = false,
     /// The focused box after the last frame, the prior focus across AppKit
     /// responder handoffs, and the tooltip shown.
     last_focus: u64 = 0,
@@ -130,88 +135,24 @@ pub const Surface = struct {
     display_info: gpu.DisplayInfo = .{},
     /// The display under the window changed (`DisplayChange`).
     on_display_change: ?DisplayChange = null,
+    pub const Host = hosted.Host;
+
     pub fn create(window: *Window, view: ui.View, theme_override: ?Theme) !*Surface {
-        const gpa = window.app.gpa;
-        const self = try gpa.create(Surface);
-        errdefer gpa.destroy(self);
-        var renderer = try metal.Renderer.init();
-        errdefer renderer.deinit();
-
-        const view_class = objc.defineClass(.{
-            .name = "NanoUIView",
-            .superclass = "NSView",
-            .protocols = &.{"NSTextInputClient"},
-            .methods = &events.methods,
-        });
-        const content = objc.msg(objc.Object, window.nswindow, "contentView", .{});
-        const bounds = objc.msg(objc.CGRect, content, "bounds", .{});
-        const nsview = objc.msg(objc.Object, objc.msg(objc.Object, view_class, "alloc", .{}), "initWithFrame:", .{bounds});
-
-        self.* = .{
-            .gpa = gpa,
-            .window = window,
-            .nsview = nsview,
-            .renderer = renderer,
-            .text = if (text.portable) .init(gpa) else .init(gpa, renderer.device),
-            .ctx = undefined,
-            .view = view,
-            .text_queue = .init(gpa),
-            .theme_override = theme_override,
-            // Before anything can run a frame: setContentView: resizes the view.
-            .start_time = cf.CACurrentMediaTime(),
-        };
-        // Before anything can queue a tick or a wake, which find it by id.
-        wake.register(self);
-        errdefer wake.unregister(self);
-        if (text.portable and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
-        self.ctx = .init(gpa, &self.text);
-        self.ctx.waker = .{ .ctx = self, .wake = thread_wake.fromContext };
-        // `keyUp:` reaches the view (surface_keys.zig).
-        self.ctx.key_up_supported = true;
-        // Pictures go straight to the GPU before any view callback can run a frame.
-        self.text.images.sink = .{ .ctx = &self.renderer, .upload = @import("metal.zig").Renderer.uploadImage, .reuse = @import("metal.zig").Renderer.reuseImages };
-        self.refreshAppearance();
-        if (getenv("NANOUI_FRAMES")) |raw| {
-            const p = std.mem.span(raw);
-            if (p.len > 0) self.frame_log = FrameLog.init(gpa, p) catch null;
-            if (self.frame_log) |*log| log.include_held = if (getenv("NANOUI_FRAMES_HELD")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false;
-        }
-        self.pacing_log = .open();
-        objc.setZig(nsview, self);
-        self.text_services.attach(self);
-        // A layer-hosting view: the Metal layer is ours.
-        objc.msg(void, nsview, "setLayer:", .{renderer.layer});
-        objc.msg(void, nsview, "setWantsLayer:", .{objc.YES});
-        objc.msg(void, renderer.layer, "setAutoresizingMask:", .{@as(c_uint, 2 | 16)}); // width, height sizable
-        objc.msg(void, window.nswindow, "setContentView:", .{nsview});
-        objc.msg(void, window.nswindow, "setAcceptsMouseMovedEvents:", .{objc.YES});
-        _ = objc.msg(objc.BOOL, window.nswindow, "makeFirstResponder:", .{nsview});
-        @import("surface_keys.zig").watch(nsview);
-        {
-            const pool = objc.Pool.push();
-            defer pool.pop();
-            const arr = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
-            for (events.drag_types) |t| objc.msg(void, arr, "addObject:", .{objc.nsString(t)});
-            objc.msg(void, nsview, "registerForDraggedTypes:", .{arr});
-        }
-        self.startLink();
-        {
-            const ws = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
-            self.reduce_motion = objc.msg(objc.BOOL, ws, "accessibilityDisplayShouldReduceMotion", .{});
-            const center = objc.msg(objc.Object, ws, "notificationCenter", .{});
-            objc.msg(void, center, "addObserver:selector:name:object:", .{ nsview, objc.sel("accessibilityChanged:"), objc.nsString("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"), @as(?objc.Object, null) });
-            // The display under the window: another screen, or its parameters.
-            const dc = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
-            objc.msg(void, dc, "addObserver:selector:name:object:", .{ nsview, objc.sel("nanouiDisplayChanged:"), objc.nsString("NSApplicationDidChangeScreenParametersNotification"), @as(?objc.Object, null) });
-            objc.msg(void, dc, "addObserver:selector:name:object:", .{ nsview, objc.sel("nanouiDisplayChanged:"), objc.nsString("NSWindowDidChangeScreenNotification"), window.nswindow });
-        }
-        self.readDisplay();
-        self.refreshAppearance();
-        self.is_visible = objc.msg(objc.BOOL, window.nswindow, "isVisible", .{}) and (objc.msg(objc.NSUInteger, window.nswindow, "occlusionState", .{}) & 2 != 0);
-        self.updateGeometry();
-        self.frame();
-        return self;
+        return hosted.create(window, view, theme_override, .{});
     }
+
+    /// A surface inside a view the host already shows (`Host.view`), instead
+    /// of a window of its own: framed by `Host`'s rect, moved by
+    /// `setHostRect`, and the host keeps the first responder.
+    pub fn createWithHost(window: *Window, view: ui.View, theme_override: ?Theme, host: Host) !*Surface {
+        return hosted.create(window, view, theme_override, host);
+    }
+
+    /// Places a hosted surface (`createWithHost` with `Host.view` set) at
+    /// `x y w h` in its host's view (bottom-left origin, points). A surface
+    /// that owns its window's content view is left where it is.
+    pub const setHostRect = hosted.setHostRect;
+
     pub const startLink = link_pace.startLink;
     pub const stopLink = link_pace.stopLink;
 
@@ -233,6 +174,9 @@ pub const Surface = struct {
         if (!self.torn_down) {
             self.torn_down = true;
             objc.setZig(self.nsview, null);
+            // A hosted view lives in the host's view tree, whose superview
+            // retains it: it must be unparented here or it stays on screen.
+            if (self.in_host) objc.msg(void, self.nsview, "removeFromSuperview", .{});
             const ws = objc.msg(objc.Object, objc.class("NSWorkspace"), "sharedWorkspace", .{});
             objc.msg(void, objc.msg(objc.Object, ws, "notificationCenter", .{}), "removeObserver:", .{self.nsview});
             objc.msg(void, objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{}), "removeObserver:", .{self.nsview});

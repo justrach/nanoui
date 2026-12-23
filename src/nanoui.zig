@@ -418,6 +418,8 @@ test {
     std.testing.refAllDecls(@import("tray.zig").Tray);
     // The window's own: borderless, out of the window cycle, its alpha.
     _ = @import("tests_window.zig");
+    // A surface inside a view the host already shows: its rect and teardown.
+    _ = @import("tests_hosted_surface.zig");
     // Screens, the About panel's options, recent documents.
     _ = @import("screens.zig");
     _ = @import("app_extras.zig");
