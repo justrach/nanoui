@@ -29,6 +29,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "version", version);
     // An app's tests lend every Tester one renderer and text system (`ui.TesterShared`).
     options.addOption(bool, "tester_shares_caches", b.option(bool, "tester-shares-caches", "Lend every Tester in a test binary one renderer and text system, kept warm (tests only)") orelse false);
+    options.addOption(bool, "webgl", b.option(bool, "webgl", "Build the WebGL2 renderer into browser apps, for browsers without WebGPU (about 270 KB of WASM)") orelse false);
 
     const os = target.result.os.tag;
     // Zig finds the native SDK. Cross builds can name one or use Xcode's.

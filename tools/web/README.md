@@ -27,7 +27,8 @@ node tools/web/serve.mjs
 ```
 
 Open the printed loopback URL with `/counter.html` or `/gallery.html`.
-The default shell uses Canvas 2D when it cannot acquire a WebGPU device.
+The default shell uses WebGL2 (in a build with [it](#webgl2)) or Canvas 2D when
+it cannot acquire a WebGPU device.
 The GPU parity checks still require WebGPU and fail on shader diagnostics or
 validation errors. Linux CI uses pinned Playwright 1.63.0 with SwiftShader.
 
@@ -60,7 +61,7 @@ const runtime = await start({canvas, url: './my-app.wasm', device});
 ```
 
 On a page-hosted canvas, `nanoui.web.mount` follows the browser's
-`prefers-color-scheme` on both WebGPU and Canvas 2D. `Options.theme` sets a
+`prefers-color-scheme` with every renderer. `Options.theme` sets a
 fixed theme. When it is unset, the view's `Context.theme_chosen` wins over
 system appearance. The default shell also uses the drawn background and
 color scheme for the surrounding page. Custom shells can pass a `themeRoot`
@@ -170,7 +171,8 @@ cancellation. For example, pass a signal to `file.stream().pipeTo(writer,
 `start({ ..., cpuFallback: true })` uses the Zig CPU rasterizer if adapter or
 device acquisition fails. If a host-owned WebGPU device is lost, the host
 tries to recover WebGPU first. If recovery fails, an attached DOM canvas is
-replaced in place and the mounted Zig view keeps its state and focus. Use
+replaced in place and the mounted Zig view keeps its state and focus.
+`runtime.host.renderer` names what draws: `WebGPU`, `WebGL2` or `Canvas 2D`. Use
 `runtime.canvas` to find the current element. Event listeners installed
 directly by an embedder need to be attached to the replacement.
 Externally owned devices use the app's device recovery path.
@@ -181,6 +183,34 @@ canvas up. It also caps the buffer at 4096 × 4096 pixels by reducing backing
 scale. Zig writes RGBA, and the host presents it through an `ImageData` view
 of WASM memory. GPU textures, custom GPU encoding and GPU timing
 require WebGPU.
+
+## WebGL2
+
+Where a browser has no WebGPU, WebGL2 still draws on the GPU. It is
+`ui/opengl.zig`, the renderer Linux and Android use, over the imports in
+`webgl.js`. It adds about 270 KB to the WASM, so a build has it only when
+asked:
+
+```zig
+const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize, .webgl = true });
+```
+
+`zig build web-demo` builds `counter-webgl.html` and `gallery-webgl.html` this
+way. The page asks for it too, as the default shell does: `start({ ...,
+webglFallback: true, cpuFallback: true })` tries WebGPU, then WebGL2, then
+Canvas 2D, at startup and after a host-owned device is lost. A WebGL2 renderer
+that cannot start is passed over too. Either option works without the other. In
+a build without WebGL2, `webglFallback` does nothing.
+
+WebGL2 draws at the full backing scale: `cpuMaxScale` is Canvas 2D's. When the
+browser takes the context away, the view waits and keeps its state, and its
+renderer is made again once the context is restored. If that takes more than
+five seconds, the view goes on with Canvas 2D in a fresh canvas, and stays
+there. Without `cpuFallback`, `onError` is called and the view keeps waiting.
+`onDeviceLost` reports this loss too, but the app has nothing to replace:
+`setDevice` is WebGPU's. The limits are the native OpenGL renderer's: a
+gradient of many stops draws as a plain fill, and GPU textures, custom GPU
+encoding and GPU timing require WebGPU.
 
 ## Workers
 
@@ -196,8 +226,8 @@ const view = startWorker({canvas, worker, url: './my-app.wasm', cpuFallback: tru
 await view.ready;
 ```
 
-With `cpuFallback: true`, a Worker that cannot recover WebGPU after device
-loss asks the page for a fresh canvas, because a canvas keeps its first
+With `webglFallback` or `cpuFallback`, a Worker that cannot recover WebGPU after
+device loss asks the page for a fresh canvas, because a canvas keeps its first
 context type. `startWorker` clones the element, transfers the clone, replaces
 the visible element, moves focus and input to it, and the Worker keeps the
 mounted view and applies the most recent size. Pass

@@ -2,6 +2,7 @@ import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { checkGalleryKeyboard } from './gallery_keyboard.mjs';
 import { checkSemantics } from './semantics_browser.mjs';
+import { checkWebGL } from './webgl_browser.mjs';
 import { checkWorker } from './worker_browser.mjs';
 import { serve } from './serve.mjs';
 import { chromiumOptions } from './browser_options.mjs';
@@ -197,6 +198,7 @@ try {
   await composing.evaluate(() => window.nanoui.destroy());
   await composing.close();
 
+  await checkWebGL(browser, host.url, errors);
   await checkSemantics(browser, host.url, errors);
   const closing = await context.newPage();
   closing.on('pageerror', e => errors.push(e.message));
@@ -334,5 +336,5 @@ try {
   assert.deepEqual(await bare.evaluate(() => [window.bareErrors, window.nanoui.host.stats.fallbackGlyphs]), [[], undefined]);
   await bare.close();
   assert.deepEqual(errors,[]);
-  console.log('PASS canvas, click, idle, resize/DPR, device loss, disposal, Worker input, idle, keyboard, recovery, decline and teardown, Gallery keyboard, Canvas 2D startup, Canvas 2D scale cap, live Canvas 2D failover, IME across failover, password editor, ARIA states, focus in a tap, overlay placement, teardown during recovery, system color scheme, browser fallback glyphs');
+  console.log('PASS canvas, click, idle, resize/DPR, device loss, disposal, Worker input, idle, keyboard, recovery, decline and teardown, Gallery keyboard, Canvas 2D startup, Canvas 2D scale cap, live Canvas 2D failover, WebGL2 pixels, context loss and failover, IME across failover, password editor, ARIA states, focus in a tap, overlay placement, teardown during recovery, system color scheme, browser fallback glyphs');
 } finally { await browser.close(); await host.close(); }

@@ -1,14 +1,14 @@
 // Page side of a Worker-hosted nanoui canvas. It transfers the canvas to
 // worker.js, forwards DOM input and size, and supplies a fresh element when
-// the Worker falls back to Canvas 2D after losing its GPU device.
+// the Worker falls back to WebGL2 or Canvas 2D after losing its GPU device.
 import { bindInput } from "./input.js";
 
 // Options: canvas (a visible element), worker (a module Worker running
-// worker.js), url (the WASM command), cpuFallback, keyboard (as for start),
-// canReplaceCanvas (returns or resolves false to decline a replacement) and
-// onError. Returns { worker, canvas, ready, destroy }. ready rejects if the
-// Worker fails to load or start, or is destroyed first.
-export function startWorker({ canvas, worker, url, cpuFallback = false, keyboard, canReplaceCanvas = () => true, onError = console.error }) {
+// worker.js), url (the WASM command), webglFallback, cpuFallback, keyboard
+// (as for start), canReplaceCanvas (returns or resolves false to decline a
+// replacement) and onError. Returns { worker, canvas, ready, destroy }. ready
+// rejects if the Worker fails to load or start, or is destroyed first.
+export function startWorker({ canvas, worker, url, webglFallback = false, cpuFallback = false, keyboard, canReplaceCanvas = () => true, onError = console.error }) {
   let current = canvas, unbind, stopped = false;
   const scale = () => globalThis.devicePixelRatio ?? 1;
   const post = (message, transfer = []) => { if (!stopped) worker.postMessage(message, transfer); };
@@ -42,7 +42,7 @@ export function startWorker({ canvas, worker, url, cpuFallback = false, keyboard
     let offscreen = null;
     try {
       if (await canReplaceCanvas() !== false && !stopped) {
-        // A canvas keeps its first context type, so Canvas 2D needs a new one.
+        // A canvas keeps its first context type, so a fallback needs a new one.
         const next = current.cloneNode(false);
         const focused = current.ownerDocument.activeElement === current;
         offscreen = next.transferControlToOffscreen();
@@ -101,7 +101,7 @@ export function startWorker({ canvas, worker, url, cpuFallback = false, keyboard
     const rect = current.getBoundingClientRect();
     const offscreen = current.transferControlToOffscreen();
     post({
-      canvas: offscreen, url: command, cpuFallback,
+      canvas: offscreen, url: command, webglFallback, cpuFallback,
       width: Math.max(1, Math.round(rect.width * scale())), height: Math.max(1, Math.round(rect.height * scale())), scale: scale(),
     }, [offscreen]);
     listen();

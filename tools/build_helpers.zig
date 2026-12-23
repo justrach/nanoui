@@ -153,20 +153,32 @@ pub fn addWebParity(b: *std.Build, version: []const u8) void {
     exe.rdynamic = true;
     exe.wasi_exec_model = .reactor;
     step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
-    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js", "input.js", "semantics.js", "files.js" }) |file| {
+    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "webgl.js", "external.js", "wasi.js", "nanoui.js", "host.js", "input.js", "semantics.js", "files.js" }) |file| {
         step.dependOn(&b.addInstallFile(b.path(b.fmt("src/web/{s}", .{file})), b.fmt("web/{s}", .{file})).step);
     }
 }
 
-pub fn addWebDemo(b: *std.Build, version: []const u8) void {
-    const step = b.step("web-demo", "Build the counter canvas demo");
-    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
+fn webCore(b: *std.Build, target: std.Build.ResolvedTarget, version: []const u8, webgl: bool) *std.Build.Module {
     const core = b.createModule(.{ .root_source_file = b.path("src/nanoui.zig"), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .link_libc = true });
     const options = b.addOptions();
     options.addOption(bool, "portable", true);
     options.addOption(bool, "in_rt", false);
     options.addOption([]const u8, "version", version);
+    options.addOption(bool, "webgl", webgl);
     core.addOptions("build_options", options);
+    return core;
+}
+
+pub fn addWebDemo(b: *std.Build, version: []const u8) void {
+    const step = b.step("web-demo", "Build the counter canvas demo");
+    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
+    const core = webCore(b, target, version, false);
+    const webgl_core = webCore(b, target, version, true);
+    for ([_][]const u8{ "counter", "gallery" }) |name| {
+        const root = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .imports = &.{.{ .name = "nanoui", .module = webgl_core }} });
+        const exe = b.addExecutable(.{ .name = b.fmt("{s}-webgl", .{name}), .root_module = root });
+        step.dependOn(web.install(b, exe, b.path(".")));
+    }
     for ([_][]const u8{ "counter", "gallery", "collection-picker" }) |name| {
         const root = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})), .target = target, .optimize = .ReleaseSmall, .single_threaded = true, .imports = &.{.{ .name = "nanoui", .module = core }} });
         const exe = b.addExecutable(.{ .name = name, .root_module = root });
@@ -184,7 +196,7 @@ pub fn addWebDemo(b: *std.Build, version: []const u8) void {
     cap_probe.rdynamic = true;
     step.dependOn(&b.addInstallArtifact(cap_probe, .{ .dest_dir = .{ .override = .{ .custom = "web" } } }).step);
     step.dependOn(&b.addInstallFile(b.path("tools/web/capabilities.html"), "web/capabilities.html").step);
-    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "external.js", "wasi.js", "nanoui.js", "host.js", "capabilities.js", "index.html", "worker.js" }) |file| {
+    for ([_][]const u8{ "gpu.js", "gpu_timing.js", "webgl.js", "external.js", "wasi.js", "nanoui.js", "host.js", "capabilities.js", "index.html", "worker.js" }) |file| {
         step.dependOn(&b.addInstallFile(b.path(b.fmt("src/web/{s}", .{file})), b.fmt("web/{s}", .{file})).step);
     }
 }

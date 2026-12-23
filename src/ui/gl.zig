@@ -3,8 +3,8 @@
 //! libOpenGL every function goes to whichever context is current, GLX or
 //! EGL; where there is no libglvnd, libGL exports them. OpenGL ES 3 has
 //! the same functions (`loadEs`): Android's libGLESv3, or libGLESv2 where
-//! Mesa has it (the tests draw with both). Each function is looked up by
-//! the name of its field.
+//! Mesa has it (the tests draw with both). In the browser they are WebGL2's
+//! (`loadWeb`). Each function is looked up by the name of its field.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -88,6 +88,13 @@ pub fn loadEs() bool {
     if (!from(lib)) return false;
     loaded = .es;
     return true;
+}
+
+/// Takes OpenGL ES 3's functions from the page (`web/webgl.js`), as imports.
+pub fn loadWeb() void {
+    inline for (@typeInfo(Api).@"struct".field_names) |name| {
+        @field(api, name) = @extern(@FieldType(Api, name), .{ .name = name, .library_name = "nanoui_gl" });
+    }
 }
 
 fn from(lib: *anyopaque) bool {

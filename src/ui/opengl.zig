@@ -1,10 +1,11 @@
-//! The OpenGL renderer (3.3 core, or OpenGL ES 3 on Android), as
-//! metal.zig draws: instanced quads in one draw, split by panes of glass,
-//! each of which reads what was drawn before it. The frame is drawn into a
-//! texture of the renderer's own (so that glass can read it), then copied
-//! to the target framebuffer. A context must be current; `gl.load` (or
-//! `gl.loadEs`) must have succeeded. OpenGL ES has no BGRA textures:
-//! pictures go up as they are and the shaders read them swapped.
+//! The OpenGL renderer (3.3 core, or OpenGL ES 3 on Android and, as WebGL2,
+//! in the browser), as metal.zig draws: instanced quads in one draw, split
+//! by panes of glass, each of which reads what was drawn before it. The
+//! frame is drawn into a texture of the renderer's own (so that glass can
+//! read it), then copied to the target framebuffer. A context must be
+//! current; `gl.load` (or `gl.loadEs`, `gl.loadWeb`) must have succeeded.
+//! OpenGL ES has no BGRA textures: pictures go up as they are and the
+//! shaders read them swapped.
 const std = @import("std");
 const types = @import("types.zig");
 const gpu = @import("gpu.zig");

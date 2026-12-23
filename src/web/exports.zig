@@ -133,7 +133,7 @@ export fn nanoui_web_theme_changed() void {
     if (web.active) |s| s.refreshTheme();
 }
 export fn nanoui_web_device_lost() void {
-    if (web.active) |s| s.lost = true;
+    if (web.active) |s| s.deviceLost();
 }
 export fn nanoui_web_cancel_input() void {
     const s = web.active orelse return;
@@ -143,6 +143,15 @@ export fn nanoui_web_cancel_input() void {
 }
 export fn nanoui_web_use_cpu() void {
     if (web.active) |s| s.useCpu();
+}
+comptime {
+    // The host looks for it to tell whether the build has WebGL2.
+    if (web.webgl_enabled) @export(&useWebgl, .{ .name = "nanoui_web_use_webgl" });
+}
+fn useWebgl() callconv(.c) u32 {
+    const s = web.active orelse return 0;
+    s.useWebgl() catch return 1;
+    return 0;
 }
 export fn nanoui_web_device() u32 {
     const s = web.active orelse return 0;

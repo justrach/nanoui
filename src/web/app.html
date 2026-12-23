@@ -22,7 +22,7 @@ canvas.setAttribute('aria-label', name);
 
 try {
   window.nanoui = await start({
-    canvas, url: wasm, cpuFallback: true, semantics: true,
+    canvas, url: wasm, webglFallback: true, cpuFallback: true, semantics: true,
     themeRoot: document.documentElement,
     keyboard(e) {
       if (e.key === 'Tab' || /^F\d+$/.test(e.key)) return false;

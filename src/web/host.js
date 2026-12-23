@@ -2,6 +2,10 @@ import { createFilePicker } from "./files.js";
 import { bindInput } from "./input.js";
 import { createSemantics } from "./semantics.js";
 
+// How long a lost WebGL2 context may take to come back. Browsers try again
+// about once a second, and give up on a GPU that keeps failing.
+const restoreMs = 5000;
+
 // Canvas lifecycle and event delivery. Applications opt in to keyboard
 // events so they can keep the browser's own shortcuts where appropriate.
 // Characters no registered font has are drawn with the browser's fonts.
@@ -32,8 +36,9 @@ export function createHost(canvas, options = {}) {
   const files = canvas.ownerDocument ? createFilePicker(canvas.ownerDocument) : null;
   let semantics, zigFile;
   let cpu = options.cpu;
+  let webgl = false, webglFallback = options.webglFallback && !options.forceCpu;
   let lastResize;
-  let runtime, context, frame = null, timer = null, unbindInput, unbindScheme;
+  let runtime, context, frame = null, timer = null, unbindInput, unbindScheme, unbindContext;
   let stopped = false, lost = false, paused = true, generation = 0, forceRecovery = false;
   let inputEvents = [];
   const unwind = Symbol("nanoui.run");
@@ -195,20 +200,38 @@ export function createHost(canvas, options = {}) {
     unbindInput = null;
     unbindScheme?.();
     unbindScheme = null;
+    unbindContext?.();
+    unbindContext = null;
   }
-  function useCpu(replacement) {
-    const nextContext = replacement.getContext("2d", { alpha: false });
+  // Null where the browser or the build (without -Dwebgl) has no WebGL2: the
+  // canvas has no context then and can still take a 2D one.
+  function webglContext(target) {
+    if (!webglFallback || !runtime.exports.nanoui_web_use_webgl) return null;
+    return target.getContext("webgl2", { alpha: false, antialias: false, depth: false });
+  }
+  function useFallback(replacement) {
+    const nextWebgl = webglContext(replacement);
+    const nextContext = nextWebgl ?? (options.cpuFallback ? replacement.getContext("2d", { alpha: false }) : null);
     if (!nextContext) return false;
     const previous = canvas;
     const restoreFocus = previous.ownerDocument?.activeElement === previous;
-    runtime.exports.nanoui_web_use_cpu();
+    if (nextWebgl) {
+      runtime.webgl.setContext(nextWebgl);
+      if (runtime.exports.nanoui_web_use_webgl()) {
+        webglFallback = false;
+        return false;
+      }
+    } else runtime.exports.nanoui_web_use_cpu();
     const gpu = runtime.gpu;
-    const device = gpu.device;
-    context.unconfigure();
-    gpu.retire();
-    device.destroy();
-    runtime.gpu = null;
-    cpu = true;
+    if (gpu) {
+      const device = gpu.device;
+      context.unconfigure();
+      gpu.retire();
+      device.destroy();
+      runtime.gpu = null;
+    }
+    webgl = !!nextWebgl;
+    cpu = !webgl;
     lost = false;
     detachListeners();
     if (previous.ownerDocument) {
@@ -223,9 +246,10 @@ export function createHost(canvas, options = {}) {
     request();
     return true;
   }
-  async function recoverOnCpu(operation, error) {
+  async function recoverOnFallback(operation, error) {
     if (stopped || operation !== generation) return;
-    if (options.cpuFallback) {
+    const triedWebgl = webglFallback;
+    if (webglFallback || options.cpuFallback) {
       // A canvas keeps its context type. In a Worker, the embedder must
       // transfer a fresh canvas from the page that owns the visible element.
       try {
@@ -233,25 +257,74 @@ export function createHost(canvas, options = {}) {
           ? canvas.parentNode && canvas.cloneNode(false)
           : await options.replaceOffscreenCanvas?.();
         if (stopped || operation !== generation) return;
-        if (replacement && replacement !== canvas && useCpu(replacement)) return;
+        if (replacement && replacement !== canvas && useFallback(replacement)) return;
       } catch (fallbackError) {
         error = fallbackError;
       }
     }
+    // That canvas has a WebGL2 context now, so Canvas 2D needs another.
+    if (triedWebgl && !webglFallback) return recoverOnFallback(operation, new Error("Could not create WebGL2 renderer"));
     options.onError?.(error);
+  }
+  function loseRenderer() {
+    lost = true;
+    runtime.exports.nanoui_web_device_lost();
+    cancelFrame();
+    // A release can arrive while rendering is suspended. Preserve input
+    // already committed by the browser's semantic editor.
+    runtime.exports.nanoui_web_cancel_input();
+    inputEvents = inputEvents.filter(([kind]) => kind === "text" || kind === "access");
+  }
+  // The browser takes a WebGL2 context away and gives the same one back.
+  function watchContext() {
+    const target = canvas, gl = context;
+    let waiting = null;
+    generation++;
+    const onLost = event => {
+      event.preventDefault(); // Without this it is never restored.
+      loseRenderer();
+      clearTimeout(waiting);
+      waiting = setTimeout(giveUp, restoreMs);
+      options.onDeviceLost?.({ reason: "unknown", message: event.statusMessage });
+    };
+    const onRestored = () => {
+      clearTimeout(waiting);
+      startWebgl();
+    };
+    const giveUp = async () => {
+      webglFallback = false;
+      // A context restored while the page supplies a canvas comes too late.
+      target.removeEventListener("webglcontextrestored", onRestored);
+      await recoverOnFallback(generation, new Error("The browser did not restore the WebGL2 context"));
+      if (stopped || canvas !== target) return;
+      // Without Canvas 2D, a late context is still better than none.
+      target.addEventListener("webglcontextrestored", onRestored);
+      if (!gl.isContextLost()) onRestored();
+    };
+    target.addEventListener("webglcontextlost", onLost);
+    target.addEventListener("webglcontextrestored", onRestored);
+    unbindContext = () => {
+      clearTimeout(waiting);
+      target.removeEventListener("webglcontextlost", onLost);
+      target.removeEventListener("webglcontextrestored", onRestored);
+    };
+  }
+  // At startup, and again when a lost context is restored.
+  async function startWebgl(atStart = false) {
+    if (!webgl) return;
+    lost = !!runtime.exports.nanoui_web_use_webgl();
+    if (!lost) return request();
+    webglFallback = false;
+    const error = new Error("Could not create WebGL2 renderer");
+    if (atStart && !options.cpuFallback) throw error;
+    await recoverOnFallback(generation, error);
   }
   function watchDevice() {
     const device = runtime.gpu.device;
     const current = ++generation;
     device.lost.then(async info => {
       if (stopped || current !== generation) return;
-      lost = true;
-      runtime.exports.nanoui_web_device_lost();
-      cancelFrame();
-      // A release can arrive while rendering is suspended. Preserve input
-      // already committed by the browser's semantic editor.
-      runtime.exports.nanoui_web_cancel_input();
-      inputEvents = inputEvents.filter(([kind]) => kind === "text" || kind === "access");
+      loseRenderer();
       const recover = info.reason !== "destroyed" || forceRecovery;
       forceRecovery = false;
       options.onDeviceLost?.(info);
@@ -266,7 +339,7 @@ export function createHost(canvas, options = {}) {
           operation = ++generation;
           await replaceDevice(next, operation);
         } catch (error) {
-          await recoverOnCpu(operation, error);
+          await recoverOnFallback(operation, error);
         }
       }
     });
@@ -290,14 +363,15 @@ export function createHost(canvas, options = {}) {
   }
   async function setDevice(device) {
     if (stopped) return;
-    if (cpu) throw new Error("The canvas is using its CPU renderer");
+    if (cpu || webgl) throw new Error(`The canvas is using its ${webgl ? "WebGL2" : "CPU"} renderer`);
     await replaceDevice(device, ++generation);
   }
   const host = {
     get canvas() { return canvas; },
+    get renderer() { return webgl ? "WebGL2" : cpu ? "Canvas 2D" : "WebGPU"; },
     pickFile: options => files?.pickFile(options) ?? Promise.reject(new Error("File picking requires a document")),
     pickFileBlob: options => files?.pickFileBlob(options) ?? Promise.reject(new Error("File picking requires a document")),
-    stats, unwind, requestFrame: request, resize, pointer, wheel, pinch, key, setDevice,
+    stats, unwind, requestFrame: request, resize, pointer, wheel, pinch, key, setDevice, startWebgl,
     imports: {
       cancel_file(token) {
         if (zigFile?.token !== (token >>> 0)) return;
@@ -306,6 +380,7 @@ export function createHost(canvas, options = {}) {
         request.abort.abort();
       },
       cpu_backend: () => Number(cpu),
+      webgl_backend: () => Number(webgl),
       semantics_enabled: () => Number(!!semantics),
       publish_semantics(ptr, len) {
         const bytes = new Uint8Array(runtime.exports.memory.buffer, ptr, len);
@@ -380,6 +455,14 @@ export function createHost(canvas, options = {}) {
         }, pickFromZig);
       }
       if (cpu) {
+        context = webglContext(canvas);
+        if (context) {
+          runtime.webgl.setContext(context);
+          webgl = true;
+          cpu = false;
+          return;
+        }
+        if (webglFallback && !options.cpuFallback) throw new Error("WebGPU and WebGL2 are unavailable", { cause: options.deviceError });
         context = canvas.getContext("2d", { alpha: false });
         if (!context) throw new Error("Canvas 2D context is unavailable");
         return;
@@ -394,6 +477,7 @@ export function createHost(canvas, options = {}) {
     },
     listen() {
       paused = false;
+      if (webgl) watchContext();
       resize(...(lastResize ?? [options.width, options.height, options.scale]));
       if (canvas.getBoundingClientRect) {
         unbindInput = bindInput(canvas, { pointer, pinch, wheel, key, resize }, {

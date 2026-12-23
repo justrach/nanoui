@@ -1,6 +1,6 @@
 // shader.metal and glass.metal in GLSL 3.30, and GLSL ES 3.00 for OpenGL
-// ES (Android), for the OpenGL renderer (opengl.zig), which builds each
-// program from this file with one of QUAD_VS, QUAD_FS, GLASS_FS, PASS_VS,
+// ES (Android, WebGL2), for the OpenGL renderer (opengl.zig), which builds
+// each program from this file with one of QUAD_VS, QUAD_FS, GLASS_FS, PASS_VS,
 // DOWN_FS or BLUR_FS defined. The frame is drawn upside down as GL keeps
 // it (row 0 at the bottom); the instances' points and the backdrop's
 // texels are top down, as in Metal.

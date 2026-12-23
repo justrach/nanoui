@@ -49,6 +49,6 @@ dispatch, idle frame behavior, resize, renderer recovery, and teardown.
 | Clipboard, external file drops and persistence | The semantic editor handles text-field clipboard events. General clipboard access, external file drops and application persistence belong to the embedding page; [capabilities.js](../src/web/capabilities.js) provides explicit opt-in helpers (`bindFileDrop`, `createClipboard`, `createStorage`) that enforce size/quota limits and user-gesture checks without touching filesystem paths. |
 
 The browser fixtures exercise page and worker hosts separately:
-- `node tools/web/browser.mjs`: counter rendering, idle frame behavior, resize, device loss, and Worker canvas lifecycle.
+- `node tools/web/browser.mjs`: counter rendering, idle frame behavior, resize, device loss, WebGL2 rendering and context loss, and Worker canvas lifecycle.
 - `node tools/web/picker_browser.mjs`: `collection-picker` IME composition, ARIA listbox/combobox semantics, scoped editor clipboard, and bounded file picker (`WebGPU` + `Canvas 2D`).
 - `node tools/web/capabilities_browser.mjs`: [capabilities_probe.zig](../tools/web/capabilities_probe.zig) verifying bounded `bindFileDrop`, gesture-gated `createClipboard`, quota-checked `createStorage` across reloads, and Worker non-ownership (`WebGPU` + `Canvas 2D`). Passing pointer input in a worker does not establish that it owns a DOM keyboard target, text composition, clipboard, storage, or a file dialog.

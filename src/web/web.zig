@@ -6,12 +6,17 @@ const gpu = @import("../ui/gpu.zig");
 const text = @import("../ui/text.zig");
 const frames = @import("../ui/frame.zig");
 const webgpu = @import("../ui/webgpu.zig");
+const opengl = @import("../ui/opengl.zig");
+const build_options = @import("build_options");
 const file_bridge = @import("file_bridge.zig");
 const glyph_fallback = @import("../ui/glyph_fallback.zig");
 pub const Renderer = webgpu.Renderer;
 pub const Target = webgpu.Target;
+/// The WebGL2 renderer is built in (`-Dwebgl`).
+pub const webgl_enabled = @hasDecl(build_options, "webgl") and build_options.webgl;
 
 extern "nanoui_web" fn cpu_backend() bool;
+extern "nanoui_web" fn webgl_backend() bool;
 extern "nanoui_web" fn present_cpu(ptr: [*]const u8, width: u32, height: u32) void;
 extern "nanoui_web" fn prefers_dark() bool;
 extern "nanoui_web" fn page_theme(dark: bool, r: f32, g: f32, b: f32, alpha: f32) void;
@@ -76,6 +81,8 @@ pub const Surface = struct {
     text: text.TextSystem,
     view: ui.View,
     renderer: ?webgpu.Renderer,
+    /// Draws in place of `renderer` where there is no WebGPU.
+    webgl: ?opengl.Renderer = null,
     pixels: std.ArrayList(u8) = .empty,
     files: file_bridge.State = .{},
     instances: std.ArrayList(gpu.Instance) = .empty,
@@ -126,7 +133,7 @@ pub const Surface = struct {
         s.text.setScale(s.scale);
         s.dirty = false;
         s.ctx.frame_time = dt;
-        s.ctx.renderer = if (s.renderer != null) "WebGPU" else "Canvas 2D";
+        s.ctx.renderer = if (s.renderer != null) "WebGPU" else if (s.webgl != null) "WebGL2" else "Canvas 2D";
         const theme = s.currentTheme();
         const wrapped_view: ui.View = .{ .ptr = s, .build = build, .after_frame = afterBuild };
         const result = frames.run(&s.ctx, wrapped_view, &s.text, &s.instances, s.size, s.scale, theme, dt, time - s.start_time);
@@ -154,7 +161,7 @@ pub const Surface = struct {
             renderer.textures = s.ctx.textures.items;
             renderer.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
             renderer.drawCanvas(s.instances.items, s.size, s.scale, canvasBackdrop(s.ctx.theme.background), width, height, time - s.start_time);
-        } else {
+        } else if (!s.drawWebgl(time - s.start_time)) {
             s.drawCpu(width, height);
         }
         if (s.frame_log) |*log| s.last_record = @intCast(log.append(.{
@@ -187,7 +194,7 @@ pub const Surface = struct {
     const PageTheme = struct { dark: bool, background: ui.Color };
 
     fn canvasBackdrop(background: ui.Color) ui.Color {
-        // The browser presents an opaque canvas. Both backends treat a
+        // The browser presents an opaque canvas. Every backend treats a
         // nonzero clear alpha as opaque and a transparent clear as black.
         if (background.a == 0) return .black;
         var opaque_color = background;
@@ -217,6 +224,15 @@ pub const Surface = struct {
     fn afterBuild(ptr: *anyopaque, c: *ui.Context) void {
         const s: *Surface = @ptrCast(@alignCast(ptr));
         if (s.view.after_frame) |after| after(s.view.ptr, c);
+    }
+
+    /// False when WebGL2 isn't what draws this surface.
+    fn drawWebgl(s: *Surface, time: f64) bool {
+        if (!webgl_enabled) return false;
+        const renderer = if (s.webgl) |*r| r else return false;
+        renderer.sync(s.text.atlas.mask(), s.text.atlas.generation, s.text.images.pictures(), s.text.images.generation);
+        renderer.draw(s.instances.items, s.size, s.scale, canvasBackdrop(s.ctx.theme.background), 0, time);
+        return true;
     }
 
     fn drawCpu(s: *Surface, width: u32, height: u32) void {
@@ -252,10 +268,41 @@ pub const Surface = struct {
         s.requestFrame();
     }
 
+    /// Starts WebGL2's renderer in the page's current context: at startup,
+    /// after a lost device, and when a lost context is restored.
+    pub fn useWebgl(s: *Surface) !void {
+        s.dropRenderers();
+        @import("../ui/gl.zig").loadWeb();
+        s.webgl = try opengl.Renderer.initEs();
+        s.text.images.device_side = opengl.Renderer.maxTextureSide();
+        s.redraw();
+    }
+
+    pub fn deviceLost(s: *Surface) void {
+        s.lost = true;
+        // Its objects go with the context, not to the one restored.
+        s.dropWebgl();
+    }
+
     pub fn useCpu(s: *Surface) void {
+        s.dropRenderers();
+        s.redraw();
+    }
+
+    fn dropRenderers(s: *Surface) void {
         s.text.images.sink = null;
         if (s.renderer) |*renderer| renderer.deinit();
         s.renderer = null;
+        s.dropWebgl();
+    }
+
+    fn dropWebgl(s: *Surface) void {
+        if (webgl_enabled) if (s.webgl) |*renderer| renderer.deinit();
+        s.webgl = null;
+    }
+
+    /// Draws everything again, with a renderer that has none of it yet.
+    fn redraw(s: *Surface) void {
         s.text.images.invalidateAtlas();
         s.ctx.retain.scroll_scene_ok = false;
         s.last_time = 0;
@@ -266,7 +313,7 @@ pub const Surface = struct {
     pub fn deinit(s: *Surface) void {
         if (active == s) active = null;
         if (s.frame_log) |*log| log.deinit();
-        if (s.renderer) |*renderer| renderer.deinit();
+        s.dropRenderers();
         s.pixels.deinit(s.gpa);
         s.files.deinit(s.gpa);
         s.instances.deinit(s.gpa);
@@ -287,16 +334,19 @@ pub fn mount(view: ui.View, options: Options) !*Surface {
     if (active != null) return error.AlreadyMounted;
     const s = try options.allocator.create(Surface);
     errdefer options.allocator.destroy(s);
+    const webgl = webgl_enabled and webgl_backend();
     s.* = .{
         .gpa = options.allocator,
         .ctx = undefined,
         .text = .init(options.allocator),
         .view = view,
-        .renderer = if (cpu_backend()) null else try webgpu.Renderer.init(),
+        .renderer = if (webgl or cpu_backend()) null else try webgpu.Renderer.init(),
         .size = .{ .w = options.width, .h = options.height },
         .scale = options.scale,
         .theme = options.theme orelse systemTheme(),
         .theme_override = options.theme,
+        // The host starts WebGL2 (`useWebgl`), or Canvas 2D if it can't.
+        .lost = webgl,
         .start_time = now_ms() / 1000,
     };
     s.ctx = .init(s.gpa, &s.text);

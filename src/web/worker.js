@@ -24,7 +24,8 @@ self.onmessage = async ({ data }) => {
       runtime = await start({
         canvas: data.canvas, url: data.url ?? "./counter.wasm",
         width: data.width, height: data.height, scale: data.scale ?? 1,
-        cpuFallback: !!data.cpuFallback, replaceOffscreenCanvas: requestReplacement,
+        webglFallback: !!data.webglFallback, cpuFallback: !!data.cpuFallback,
+        replaceOffscreenCanvas: requestReplacement,
         onError: error => self.postMessage({ error: error.message }),
       });
       if (earlyResize) runtime.host.resize(...earlyResize);
@@ -44,7 +45,7 @@ self.onmessage = async ({ data }) => {
         id: data.info, frames: runtime.exports.nanoui_web_frames(),
         value: Number(runtime.exports.counter_value?.() ?? 0),
         callbacks: runtime.host.stats.callbacks, generation: runtime.gpu?.generation ?? 0,
-        renderer: runtime.gpu ? "WebGPU" : "Canvas 2D", exports,
+        renderer: runtime.host.renderer, exports,
       });
     }
     else if (data.resize) {
