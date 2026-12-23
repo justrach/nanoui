@@ -365,6 +365,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
 
     if (it.right_clicked) c.text_menu = true;
     if (it.focused) {
+        c.input.takeKeys(it.id);
         const prev_caret = e.caret;
         const was_focused = e.had_focus;
         if (it.rect) |r| {

@@ -252,6 +252,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         }
     }
     if (it.focused) {
+        c.input.takeKeys(it.id);
         const prev_caret = e.caret;
         const prev_wrap_end = e.wrap_end;
         if ((c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) or ((e.selecting or e.drag_text.dragging) and c.input.down)) resetNavigation(e);
