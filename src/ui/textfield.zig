@@ -319,6 +319,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     const a11y_index = c.a11y_items.items.len;
     c.addA11y(i, .text_field, if (opts.label.len > 0) opts.label else opts.placeholder, if (opts.password) "" else buffer.text(), it.focused, true);
     if (c.a11y_items.items.len > a11y_index) c.a11y_items.items[a11y_index].password = opts.password;
+    const given_focus = buffer.want_focus and !it.focused;
     if (buffer.want_focus) {
         buffer.want_focus = false;
         c.focus = it.id;
@@ -346,6 +347,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         keymap.replace(buffer, e, m[0], m[1], "", m[0], &result);
         e.marked = null;
     };
+    if (given_focus) e.unfocus();
     const wrap_w: f32 = if (it.rect) |r| @max(1, r.w - 2 * pad_x) else 1e6;
     const lh_ = c.text.lineHeight(style);
     if (multi) if (c.scroll.get(it.id)) |v| {
@@ -365,6 +367,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
 
     if (it.right_clicked) c.text_menu = true;
     if (it.focused) {
+        c.input.takeKeys(it.id);
         const prev_caret = e.caret;
         const was_focused = e.had_focus;
         if (it.rect) |r| {
@@ -435,11 +438,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             c.changed = true;
             e.marked = null;
         }
-    } else {
-        e.marked = null;
-        e.selecting = false;
-        e.had_focus = false;
-    }
+    } else e.unfocus();
 
     const focused = it.focused and c.focus == it.id;
     result.focused = focused;

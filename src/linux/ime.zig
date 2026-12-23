@@ -260,7 +260,12 @@ fn endDraft(s: *Surface) void {
         c.focused_text == null or current_field != id or c.focused_text.?.marked == null
     else
         false;
-    if (preedit_ended) finishPreedit(s);
+    if (preedit_ended) {
+        finishPreedit(s);
+        // The draft came as the view moved the focus, and the field that has it
+        // now took it. No input method knows it there: it is plain text.
+        if (c.edits.getPtr(current_field)) |e| e.marked = null;
+    }
     // An accent still waiting shows no draft in a password. It must not wait
     // for the next field's letter.
     if (left_previous_field and s.ime_state.password) resetContext(s);

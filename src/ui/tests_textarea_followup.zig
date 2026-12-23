@@ -231,3 +231,38 @@ test "textArea accepts_tab inserts tabs while Shift+Tab and backtab cycle focus"
     t.textOps(&.{.{ .command = .insert_backtab }});
     try testing.expectEqual(f.first.last_id, t.ctx.focus);
 }
+
+test "textArea asked for the keyboard takes the same frame's text, operations and key" {
+    const Area = struct {
+        buf: ui.TextBuffer = .{},
+        last: tf.Result = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            const d = ui.div(c).column().sizeFull().p(10);
+            defer d.end();
+            s.last = ui.textArea(c, &s.buf, .{});
+        }
+    };
+    for ([_][]const u8{ "one2", "one3", "on" }, 0..) |want, event| {
+        var s: Area = .{};
+        defer s.buf.deinit();
+        s.buf.set("one");
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Area.view), .{});
+        defer t.deinit();
+        t.frame();
+        try testing.expect(!s.last.focused);
+
+        s.buf.focus();
+        switch (event) {
+            0 => t.typeText("2"),
+            1 => t.textOps(&.{.{ .insert = "3" }}),
+            else => t.key(.backspace),
+        }
+        try testing.expectEqualStrings(want, s.buf.text());
+        try testing.expect(s.last.focused);
+        try testing.expectEqual(want.len, t.ctx.focused_text.?.caret);
+        // It is one step to undo, as typing into a focused area is.
+        try testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
+        try testing.expectEqualStrings("one", s.buf.text());
+    }
+}
