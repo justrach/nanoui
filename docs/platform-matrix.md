@@ -42,10 +42,12 @@ records whether the behavior actually works.
 | Android IME selection range | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android keyboard after window focus | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android `glyph_fallback` hooks | n/a | n/a | n/a | n/a | yes | yes | |
+| `PageOptions.transparent` | yes | stub | yes | yes | n/a | n/a | iOS ignores it; macOS uses WKWebView's private `drawsBackground` key |
 | `PageOptions.ipc_policy` | yes | yes | yes | yes | n/a | n/a | |
 | `Page.startFileDrag` | yes | stub | yes | yes | n/a | n/a | iOS has no prepared-file drag session |
 | `App.registerGlobalShortcut` | yes | stub | yes | yes | stub | n/a | iOS and Android have no such API |
 | the host's spell checker marks focused text | yes | no | no | no | no | no | only macOS's checker is wired |
+| `Window.Options.backdrop` and live material selection | yes | stub | yes | yes | stub | n/a | desktop materials; Linux needs GTK 4.24 and a compositor with `ext-background-effect-v1` |
 | `Options.ignores_mouse` lets clicks through | yes | n/a | yes | no | n/a | n/a | Windows is not wired yet |
 | `Options.always_on_top` keeps the window above | yes | n/a | yes | yes | n/a | n/a | Wayland: only as a layer surface, or on XWayland |
 | `Options.all_spaces` shows it on every workspace | yes | n/a | yes | no | n/a | n/a | Windows has no public call; Wayland: only as a layer surface, or on XWayland |

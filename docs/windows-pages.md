@@ -85,6 +85,10 @@ If the page draws its own buttons, set `hide_caption_buttons = true`.
 The frame and resize edges stay in place. With the default title bar,
 Windows draws both the bar and its buttons.
 
+With a material (`backdrop`, or `composition_ready`) a window with a hidden
+title bar has no system frame. The window's outer few pixels are then its
+resize edges, over the page too: a press there doesn't reach it.
+
 ### Upgrading from 0.15
 
 This changes what an existing app with `title_bar = .hidden` looks like, a
