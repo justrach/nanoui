@@ -1,6 +1,27 @@
 /// The page runtime, injected at document start into every page's main frame.
 // It owns the wire protocol (see README): calls go out as JSON strings,
 // replies and events come back batched through __nanoui.receive([...]).
+// It also fills the one gap a page cannot see: the idle callback. WebKit's
+// WebView has no `requestIdleCallback`, and a page that calls it unguarded --
+// a code highlighter, say -- throws on the message that draws it, so its error
+// boundary takes the whole app down. A timer on the next tick stands in for the
+// idle period, with a 50 ms slice as its budget. It runs before any `timeout`
+// the page asked for, so `didTimeout` is always false, as it would be in an
+// idle period that arrived in time.
+(() => {
+  if (typeof window.requestIdleCallback === "function") return;
+  window.requestIdleCallback = (callback) => {
+    return setTimeout(() => {
+      const start = performance.now();
+      callback({
+        didTimeout: false,
+        timeRemaining: () => Math.max(0, 50 - (performance.now() - start)),
+      });
+    }, 1);
+  };
+  window.cancelIdleCallback = (id) => clearTimeout(id);
+})();
+
 (() => {
   if (window.nanoui) return;
   // The same page on each webview: WKWebView on macOS, WebView2 on Windows,
