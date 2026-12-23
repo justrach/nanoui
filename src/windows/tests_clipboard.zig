@@ -4,6 +4,7 @@ const std = @import("std");
 const testing = std.testing;
 const w = @import("win32.zig");
 const clipboard = @import("desktop.zig").clipboard;
+const clipboardOpen = @import("clipboard_open.zig").open;
 const png = @import("../ui/png.zig");
 const gpa = testing.allocator;
 
@@ -31,7 +32,7 @@ test "Windows clipboard Unicode text, empty text, missing formats and changes" {
 
 fn openEmpty() !void {
     const owner = @import("fdwatch.zig").messageWindow() orelse return error.NoOwner;
-    if (w.OpenClipboard(owner) == 0) return error.OpenClipboard;
+    if (!clipboardOpen(owner)) return error.OpenClipboard;
     errdefer _ = w.CloseClipboard();
     if (w.EmptyClipboard() == 0) return error.EmptyClipboard;
 }
@@ -43,6 +44,44 @@ fn offer(format: u32, bytes: []const u8) !void {
     @memcpy(ptr[0..bytes.len], bytes);
     _ = w.GlobalUnlock(mem);
     if (w.SetClipboardData(format, mem) == null) return error.SetClipboardData;
+}
+
+/// Another program that has the clipboard open for a moment: whose it is goes
+/// by the thread.
+const Holder = struct {
+    held: std.atomic.Value(bool) = .init(false),
+
+    extern "kernel32" fn Sleep(ms: u32) callconv(.winapi) void;
+
+    fn run(self: *Holder) void {
+        const opened = clipboardOpen(null);
+        self.held.store(true, .release);
+        Sleep(20);
+        if (opened) _ = w.CloseClipboard();
+    }
+
+    fn start(self: *Holder) !std.Thread {
+        const thread = try std.Thread.spawn(.{}, run, .{self});
+        while (!self.held.load(.acquire)) Sleep(1);
+        return thread;
+    }
+};
+
+test "Windows clipboard waits for a program that has it open" {
+    try isolated();
+    clipboard.writeText("before");
+    {
+        var other: Holder = .{};
+        const thread = try other.start();
+        defer thread.join();
+        clipboard.writeText("copied");
+    }
+    var other: Holder = .{};
+    const thread = try other.start();
+    defer thread.join();
+    const text = (try clipboard.readText(gpa)) orelse return error.NoText;
+    defer gpa.free(text);
+    try testing.expectEqualStrings("copied", text);
 }
 
 test "Windows clipboard keeps file paths, Unicode, UNC, long names and ownership" {
