@@ -300,3 +300,46 @@ test "Wayland's compositor hears that a field is a password, and keeps its modul
     s.frame();
     try testing.expectEqual(@as(c_int, free_form), purpose(s.im));
 }
+
+test "a GTK draft that comes as the view moves the focus is plain text in the new field" {
+    const Fields = struct {
+        area: ui.TextBuffer = .{},
+        field: ui.TextBuffer = .{},
+        fn view(v: *@This(), c: *ui.Context) void {
+            _ = ui.textArea(c, &v.area, .{});
+            _ = ui.textField(c, &v.field, .{});
+        }
+    };
+    const Draft = struct {
+        fn get(_: *anyopaque, str: *?[*:0]u8, _: ?*anyopaque, cursor: *c_int) callconv(.c) void {
+            str.* = sym(*const fn ([*:0]const u8) callconv(.c) ?[*:0]u8, "g_strdup")("k");
+            cursor.* = 1;
+        }
+    };
+    const app = try fixture.makeApp(testing.allocator);
+    defer app.destroy();
+    var fields: Fields = .{};
+    defer fields.area.deinit();
+    defer fields.field.deinit();
+    fields.area.set("ab");
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&fields, Fields.view) } });
+    const s = win.surface.?;
+    s.size = .{ .w = 300, .h = 150 };
+    fields.field.focus();
+    s.frame();
+    const get = gtk.api.gtk_im_context_get_preedit_string;
+    defer gtk.api.gtk_im_context_get_preedit_string = get;
+    gtk.api.gtk_im_context_get_preedit_string = Draft.get;
+
+    fields.area.focus();
+    fixture.emit(s.im, "preedit-changed", .{});
+    try testing.expectEqual(fields.area.last_id, s.ctx.focus);
+    try testing.expectEqualStrings("abk", fields.area.text());
+    try testing.expect(s.ctx.edits.getPtr(fields.area.last_id).?.marked == null);
+    // Backspace takes the letter. A range left marked would be past the end.
+    s.ctx.input.key = .backspace;
+    s.frame();
+    fixture.emit(s.im, "commit", .{@as([*:0]const u8, "c")});
+    try testing.expectEqualStrings("abc", fields.area.text());
+    try testing.expectEqualStrings("", fields.field.text());
+}

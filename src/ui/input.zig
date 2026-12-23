@@ -281,6 +281,18 @@ pub const EditState = struct {
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
+
+    /// Without what only a focused field has: a draft, a drag, a selection
+    /// under way. A field that left the view kept them, so one the view
+    /// gives the focus starts from here too.
+    pub fn unfocus(e: *EditState) void {
+        e.marked = null;
+        e.selecting = false;
+        e.had_focus = false;
+        e.drag_text = .{};
+        e.vertical_goal = null;
+        e.wrap_end = null;
+    }
 };
 
 /// What Emacs's and Vim's keys remember between events.

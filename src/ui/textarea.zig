@@ -223,6 +223,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }
     var result: tf.Result = .{ .focused = it.focused };
     // Asked for the keys (`TextBuffer.focus`), as a text field is.
+    const given_focus = buffer.want_focus and !it.focused;
     if (buffer.want_focus) {
         buffer.want_focus = false;
         c.focus = it.id;
@@ -232,6 +233,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }
     const repositioned = buffer.want_caret != null or buffer.want_selection != null;
     const e = textedit.editState(c, it.id, buffer) orelse return result;
+    if (given_focus) e.unfocus();
     if (repositioned) resetNavigation(e);
     if (c.scroll.get(it.id)) |v| e.scroll_y = v;
     const was_focused = e.had_focus;
@@ -383,13 +385,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             e.marked = null;
             drag.cancel(e);
         }
-    } else {
-        e.marked = null;
-        e.selecting = false;
-        e.had_focus = false;
-        drag.cancel(e);
-        resetNavigation(e);
-    }
+    } else e.unfocus();
 
     const focused = it.focused and c.focus == it.id;
     result.focused = focused;
