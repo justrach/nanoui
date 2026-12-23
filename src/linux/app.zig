@@ -183,6 +183,7 @@ pub const App = struct {
         if (for_page) @import("webkit.zig").prepare();
         if (self.set_gsk_cairo and !for_page) renderer.configureGskForCpu();
         if (!gtk.load()) return error.GtkMissing;
+        @import("layer_probe.zig").chooseBackend();
         if (!gtk.ready()) return error.NoDisplay;
         if (self.debug) std.debug.print("nanoui: GTK {d} ({s})\n", .{ @as(u8, if (gtk.v4) 4 else 3), if (self.cpu_only) "cpu" else "gl" });
         self.gui = true;

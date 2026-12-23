@@ -386,7 +386,8 @@ placed by its anchors — through gtk4-layer-shell, installed separately,
 which nanoui loads ahead of GTK 4 so the library's libwayland shim is the
 one the symbol lookups find (`Options.layer_shell`, `src/linux/gtk.zig`).
 Overlays (`always_on_top`, `all_spaces`, `ignores_mouse`) work on X11 under
-GTK 3 and 4, and on Wayland as far as the compositor allows: [desktop-parity.md](docs/desktop-parity.md#widget-style-windows-on-linux).
+GTK 3 and 4. On Wayland they are layer surfaces where there are such, else the
+app runs on XWayland if its first window is one: [desktop-parity.md](docs/desktop-parity.md#widget-style-windows-on-linux).
 On Windows, frames reach the screen through a Direct3D 11 device (hardware, else WARP)
 and a flip-sequential swap chain, so resizing stays smooth and content
 stays anchored (`src/windows/d3d.zig`).
@@ -477,6 +478,14 @@ zig build run-gallery -Dtarget=aarch64-linux-android   # installed and run there
 
 What you need, an app's build.zig, and what isn't there yet:
 [docs/android.md](docs/android.md).
+
+### SDL 2
+
+For Linux devices that have SDL 2 and OpenGL ES 3 but no GTK (set-top
+boxes, kiosks), `nanoui.sdl` shows one view in an SDL window: OpenGL ES 3
+or the CPU, a transparent window, a remote's D-pad moving the focus, and
+on X11 and Wayland a loop that sleeps until an event or a wake. Not an
+`App` host: the app owns `main` (`zig build sdl-osd`, [docs/sdl.md](docs/sdl.md)).
 
 ## Apps
 

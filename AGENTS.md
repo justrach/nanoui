@@ -149,7 +149,10 @@ src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
                       global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
                       global_shortcuts_model: tested everywhere), window_widget
-                      (widget-style windows; widget_model: what each session is asked),
+                      (widget-style windows; widget_model: what each session is asked;
+                      widget_place, place_model: where an overlay is, which GTK 4 leaves to nanoui;
+                      load_order: whether gtk4-layer-shell came in time for GTK;
+                      layer_probe: Wayland or XWayland for an overlay, before GTK starts),
                       drop_files (files dropped on native views);
                       webkit: WebKitGTK, loaded with dlopen;
                       page_scope: which of a page's loads has loadPageRequest's headers
@@ -175,6 +178,11 @@ src/android/          NativeActivity backend: the activity and the app's thread 
                       (EGL, or the CPU), touch, keys and the keyboard (ime), bars and
                       insets, desktop, dialogs (AlertDialog), fd watches, Zig std's
                       workarounds for bionic (sigaction, lookup)
+src/sdl/              nanoui.sdl: one view in an SDL 2 window (dlopen), for Linux devices with
+                      OpenGL ES 3 and no GTK; not an App host. surface (frames, OpenGL ES or the CPU),
+                      window (the context, a transparent Wayland surface), loop (waits without
+                      polling, wakes), events, keys and spatial (a remote's D-pad), edit (clipboard),
+                      cursor; docs/sdl.md
 src/menu_accel.zig    menus as accelerators (Linux, Windows, iOS, Android)
 src/kit/              nanoui.kit: components after GPUI Kit (buttons, overlays, tabs, forms);
                       menu.zig: submenus; safe_triangle.zig: aim prediction (on by default)
@@ -215,6 +223,7 @@ zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets
 zig build run-menu        # submenu safe triangle
+zig build sdl-osd         # the SDL host's example (Linux): zig-out/bin/sdl-osd
 zig build gen             # write examples/hello/frontend/nanoui.{js,d.ts}
 zig build $(sh tools/ios/zig-lib.sh) run-gallery -Dtarget=aarch64-ios-simulator   # the gallery in a simulator booted headless (xcrun simctl boot)
 sh tools/android/emulator.sh   # an Android emulator without a window (stop: sh tools/android/emulator.sh stop)

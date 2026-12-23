@@ -101,6 +101,9 @@ pub const tsgen = @import("tsgen.zig");
 /// (`after_frame`, `nativeHandle`, `ctx`).
 pub const Surface = if (mac) @import("ui/surface.zig").Surface else if (builtin.os.tag == .windows) @import("windows/surface.zig").Surface else void;
 pub const a11y = if (mac) @import("ui/a11y.zig") else struct {};
+/// Native UI in an SDL 2 window, for Linux devices with OpenGL ES 3 and no
+/// GTK (set-top boxes, TVs, kiosks): `sdl/sdl.zig`. Not an `App` host.
+pub const sdl = if (builtin.os.tag == .linux and !is_android) @import("sdl/sdl.zig") else struct {};
 
 pub const App = if (builtin.os.tag == .wasi) opaque {} else plat.app.App;
 pub const AppOptions = plat.app.Options;
@@ -259,6 +262,8 @@ test {
     if (builtin.os.tag != .ios) _ = @import("linux/tray_menu.zig");
     // Linux global shortcuts: the session's path, X11 keysyms, portal triggers.
     _ = @import("linux/global_shortcuts_model.zig");
+    // The SDL surface: its keys, and (where SDL 2 is installed) its loop, offscreen.
+    if (builtin.os.tag == .linux and !is_android) _ = @import("sdl/sdl.zig");
     // Whose headers a WebKitGTK page's redirect carries, from its events alone.
     _ = @import("linux/page_scope.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
@@ -270,6 +275,7 @@ test {
     // Linux widget-style windows (above, every workspace, click-through):
     // what each toolkit and session is asked, platform-free.
     _ = @import("linux/widget_model.zig");
+    _ = @import("linux/place_model.zig");
     _ = @import("android/bars_model.zig");
     _ = @import("android/haptics_model.zig");
     _ = @import("android/ui_jobs.zig");
@@ -368,6 +374,8 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
         // Above, every desktop, click-through: read back from the X server.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_place.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/load_order.zig");
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");

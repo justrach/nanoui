@@ -515,7 +515,8 @@ pub fn Options(comptime Window: type) type {
         /// above state on X11 (GTK 3's, or nanoui's under GTK 4). Wayland
         /// lets no window ask; an undecorated one that also wants
         /// `all_spaces` is a layer surface there instead, where
-        /// gtk4-layer-shell and the compositor allow (docs/desktop-parity.md).
+        /// gtk4-layer-shell and the compositor allow, and otherwise, made
+        /// before GTK starts, puts the app on XWayland (docs/desktop-parity.md).
         always_on_top: bool = false,
         /// Its stacking level (`Window.setLevel`), over `always_on_top`
         /// and `floating`. macOS.

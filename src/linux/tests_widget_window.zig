@@ -7,7 +7,8 @@
 //! manager does run (`x11.hasWindowManager`), a change while the window is
 //! shown goes to it as a client message, and comes back in the property,
 //! and the window is hidden only once the manager holds it (`settle`).
-//! They need an X display (Wayland, or none, skips them).
+//! They need an X display (Wayland, or none, skips them). Where an overlay
+//! is on the screen: `tests_widget_place.zig`.
 
 const std = @import("std");
 const testing = std.testing;
@@ -17,8 +18,8 @@ const x11 = @import("x11.zig");
 const Window = @import("window.zig").Window;
 const makeApp = @import("tests_window.zig").makeApp;
 
-const Page = struct {
-    fn view(_: *Page, c: *ui.Context) void {
+pub const Page = struct {
+    pub fn view(_: *Page, c: *ui.Context) void {
         ui.text(c, "widget", .{});
     }
 };
@@ -50,12 +51,12 @@ fn inputRects(h: x11.Handle) !c_int {
     return n;
 }
 
-fn pump() void {
+pub fn pump() void {
     var spins: usize = 0;
     while (spins < 200 and gtk.api.g_main_context_iteration(null, 0) != 0) : (spins += 1) {}
 }
 
-fn handleOf(w: *Window) !x11.Handle {
+pub fn handleOf(w: *Window) !x11.Handle {
     pump();
     return x11.handle(w.gtkwindow.?) orelse error.SkipZigTest;
 }
@@ -64,6 +65,18 @@ fn hasState(h: x11.Handle, name: [*:0]const u8) bool {
     var buf: [32]x11.Atom = undefined;
     const atoms = h.readAtoms("_NET_WM_STATE", &buf);
     return std.mem.indexOfScalar(x11.Atom, atoms, h.atom(name)) != null;
+}
+
+/// The window's `i`th type, the one it wants most first; none where GTK
+/// wrote none.
+fn typeAt(h: x11.Handle, i: usize) ?x11.Atom {
+    var buf: [8]x11.Atom = undefined;
+    const types = h.readAtoms("_NET_WM_WINDOW_TYPE", &buf);
+    return if (types.len <= i) null else types[i];
+}
+
+fn firstType(h: x11.Handle) ?x11.Atom {
+    return typeAt(h, 0);
 }
 
 fn desktop(h: x11.Handle) ?u64 {
@@ -158,6 +171,100 @@ test "an overlay is above, on every desktop, out of the taskbar, unframed and le
     try expectState(h, "_NET_WM_STATE_STICKY", true);
     try expectAllDesktops(h, true);
     try testing.expectEqual(@as(c_int, 0), try inputRects(h));
+}
+
+test "an unframed window above others and out of the taskbar is a utility window, which tilers float" {
+    if (!gtk.ready() or !x11.isX11() or x11.managerStacks()) return error.SkipZigTest;
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var p: Page = .{};
+    const w = try app.newWindow(.{ .title = "utility", .width = 200, .height = 100, .visible = false, .decorations = false, .always_on_top = true, .skip_taskbar = true, .content = .{ .view = .init(&p, Page.view) } });
+    w.show();
+    const h = try handleOf(w);
+    const wanted = h.atom("_NET_WM_WINDOW_TYPE_UTILITY");
+    try testing.expectEqual(wanted, firstType(h));
+    // A dialog too, which is what bspwm floats. Under GTK 3 it floats the
+    // window as it is, and would center a dialog whatever its place.
+    if (gtk.v4) try testing.expectEqual(h.atom("_NET_WM_WINDOW_TYPE_DIALOG"), typeAt(h, 1));
+    // A manager reads it each time it takes the window on.
+    settle(h);
+    w.hide();
+    pump();
+    w.show();
+    pump();
+    try testing.expectEqual(wanted, firstType(h));
+
+    // Managers leave a utility window out of the task list: one that didn't
+    // ask for that stays an ordinary window.
+    const listed = try app.newWindow(.{ .title = "listed", .width = 200, .height = 100, .visible = false, .decorations = false, .always_on_top = true, .content = .{ .view = .init(&p, Page.view) } });
+    listed.show();
+    const l = try handleOf(listed);
+    try testing.expect(firstType(l) != l.atom("_NET_WM_WINDOW_TYPE_UTILITY"));
+}
+
+test "kept above before it is first shown, an overlay is a utility window; no longer, an ordinary one" {
+    if (!gtk.ready() or !x11.isX11() or x11.managerStacks()) return error.SkipZigTest;
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var p: Page = .{};
+    const w = try app.newWindow(.{ .title = "later", .width = 200, .height = 100, .visible = false, .decorations = false, .skip_taskbar = true, .content = .{ .view = .init(&p, Page.view) } });
+    w.setAlwaysOnTop(true);
+    w.show();
+    const h = try handleOf(w);
+    try testing.expectEqual(h.atom("_NET_WM_WINDOW_TYPE_UTILITY"), firstType(h));
+    settle(h);
+    // Lowered while it is shown: a manager reads the kind as it next shows it.
+    w.setAlwaysOnTop(false);
+    w.hide();
+    pump();
+    w.show();
+    pump();
+    try testing.expectEqual(h.atom("_NET_WM_WINDOW_TYPE_NORMAL"), firstType(h));
+    // And while it is hidden.
+    settle(h);
+    w.hide();
+    pump();
+    w.setAlwaysOnTop(true);
+    w.show();
+    pump();
+    try testing.expectEqual(h.atom("_NET_WM_WINDOW_TYPE_UTILITY"), firstType(h));
+}
+
+test "under a manager that stacks windows an overlay stays an ordinary window, which may be full screen" {
+    if (!gtk.ready() or !x11.isX11()) return error.SkipZigTest;
+    const top = x11.root() orelse return error.SkipZigTest;
+    if (x11.hasWindowManager(top)) return error.SkipZigTest;
+    const lib = std.c.dlopen("libX11.so.6", .{ .LAZY = true }) orelse return error.SkipZigTest;
+    const change: *const fn (dpy: *anyopaque, w: c_ulong, property: c_ulong, kind: c_ulong, format: c_int, mode: c_int, data: *const anyopaque, n: c_int) callconv(.c) c_int = @ptrCast(@alignCast(std.c.dlsym(lib, "XChangeProperty").?));
+    const remove: *const fn (dpy: *anyopaque, w: c_ulong, property: c_ulong) callconv(.c) c_int = @ptrCast(@alignCast(std.c.dlsym(lib, "XDeleteProperty").?));
+    const create: *const fn (dpy: *anyopaque, parent: c_ulong, x: c_int, y: c_int, w: c_uint, h: c_uint, border: c_uint, border_pixel: c_ulong, background: c_ulong) callconv(.c) c_ulong = @ptrCast(@alignCast(std.c.dlsym(lib, "XCreateSimpleWindow").?));
+    const destroy: *const fn (dpy: *anyopaque, w: c_ulong) callconv(.c) c_int = @ptrCast(@alignCast(std.c.dlsym(lib, "XDestroyWindow").?));
+
+    // As a manager says it is there, and what it is called.
+    const says = create(top.dpy, top.xid, 0, 0, 1, 1, 0, 0, 0);
+    defer _ = destroy(top.dpy, says);
+    const check = top.atom("_NET_SUPPORTING_WM_CHECK");
+    const id = [1]c_ulong{says};
+    for ([_]c_ulong{ top.xid, says }) |w| _ = change(top.dpy, w, check, x11.xa_window, 32, 0, &id, 1);
+    defer _ = remove(top.dpy, top.xid, check);
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var p: Page = .{};
+    // `wmname compiz`: a tiler's own window is no longer named.
+    const root_id = [1]c_ulong{top.xid};
+    _ = change(top.dpy, top.xid, top.atom("_NET_WM_NAME"), top.atom("UTF8_STRING"), 8, 0, "compiz", 6);
+    defer _ = remove(top.dpy, top.xid, top.atom("_NET_WM_NAME"));
+    _ = change(top.dpy, top.xid, check, x11.xa_window, 32, 0, &root_id, 1);
+    try testing.expect(!x11.managerStacks());
+    _ = change(top.dpy, top.xid, check, x11.xa_window, 32, 0, &id, 1);
+    for ([_][]const u8{ "Mutter", "i3" }, [_]bool{ true, false }) |name, stacks| {
+        _ = change(top.dpy, says, top.atom("_NET_WM_NAME"), top.atom("UTF8_STRING"), 8, 0, name.ptr, @intCast(name.len));
+        try testing.expectEqual(stacks, x11.managerStacks());
+        const w = try app.newWindow(.{ .title = "overlay", .width = 200, .height = 100, .visible = false, .decorations = false, .always_on_top = true, .skip_taskbar = true, .content = .{ .view = .init(&p, Page.view) } });
+        w.show();
+        const h = try handleOf(w);
+        try testing.expectEqual(!stacks, firstType(h) == h.atom("_NET_WM_WINDOW_TYPE_UTILITY"));
+    }
 }
 
 test "clicks reach the window again, and leave it again, at run time" {
