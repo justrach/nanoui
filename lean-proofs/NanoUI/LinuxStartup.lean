@@ -124,26 +124,36 @@ theorem gl_never_forces_cairo_gsk (i : RendererInput)
   cases transparent <;> cases env <;> cases gpu <;> cases swHint <;> cases userGsk <;>
     simp [selectRenderer] at h ⊢
 
+-- What GTK 4 calls its current OpenGL renderer. GTK 4.14 has it beside an
+-- older one named "gl", and GTK 4.20 gives it that name. Before GTK 4.14 the
+-- older one is GTK's own choice, so nanoui names none.
+inductive Gtk4 where | before4_14 | before4_20 | current deriving DecidableEq, Repr
+
+def glRenderer : Gtk4 → Option String
+  | .before4_14 => none
+  | .before4_20 => some "ngl"
+  | .current => some "gl"
+
 -- GTK 4 native startup rechecks GSK_RENDERER after App.create. The pair
 -- gives the defaults for GSK_RENDERER and GDK_DISABLE, in that order.
-def gskDefaults (d : RendererDecision) (current : UserGsk) : Option (String × String) :=
+def gskDefaults (gtk : Gtk4) (d : RendererDecision) (current : UserGsk) : Option (String × String) :=
   if current = .custom then none
   else if d.setGskCairo then some ("cairo", "gl,vulkan")
-  else if d.backend = .gl then some ("gl", "vulkan")
+  else if d.backend = .gl then (glRenderer gtk).map (fun name => (name, "vulkan"))
   else none
 
-theorem user_gsk_always_preserved (d : RendererDecision) :
-    gskDefaults d .custom = none := by rfl
+theorem user_gsk_always_preserved (gtk : Gtk4) (d : RendererDecision) :
+    gskDefaults gtk d .custom = none := by rfl
 
-theorem native_gsk_defaults (i : RendererInput) (h : i.userGsk = .unset) :
-    gskDefaults (selectRenderer i) .unset =
-      some (match (selectRenderer i).backend with
-        | .cpu => ("cairo", "gl,vulkan")
-        | .gl => ("gl", "vulkan")) := by
+theorem native_gsk_defaults (gtk : Gtk4) (i : RendererInput) (h : i.userGsk = .unset) :
+    gskDefaults gtk (selectRenderer i) .unset =
+      match (selectRenderer i).backend with
+      | .cpu => some ("cairo", "gl,vulkan")
+      | .gl => (glRenderer gtk).map (fun name => (name, "vulkan")) := by
   rcases i with ⟨env, gpu, swHint, transparent, userGsk⟩
   simp only at h
   subst userGsk
-  cases transparent <;> cases env <;> cases gpu <;> cases swHint <;> rfl
+  cases gtk <;> cases transparent <;> cases env <;> cases gpu <;> cases swHint <;> rfl
 
 -- ---------------------------------------------------------------------------
 -- 2. Asynchronous Portal Appearance State Machine

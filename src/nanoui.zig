@@ -381,6 +381,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_place.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/load_order.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/child_environ.zig");
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");

@@ -6,6 +6,8 @@
 //! requested before GTK initialization. GTK chooses the actual renderer.
 const std = @import("std");
 const builtin = @import("builtin");
+const gtk = @import("gtk.zig");
+const child_environ = @import("child_environ.zig");
 
 pub const EnvRenderer = enum { auto, cpu, gl };
 pub const Backend = enum { cpu, gl };
@@ -110,21 +112,49 @@ pub fn hasHardwareGpu(io: std.Io) bool {
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
+/// `NAME=value`, as an environment lists them.
 const GskDefaults = struct { renderer: [:0]const u8, disable: [:0]const u8 };
 
-fn gskDefaults(cpu_only: bool, set_gsk_cairo: bool, user_gsk_set: bool) ?GskDefaults {
+/// GSK's name for the OpenGL renderer that is current in each GTK 4: "gl" was
+/// an older renderer until GTK 4.18, which removed it, and GTK 4.20 gave its
+/// name to the one that had been "ngl". Before GTK 4.14 the older one is the
+/// only choice and GTK's own, so nanoui asks for none.
+const GlRenderer = enum { unnamed, ngl, gl };
+
+fn glRenderer() GlRenderer {
+    if (gtk.atLeast4(20)) return .gl;
+    return if (gtk.atLeast4(14)) .ngl else .unnamed;
+}
+
+fn gskDefaults(gl: GlRenderer, cpu_only: bool, set_gsk_cairo: bool, user_gsk_set: bool) ?GskDefaults {
     if (user_gsk_set) return null;
-    if (set_gsk_cairo) return .{ .renderer = "cairo", .disable = "gl,vulkan" };
-    if (!cpu_only) return .{ .renderer = "gl", .disable = "vulkan" };
-    return null;
+    if (set_gsk_cairo) return .{ .renderer = "GSK_RENDERER=cairo", .disable = "GDK_DISABLE=gl,vulkan" };
+    if (cpu_only) return null;
+    return switch (gl) {
+        .unnamed => null,
+        .ngl => .{ .renderer = "GSK_RENDERER=ngl", .disable = "GDK_DISABLE=vulkan" },
+        .gl => .{ .renderer = "GSK_RENDERER=gl", .disable = "GDK_DISABLE=vulkan" },
+    };
 }
 
 /// Recheck GSK_RENDERER here in case it changed after App.create.
-/// Both defaults leave existing environment values alone.
+/// Both defaults leave existing environment values alone. GTK is loaded, for
+/// its version, and not started yet.
 pub fn configureGsk(cpu_only: bool, set_gsk_cairo: bool) void {
-    const defaults = gskDefaults(cpu_only, set_gsk_cairo, std.c.getenv("GSK_RENDERER") != null) orelse return;
-    _ = setenv("GSK_RENDERER", defaults.renderer.ptr, 0);
-    _ = setenv("GDK_DISABLE", defaults.disable.ptr, 0);
+    const defaults = gskDefaults(glRenderer(), cpu_only, set_gsk_cairo, std.c.getenv("GSK_RENDERER") != null) orelse return;
+    setDefault("GSK_RENDERER", defaults.renderer);
+    setDefault("GDK_DISABLE", defaults.disable);
+}
+
+fn setDefault(comptime name: [:0]const u8, entry: [:0]const u8) void {
+    if (std.c.getenv(name) != null) return;
+    if (setenv(name, entry[name.len + 1 ..].ptr, 0) == 0) child_environ.keep(entry);
+}
+
+test "each GTK 4 gets the name its current OpenGL renderer has" {
+    try std.testing.expect(gskDefaults(.unnamed, false, false, false) == null);
+    try std.testing.expectEqualStrings("GSK_RENDERER=ngl", gskDefaults(.ngl, false, false, false).?.renderer);
+    try std.testing.expectEqualStrings("GSK_RENDERER=gl", gskDefaults(.gl, false, false, false).?.renderer);
 }
 
 test "parseEnv maps cpu, gl and auto" {
@@ -177,13 +207,17 @@ test "decide satisfies all 72 Lean model invariants" {
                         if (env == .auto and (!gpu or hint)) try std.testing.expectEqual(Backend.cpu, d.backend);
                         if (user_gsk) try std.testing.expect(!d.set_gsk_cairo);
                         if (d.backend == .gl) try std.testing.expect(!d.set_gsk_cairo);
-                        const defaults = gskDefaults(d.backend == .cpu, d.set_gsk_cairo, user_gsk);
-                        if (user_gsk) {
-                            try std.testing.expect(defaults == null);
-                        } else {
-                            const gl = d.backend == .gl;
-                            try std.testing.expectEqualStrings(if (gl) "gl" else "cairo", defaults.?.renderer);
-                            try std.testing.expectEqualStrings(if (gl) "vulkan" else "gl,vulkan", defaults.?.disable);
+                        for (std.enums.values(GlRenderer)) |gl| {
+                            const defaults = gskDefaults(gl, d.backend == .cpu, d.set_gsk_cairo, user_gsk);
+                            if (user_gsk or (d.backend == .gl and gl == .unnamed)) {
+                                try std.testing.expect(defaults == null);
+                            } else if (d.backend == .cpu) {
+                                try std.testing.expectEqualStrings("GSK_RENDERER=cairo", defaults.?.renderer);
+                                try std.testing.expectEqualStrings("GDK_DISABLE=gl,vulkan", defaults.?.disable);
+                            } else {
+                                try std.testing.expectEqualStrings(@tagName(gl), defaults.?.renderer["GSK_RENDERER=".len..]);
+                                try std.testing.expectEqualStrings("GDK_DISABLE=vulkan", defaults.?.disable);
+                            }
                         }
                     }
                 }

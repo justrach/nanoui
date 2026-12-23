@@ -190,8 +190,11 @@ them on the CPU. GTK 4 also chooses a process-wide renderer for compositing.
 
 When a native view starts GTK 4, nanoui defaults to `GSK_RENDERER=gl` and
 `GDK_DISABLE=vulkan` for OpenGL, or `cairo` and `gl,vulkan` for CPU rendering.
+From GTK 4.14 until 4.20, GTK's current OpenGL renderer is named `ngl`, so
+nanoui asks for that; before 4.14 it leaves OpenGL to GTK.
 Setting `GSK_RENDERER` before launch skips both process-wide defaults.
-An existing `GDK_DISABLE` is always preserved.
+An existing `GDK_DISABLE` is always preserved. Neither default is passed on to
+the programs that `shell.openUrl` and `shell.openPath` start.
 When a WebView starts GTK, nanoui leaves the choice to GTK.
 
 ## Widget-style windows on Linux
