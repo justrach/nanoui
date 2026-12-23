@@ -549,8 +549,7 @@ test "Backdrop: WebKit transparency is opt-in and preserves page CSS through nav
         .{ .path = "/index.html", .data = "<!doctype html><body>" ++ script },
         .{ .path = "/solid.html", .data = "<!doctype html><body style='background:#112233'>" ++ script },
     };
-    // Register the native widget first, as in the Backdrop example. Its
-    // cached GTK type must never be reused for the WebKit view.
+    // Keep a native window open alongside the WebView as in the Backdrop example.
     var native: struct {
         fn view(_: *@This(), _: *nanoui.ui.Context) void {}
     } = .{};
@@ -567,10 +566,16 @@ test "Backdrop: WebKit transparency is opt-in and preserves page CSS through nav
             // Even a page opened without a material must be ready to add
             // the blur node without replacing its WebKit view later.
             const can = @import("linux/transparent.zig").canBlur();
-            const name: *const fn (*anyopaque) callconv(.c) [*:0]const u8 =
-                @ptrCast(@alignCast(std.c.dlsym(null, "g_type_name_from_instance").?));
             try testing.expectEqual(can, win.supportsBackdrop(.blur));
-            try testing.expectEqualStrings(if (can) "NanouiWebView" else "WebKitWebView", std.mem.span(name(win.page.?.view)));
+            if (can) {
+                const parent: *const fn (*anyopaque) callconv(.c) ?*anyopaque =
+                    @ptrCast(@alignCast(std.c.dlsym(null, "gtk_widget_get_parent").?));
+                const name: *const fn (*anyopaque) callconv(.c) [*:0]const u8 =
+                    @ptrCast(@alignCast(std.c.dlsym(null, "g_type_name_from_instance").?));
+                const offload = parent(win.page.?.view) orelse return error.MissingOffload;
+                try testing.expectEqualStrings("GtkGraphicsOffload", std.mem.span(name(offload)));
+                try testing.expectEqual(win.blur_box.?, parent(offload));
+            }
         }
         try checkPageBackground(win, transparent);
         for ([_]nanoui.Backdrop{ .auto, .blur, .none, .auto }, 0..) |b, i| {

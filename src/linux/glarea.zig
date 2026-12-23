@@ -46,9 +46,9 @@ fn load() bool {
 }
 
 /// Request OpenGL 3.0. Only GTK 3 needs the alpha choice at creation.
-pub fn new(alpha: bool, snapshot_blur: bool) ?*gtk.Widget {
+pub fn new(alpha: bool) ?*gtk.Widget {
     if (!load()) return null;
-    const area = if (snapshot_blur) @import("backdrop.zig").newArea(true) else api.gtk_gl_area_new();
+    const area = api.gtk_gl_area_new();
     api.gtk_gl_area_set_use_es(area, 0);
     api.gtk_gl_area_set_required_version(area, 3, 0);
     if (set_has_alpha) |f| f(area, @intFromBool(alpha));

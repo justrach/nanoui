@@ -92,7 +92,7 @@ pub const Page = struct {
         const self = try gpa.create(Page);
         errdefer gpa.destroy(self);
 
-        const view = try newView(window, options.private);
+        const view = try newView(app, options.private);
         // Available since WebKitGTK 2.8, before our 2.40 minimum.
         if (options.transparent) {
             if (wk.six)
@@ -236,11 +236,9 @@ pub const Page = struct {
 };
 
 /// A view in the app's shared profile, or an isolated ephemeral profile for `private` pages.
-fn newView(window: *Window, private: bool) !*gtk.Widget {
-    const app = window.app;
+fn newView(app: *App, private: bool) !*gtk.Widget {
     const g = &gtk.api;
-    const base = wk.api.webkit_web_view_get_type();
-    const kind = if (window.snapshot_blur) @import("linux/backdrop.zig").WebView.getType(base) else base;
+    const kind = wk.api.webkit_web_view_get_type();
     if (private) {
         if (wk.six) {
             const context = try contextOf(app);

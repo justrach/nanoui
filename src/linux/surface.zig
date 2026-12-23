@@ -77,9 +77,8 @@ pub const Surface = struct {
         // A shaped window reads its shape from the CPU's pixels; otherwise
         // OpenGL is required. There is no silent CPU fallback.
         const use_cpu = window.app.cpu_only or window.transparent == .shape;
-        const alpha = window.transparent == .alpha or window.backdrop.isMaterial();
-        const gl_area = if (use_cpu) null else (glarea.new(alpha, window.snapshot_blur) orelse return error.OpenGLUnavailable);
-        const area = gl_area orelse if (window.snapshot_blur) @import("backdrop.zig").newArea(false) else g.gtk_drawing_area_new();
+        const gl_area = if (use_cpu) null else (glarea.new(window.transparent == .alpha) orelse return error.OpenGLUnavailable);
+        const area = gl_area orelse g.gtk_drawing_area_new();
         // Keep the area alive through removal of its tick and IM callbacks.
         _ = g.g_object_ref_sink(area);
         self.* = .{

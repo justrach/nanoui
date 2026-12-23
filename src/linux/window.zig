@@ -58,8 +58,8 @@ pub const Window = struct {
     page: ?*Page = null,
     /// `Options.transparent`, as the screen allowed it (`transparent.zig`).
     transparent: transparency.Mode = .none,
-    /// The content widget can add a GTK 4.24+ background blur node.
-    snapshot_blur: bool = false,
+    /// GTK 4.24+ Wayland content container, owned by the window hierarchy.
+    blur_box: ?*gtk.Widget = null,
     backdrop: window_types.Backdrop = .none,
     backdrop_tint: window_types.BackdropTint = .{},
     /// What a snapshot draws: the view, the window's size, its colors.
@@ -135,9 +135,6 @@ pub const Window = struct {
         } else {
             gtk.connect(win, "delete-event", @ptrCast(&onDeleteEvent), self);
         }
-        // Choose the widget type before creating either kind of content.
-        // A window opened with .none can enable blur later without replacing it.
-        self.snapshot_blur = transparency.canBlur() and @import("backdrop.zig").load();
         // The page fills the window. Without a WebKitGTK the app still opens,
         // and says what is missing where the page would have been.
         if (page_options) |p| {
@@ -151,10 +148,15 @@ pub const Window = struct {
                 else => return err,
             }
         }
-        self.setBackdrop(options.backdrop, options.backdrop_tint);
         if (self.view) |v| self.surface = try Surface.create(self, titlebar.wrap(self, v), options.theme);
-        const child = if (self.page) |p| p.view else self.surface.?.area;
-        self.drag.attach(self, child);
+        const content = if (self.page) |p| p.view else self.surface.?.area;
+        self.drag.attach(self, content);
+        // Keep the same widget tree when an initially opaque window enables blur.
+        if (transparency.canBlur()) {
+            self.blur_box = @import("backdrop.zig").wrap(content, self.page != null or self.surface.?.gl);
+        }
+        self.setBackdrop(options.backdrop, options.backdrop_tint);
+        const child = self.blur_box orelse content;
         self.title_band = options.decorations and options.title_bar == .hidden and options.layer_shell == null;
         if (self.title_band) titlebar.hide(win);
         if (self.title_band and !options.hide_caption_buttons) {
@@ -271,6 +273,7 @@ pub const Window = struct {
         // `setResizable` or `setFullScreen`, which must not reach them.
         if (self.controls) |*controls| controls.stop();
         self.controls = null;
+        self.blur_box = null;
         @import("window_timer.zig").close(self);
         self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
@@ -396,7 +399,7 @@ pub const Window = struct {
     pub fn supportsBackdrop(self: *const Window, b: window_types.Backdrop) bool {
         return switch (b) {
             .none => true,
-            .auto, .blur, .background_effect => self.gtkwindow != null and self.snapshot_blur and transparency.canBlur(),
+            .auto, .blur, .background_effect => self.blur_box != null and transparency.canBlur(),
             else => false,
         };
     }
@@ -414,8 +417,7 @@ pub const Window = struct {
             self.backdrop = if (on) .background_effect else .none;
             transparency.setBlur(win, on);
             // Invalidate the cached snapshot even when the content hasn't changed.
-            if (self.surface) |s| gtk.api.gtk_widget_queue_draw(s.area);
-            if (self.page) |p| gtk.api.gtk_widget_queue_draw(p.view);
+            if (self.blur_box) |box| gtk.api.gtk_widget_queue_draw(box);
         } else if (!tint_changed) return;
         if (self.surface) |s| {
             s.updateBackground();
