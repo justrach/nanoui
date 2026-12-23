@@ -276,3 +276,50 @@ test "a focused password allows only Roman input sources and takes no drafts" {
     surface.frame();
     try testing.expect(objc.msg(?objc.Object, ic, "allowedInputSourceLocales", .{}) == null);
 }
+
+test "a password types what a plain field does for a dead key" {
+    const View = struct {
+        text: ui.TextBuffer = .{},
+        password: bool = false,
+
+        fn render(v: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &v.text, .{ .password = v.password });
+        }
+    };
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var state: View = .{};
+    defer state.text.deinit();
+    state.text.focus();
+    const w = try app.newWindow(.{ .title = "dead key", .width = 320, .height = 120, .visible = false, .content = .{ .view = .init(&state, View.render) } });
+    const surface = w.surface.?;
+    surface.frame();
+
+    var typed: [2][32]u8 = undefined;
+    var lens: [2]usize = undefined;
+    for (0..2) |i| {
+        state.password = i == 1;
+        state.text.set("");
+        surface.frame();
+        // The keyboard's layout says what these keys are: on a US one,
+        // Option+E waits as an accent and the E after it types `é`.
+        _ = textinput.interpret(surface, keyEventOf(10, 14, alt_flag, "", "e", objc.NO));
+        _ = textinput.interpret(surface, keyEventOf(10, 14, 0, "e", "e", objc.NO));
+        const text = state.text.text();
+        lens[i] = @min(text.len, typed[i].len);
+        @memcpy(typed[i][0..lens[i]], text[0..lens[i]]);
+    }
+    try testing.expectEqualStrings(typed[0][0..lens[0]], typed[1][0..lens[1]]);
+
+    // What AppKit sends for one: the accent as a draft, then the letter.
+    state.text.set("ab");
+    state.text.want_caret = 2;
+    surface.frame();
+    const anywhere: NSRange = .{ .location = std.math.maxInt(objc.NSUInteger), .length = 0 };
+    objc.msg(void, surface.nsview, "setMarkedText:selectedRange:replacementRange:", .{ objc.nsString("´"), NSRange{ .location = 1, .length = 0 }, anywhere });
+    try testing.expectEqualStrings("ab", state.text.text());
+    objc.msg(void, surface.nsview, "insertText:replacementRange:", .{ objc.nsString("é"), anywhere });
+    try testing.expectEqualStrings("abé", state.text.text());
+}
