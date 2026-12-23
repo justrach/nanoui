@@ -32,7 +32,8 @@ const xml =
     \\</node>
 ;
 
-/// How the fixture answers BindShortcuts.
+/// How the fixture answers BindShortcuts. `silent` and `hang` leave the dialog
+/// open, its request there to close: `silent` replies to the call, `hang` doesn't.
 const Mode = enum { accept, refuse, silent, drop, hang };
 
 const Fixture = struct {
@@ -111,13 +112,14 @@ fn onMethod(_: ?*anyopaque, sender: [*:0]const u8, _: [*:0]const u8, _: [*:0]con
     const options = gio.child(params, if (std.mem.eql(u8, m, "CreateSession")) 0 else 3);
     defer gio.unref(options);
     if (std.mem.eql(u8, m, "BindShortcuts")) f.binds += 1;
-    if (f.mode == .hang and std.mem.eql(u8, m, "BindShortcuts")) {
-        f.held = invocation;
-        return;
-    }
     var req_buf: [192]u8 = undefined;
     const req = objectPath(&req_buf, "request", sender, optionStr(options, "handle_token")) catch
         return gio.api.g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.Failed", "path");
+    if (f.mode == .hang and std.mem.eql(u8, m, "BindShortcuts")) {
+        f.keep(req.ptr, "org.freedesktop.portal.Request");
+        f.held = invocation;
+        return;
+    }
     gio.api.g_dbus_method_invocation_return_value(invocation, gio.api.g_variant_new("(o)", req.ptr));
     if (std.mem.eql(u8, m, "CreateSession")) {
         const sess = objectPath(&f.session, "session", sender, optionStr(options, "session_handle_token")) catch return;
@@ -408,15 +410,28 @@ test "the GlobalShortcuts portal is unsupported where no portal answers" {
     try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
 }
 
-/// Sets `flag` once the fixture has seen a BindShortcuts (left unanswered).
+/// Sets `flag` once the fixture has seen a BindShortcuts (left unanswered);
+/// with `after_reply`, once the client has had the call's reply too.
 const QuitWhenAsked = struct {
     f: *Fixture,
     flag: *bool,
+    after_reply: bool,
     fn poll(ctx: ?*anyopaque) callconv(.c) c_int {
         const q: *@This() = @ptrCast(@alignCast(ctx));
         if (q.f.binds == 0) return 1;
-        q.flag.* = true;
+        if (q.after_reply) {
+            // The fixture and the client share a connection, and the bus keeps
+            // its order: a call made now is answered after the reply came.
+            gio.api.g_dbus_connection_call(q.f.conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetId", null, null, gio.no_flags, -1, null, @ptrCast(&onAnswered), q);
+        } else q.flag.* = true;
         return 0;
+    }
+    fn onAnswered(_: ?*anyopaque, result: ?*anyopaque, ctx: ?*anyopaque) callconv(.c) void {
+        const q: *@This() = @ptrCast(@alignCast(ctx));
+        var err: ?*anyopaque = null;
+        gio.unref(gio.api.g_dbus_connection_call_finish(q.f.conn, result, &err));
+        if (err) |e| gio.api.g_error_free(e);
+        q.flag.* = true;
     }
 };
 
@@ -444,10 +459,10 @@ test "the GlobalShortcuts portal: a quit ends the wait for the dialog and for th
     try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
     try std.testing.expectEqual(@as(usize, 0), f.sessions);
 
-    // The dialog open, unanswered: the quit closes the request.
+    // The call replied to, the dialog open: the quit closes the request.
     quitting = false;
     f.mode = .silent;
-    var q: QuitWhenAsked = .{ .f = &f, .flag = &quitting };
+    var q: QuitWhenAsked = .{ .f = &f, .flag = &quitting, .after_reply = true };
     _ = gio.api.g_timeout_add(5, QuitWhenAsked.poll, &q);
     var start = gio.api.g_get_monotonic_time();
     try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
@@ -460,14 +475,22 @@ test "the GlobalShortcuts portal: a quit ends the wait for the dialog and for th
     try std.testing.expectEqual(@as(usize, 1), f.request_closes);
 
     // The method itself unanswered: the call is cancelled, and finishes first.
+    // The dialog is open already, and its request is closed all the same.
     quitting = false;
     f.mode = .hang;
     f.binds = 0;
+    q.after_reply = false;
     _ = gio.api.g_timeout_add(5, QuitWhenAsked.poll, &q);
     start = gio.api.g_get_monotonic_time();
     try std.testing.expectError(error.ShortcutUnavailable, owner.register(gpa, .portal, chord, p.cb()));
     try std.testing.expect(seconds(start) < 5);
     try std.testing.expectEqual(@as(usize, 0), owner.portal.entries.count());
+    spinUntil(&f, struct {
+        fn done(x: *Fixture) bool {
+            return x.request_closes >= 2;
+        }
+    }.done);
+    try std.testing.expectEqual(@as(usize, 2), f.request_closes);
 }
 
 test "an app quit while the portal's dialog is open ends the wait and the app's loop" {
