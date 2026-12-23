@@ -226,6 +226,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     if (buffer.want_focus) {
         buffer.want_focus = false;
         c.focus = it.id;
+        it.focused = true;
         result.focused = true;
         c.changed = true;
     }
