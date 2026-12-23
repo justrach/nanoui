@@ -2,6 +2,7 @@
 //! until CloseClipboard. Only memory allocated for a write is ours to free.
 const std = @import("std");
 const w = @import("win32.zig");
+const open = @import("clipboard_open.zig").open;
 const image = @import("clipboard_image.zig");
 const png_decoder = @import("../ui/png_decode.zig");
 const Allocator = std.mem.Allocator;
@@ -32,7 +33,7 @@ const Locked = struct {
 };
 
 pub fn readText(gpa: Allocator) !?[]u8 {
-    if (w.OpenClipboard(null) == 0) return null;
+    if (!open(null)) return null;
     defer _ = w.CloseClipboard();
     const text = Locked.get(CF_UNICODETEXT) orelse return null;
     defer text.release();
@@ -64,7 +65,7 @@ pub fn writeText(text: []const u8) void {
 
     // EmptyClipboard assigns ownership to the window that opened it.
     const owner = @import("fdwatch.zig").messageWindow() orelse return;
-    if (w.OpenClipboard(owner) == 0) return;
+    if (!open(owner)) return;
     defer _ = w.CloseClipboard();
     if (w.EmptyClipboard() == 0) return;
     if (w.SetClipboardData(CF_UNICODETEXT, mem) != null) owned = false;
@@ -96,7 +97,7 @@ fn validDrop(bytes: []const u8) bool {
 /// the returned list and its entries with dialog.freePaths.
 pub fn readFiles(gpa: Allocator) !?[][]u8 {
     if (w.IsClipboardFormatAvailable(CF_HDROP) == 0) return null;
-    if (w.OpenClipboard(null) == 0) return null;
+    if (!open(null)) return null;
     defer _ = w.CloseClipboard();
     const drop = Locked.get(CF_HDROP) orelse return null;
     defer drop.release();
@@ -133,7 +134,7 @@ pub fn readImage(gpa: Allocator) !?[]u8 {
     const pixels = for (formats) |kind| {
         if (kind == 0 or w.IsClipboardFormatAvailable(kind) == 0) continue;
         const bytes = copy: {
-            if (w.OpenClipboard(null) == 0) return null;
+            if (!open(null)) return null;
             defer _ = w.CloseClipboard();
             if (sequence) |previous| if (changeCount() != previous) return null;
             if (kind == CF_BITMAP) {

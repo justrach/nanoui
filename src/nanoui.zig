@@ -123,14 +123,13 @@ comptime {
 pub const MobileActivity = @import("mobile_activity.zig").State;
 pub const Window = if (builtin.os.tag == .wasi) opaque {} else plat.window.Window;
 pub const WindowOptions = plat.window.Options;
-/// A material the system draws behind a window's client area (Windows 11's
-/// Mica, Acrylic and Tabbed backdrops), and how it is tinted.
+/// Desktop window materials. Use `.auto` or `.blur` across platforms.
 pub const Backdrop = @import("window_types.zig").Backdrop;
 pub const BackdropTint = @import("window_types.zig").BackdropTint;
 /// Windows' backdrop decisions (`supported`, `effective`): which materials
 /// this build can draw. Empty on other systems.
 pub const windows_backdrop = if (builtin.os.tag == .windows) @import("windows/backdrop.zig") else struct {};
-/// `setBackdrop` switches a window's material and tint live. Empty elsewhere.
+/// Windows chrome helpers. Use Window.setBackdrop across platforms.
 pub const windows_chrome = if (builtin.os.tag == .windows) @import("windows/chrome.zig") else struct {};
 pub const PageOptions = @import("window_types.zig").PageOptions;
 pub const PageHeader = @import("window_types.zig").PageHeader;
@@ -268,6 +267,9 @@ test {
     _ = @import("linux/page_scope.zig");
     // Windows' virtual keys as nanoui names them: key-ups, the repeat bit.
     if (builtin.os.tag != .ios) _ = @import("windows/key_names.zig");
+    // System material selection and version fallbacks, without a native window.
+    _ = @import("windows/tests_backdrop.zig");
+    _ = @import("backdrop_mac.zig");
     // An HDR output's display info, worked out on any host.
     if (builtin.os.tag != .ios) _ = @import("windows/hdr_output.zig");
     // Linux renderer selection policy, platform-free model & tests.
@@ -331,6 +333,8 @@ test {
             // How a window with a material presents: its extended style, its
             // clear colour, and what happens when no chain can be made.
             _ = @import("windows/tests_backdrop_present.zig");
+            // A page's resize borders where the window has no system frame.
+            _ = @import("windows/tests_page_edges.zig");
             _ = @import("windows/cursor.zig");
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
@@ -372,12 +376,14 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_window.zig");
         // The IM context in password fields.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_ime.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_backdrop.zig");
         // `on_open_urls` from the launch, `on_active` from the windows' focus.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
         // Above, every desktop, click-through: read back from the X server.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_window.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_widget_place.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/load_order.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/child_environ.zig");
         _ = @import("windows/caption_pixels.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
@@ -399,6 +405,8 @@ test {
         // `PageOptions.download` in WebKitGTK, end to end.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_download_more.zig");
+        // What a page's `prefers-color-scheme` says of its window's theme.
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_page_theme.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_request.zig");
         // Its headers where one load replaces another, in WebKitGTK's own order.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_request.zig");
@@ -418,6 +426,7 @@ test {
     std.testing.refAllDecls(@import("tray.zig").Tray);
     // The window's own: borderless, out of the window cycle, its alpha.
     _ = @import("tests_window.zig");
+    _ = @import("tests_backdrop_mac.zig");
     // Screens, the About panel's options, recent documents.
     _ = @import("screens.zig");
     _ = @import("app_extras.zig");

@@ -57,6 +57,7 @@
 const std = @import("std");
 const w = @import("win32.zig");
 const Window = @import("window.zig").Window;
+const page_dock = @import("../page_webview2_dock.zig");
 
 pub const WM_NCCALCSIZE: u32 = 0x0083;
 pub const WM_NCHITTEST: u32 = 0x0084;
@@ -131,9 +132,17 @@ pub fn baseStyle(decorations: bool, title_bar: @import("../window_types.zig").Ti
 
 /// Whether the window was made without `WS_CAPTION` — the style, not the
 /// material: a window keeps the style it was created with for its whole life.
-fn hasNoCaption(hwnd: w.HWND) bool {
-    const style: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(hwnd, w.GWL_STYLE))));
-    return style & w.WS_CAPTION == 0;
+pub fn hasNoCaption(hwnd: w.HWND) bool {
+    return styleOf(hwnd) & w.WS_CAPTION == 0;
+}
+
+fn styleOf(hwnd: w.HWND) u32 {
+    return @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(hwnd, w.GWL_STYLE))));
+}
+
+/// Whether the window's borders can size it now.
+pub fn sizable(hwnd: w.HWND) bool {
+    return styleOf(hwnd) & w.WS_THICKFRAME != 0 and w.IsZoomed(hwnd) == 0;
 }
 
 /// Whether `win` draws its own title bar here: a window with decorations
@@ -176,6 +185,12 @@ pub fn frameTop(dpi: u32) i32 {
 fn cornerWidth(dpi: u32) i32 {
     const d = if (dpi > 0) dpi else 96;
     return GetSystemMetricsForDpi(SM_CXSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d);
+}
+
+/// A border laid over a page (`page_edges.zig`), in pixels at `dpi`: the side
+/// frame without its padding, which leaves the page most of its scroll bar.
+pub fn edgeWidth(dpi: u32) i32 {
+    return GetSystemMetricsForDpi(SM_CXSIZEFRAME, if (dpi > 0) dpi else 96);
 }
 
 /// The client's top once DefWindowProc has taken its borders: back at the
@@ -253,8 +268,10 @@ pub fn applyBackdrop(win: *const Window) void {
 }
 
 /// The outer size whose client is `cw` × `ch` pixels once the band is
-/// reclaimed: the side and bottom borders the style gives, no top.
+/// reclaimed: the side and bottom borders the style gives, no top. Without a
+/// caption there are none: the client is the window (`WM_NCCALCSIZE` below).
 pub fn outerSize(style: u32, cw: i32, ch: i32) [2]i32 {
+    if (style & w.WS_CAPTION == 0) return .{ cw, ch };
     var r: w.RECT = .{ .right = cw, .bottom = ch };
     _ = w.AdjustWindowRectEx(&r, style, 0, 0);
     return .{ r.right - r.left, r.bottom };
@@ -277,14 +294,24 @@ pub fn setBackdrop(win: *Window, b: @import("../window_types.zig").Backdrop, tin
     // without a material its frames are simply cleared opaque instead of
     // transparent, which is what `.none` means. Nothing is released, nothing
     // is remade, and there is no state left to get wrong.
-    win.backdrop = @import("backdrop.zig").effective(b);
+    if (!win.composition) return;
+    const backdrop = @import("backdrop.zig");
+    const previous = win.backdrop;
+    win.backdrop = backdrop.effective(b);
+    const tint_changed = win.backdrop.isMaterial() and win.backdrop_tint.opacity != tint.opacity;
     win.backdrop_tint = tint;
-    applyBackdrop(win);
+    // Tabbed and Mica Alt name the same DWM material.
+    const changed = backdrop.dwmSystemBackdropType(previous) != backdrop.dwmSystemBackdropType(win.backdrop);
+    if (!changed and !tint_changed) return;
+    if (changed) applyBackdrop(win);
     // The root's own background follows the material: with one it is the tint
     // over the DWM's layer, without one the theme's. A window that is not
     // presenting through composition has no use for either — its frames are
     // opaque and the root paints the theme's background anyway.
     if (win.surface) |s| s.requestFrame();
+    // A page is see-through only over a material. Last: a call into WebView2
+    // can run messages, and one of them can close the window.
+    if (changed) page_dock.refreshBackground(win);
 }
 
 /// The window procedure's part for a chromeless window; null for messages
@@ -363,7 +390,7 @@ pub fn handle(win: *Window, hwnd: w.HWND, msg: u32, wp: w.WPARAM, lp: w.LPARAM) 
     }
 }
 
-fn screenPoint(lp: w.LPARAM) w.POINT {
+pub fn screenPoint(lp: w.LPARAM) w.POINT {
     return .{ .x = @as(i16, @truncate(lp)), .y = @as(i16, @truncate(lp >> 16)) };
 }
 
@@ -375,7 +402,7 @@ pub fn hitAt(win: *Window, hwnd: w.HWND, sp: w.POINT) u32 {
     var rect: w.RECT = .{};
     _ = w.GetClientRect(hwnd, &rect);
     const dpi = w.GetDpiForWindow(hwnd);
-    const style: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(hwnd, w.GWL_STYLE))));
+    const style = styleOf(hwnd);
     var part: @import("../ui/context_hooks.zig").FramePart = .client;
     if (win.surface) |s| {
         const pt: @import("../ui/types.zig").Point = .{ .x = @as(f32, @floatFromInt(p.x)) / s.scale, .y = @as(f32, @floatFromInt(p.y)) / s.scale };
@@ -448,6 +475,14 @@ fn forward(win: *Window, hwnd: w.HWND, msg: u32, lp: w.LPARAM) void {
 test "the reclaimed top: the window's own, a frame lower when maximized" {
     try std.testing.expectEqual(@as(i32, 100), reclaimedTop(100, false, 8));
     try std.testing.expectEqual(@as(i32, 108), reclaimedTop(100, true, 8));
+}
+
+test "the outer size adds the side and bottom borders, and none without a caption" {
+    const framed = outerSize(w.WS_OVERLAPPEDWINDOW, 400, 300);
+    try std.testing.expect(framed[0] > 400 and framed[1] > 300);
+    // `baseStyle`'s for a material under a title bar the app draws.
+    const bare = outerSize(w.WS_POPUP | w.WS_THICKFRAME | w.WS_MINIMIZEBOX | w.WS_MAXIMIZEBOX | w.WS_SYSMENU, 400, 300);
+    try std.testing.expectEqual([2]i32{ 400, 300 }, bare);
 }
 
 test "hit codes: the top band's grips, then the caption and the maximize button" {

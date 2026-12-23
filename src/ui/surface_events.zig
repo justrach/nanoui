@@ -476,7 +476,7 @@ pub fn attachBackdrop(self: *Surface, stage_view: objc.Object) void {
     objc.msg(void, host, "setAutoresizingMask:", .{@as(objc.NSUInteger, 2 | 16)});
     objc.msg(void, self.nsview, "retain", .{});
     defer objc.msg(void, self.nsview, "release", .{});
-    objc.msg(void, self.window.nswindow, "setContentView:", .{host});
+    @import("../backdrop_mac.zig").setContent(self.window, host);
     objc.msg(void, stage_view, "setFrame:", .{b});
     objc.msg(void, stage_view, "setAutoresizingMask:", .{@as(objc.NSUInteger, 2 | 16)});
     objc.msg(void, self.nsview, "setFrame:", .{b});

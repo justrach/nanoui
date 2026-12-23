@@ -108,6 +108,8 @@ pub const Surface = struct {
     resize_step_at: f64 = 0,
     geometry_changed: bool = false,
     transparent: bool = false,
+    /// The Metal layer has an alpha channel now (`theme_side.updateBackground`).
+    layer_alpha: bool = false,
     after_frame_ctx: ?*anyopaque = null,
     after_frame: ?*const fn (ctx: ?*anyopaque, s: *Surface) bool = null,
     keys_released: ?KeysReleased = null,
@@ -351,9 +353,9 @@ pub const Surface = struct {
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(std.math.clamp(now - self.last_frame_time, 0, 0.5)) else @floatCast(dur);
         self.last_frame_time = now;
         self.frame_kind = kind;
-        self.ctx.transparent_root = self.transparent;
         const was_composing = textinput.composing(self);
         a11y.beforeFrame(self);
+        theme_side.updateBackground(self);
         c.display_info = self.display_info;
         c.surface_colour = self.renderer.colour;
         c.input.window_active = self.window.isFocused();
@@ -493,7 +495,7 @@ pub const Surface = struct {
         self.renderer.textures = c.textures.items;
         self.renderer.gradients = c.gradients.items;
         self.renderer.before_encode = self.before_encode;
-        const clear = if (self.transparent) types.Color.transparent else c.theme.background;
+        const clear = theme_side.clearColor(self);
         self.renderer.setBackdrop(clear);
         const present_at = if (target_in > 0) target_in else if (self.last_present_target > 0) @max(wall_now, self.last_present_target + dur) else wall_now;
         self.renderer.present_at = present_at;
@@ -523,8 +525,7 @@ pub const Surface = struct {
 
     pub fn setTransparent(self: *Surface, on: bool) void {
         self.transparent = on;
-        self.ctx.transparent_root = on;
-        self.renderer.setOpaque(!on);
+        theme_side.updateBackground(self);
     }
 
     /// Places `stage_view` behind `self.nsview` inside a flipped host contentView,

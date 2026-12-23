@@ -42,6 +42,7 @@ pub const Controls = struct {
     room: Edges = .{},
     heights: [2]c_int = .{ 0, 0 },
     band: c_int = 0,
+    center_idle: c_uint = 0,
 
     pub fn attach(self: *Controls, window: *Window, child: *gtk.Widget) void {
         const win = window.gtkwindow.?;
@@ -70,6 +71,7 @@ pub const Controls = struct {
     }
 
     pub fn stop(self: *Controls) void {
+        if (self.center_idle != 0) _ = gtk.api.g_source_remove(self.center_idle);
         if (self.layout_signal != 0) gtk.api.g_signal_handler_disconnect(self.settings.?, self.layout_signal);
     }
 
@@ -110,7 +112,7 @@ pub const Controls = struct {
             if (left) room.left = @floatFromInt(size.width) else room.right = @floatFromInt(size.width);
             room.top = @max(room.top, @as(f32, @floatFromInt(size.height)));
         }
-        if (window.surface) |s| self.center(s.ctx.title_bar_height);
+        if (window.surface) |s| self.center(s.ctx.title_bar_height, false);
         if (std.meta.eql(self.room, room)) return;
         self.room = room;
         if (window.surface) |s| {
@@ -121,12 +123,27 @@ pub const Controls = struct {
     }
 
     /// The two ends can have different natural heights under the same theme.
-    pub fn center(self: *Controls, height: f32) void {
+    pub fn center(self: *Controls, height: f32, after_snapshot: bool) void {
         const band: c_int = @intFromFloat(@round(@max(0, height)));
         if (band == self.band) return;
         self.band = band;
+        // GTK 4's GL area can emit resize during its snapshot. Changing
+        // the overlay's margins there invalidates its allocation mid-paint.
+        if (after_snapshot) {
+            if (self.center_idle == 0) self.center_idle = gtk.api.g_idle_add(centerLater, self);
+        } else self.applyMargins();
+    }
+
+    fn centerLater(data: ?*anyopaque) callconv(.c) c_int {
+        const self: *Controls = @ptrCast(@alignCast(data.?));
+        self.center_idle = 0;
+        self.applyMargins();
+        return 0;
+    }
+
+    fn applyMargins(self: *Controls) void {
         for (self.sides, self.heights) |bar, h| {
-            if (h > 0) gtk.api.gtk_widget_set_margin_top(bar, @divTrunc(@max(0, band - h), 2));
+            if (h > 0) gtk.api.gtk_widget_set_margin_top(bar, @divTrunc(@max(0, self.band - h), 2));
         }
     }
 

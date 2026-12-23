@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backdrop · WebView</title>
+<style>
+  body {
+    --surface: 1;
+    margin: 0;
+    height: 100vh;
+    display: grid;
+    place-items: center;
+    color: #000;
+    font: 14px system-ui, sans-serif;
+    background: rgb(245 245 247 / var(--tint, 0));
+  }
+  body[data-material] { --surface: 0.55; }
+  header {
+    --app-region: drag;
+    user-select: none;
+    position: absolute;
+    inset: 0 0 auto;
+    font-weight: bold;
+    line-height: max(32px, var(--nanoui-titlebar-height, 0px));
+    padding-left: calc(14px + var(--nanoui-titlebar-left, 0px));
+    padding-right: var(--nanoui-titlebar-right, 0px);
+  }
+  header.lights { padding-left: 94px; }
+  main {
+    display: grid;
+    gap: 6px;
+    text-align: center;
+    padding: 14px 20px;
+    border-radius: 12px;
+    color: #1d1d1f;
+    background: rgb(255 255 255 / var(--surface));
+    box-shadow: 0 4px 12px #0002;
+  }
+  body.dark { color: #f5f5f7; background: rgb(28 28 30 / var(--tint, 0)); }
+  body.dark main { color: inherit; background: rgb(44 44 46 / var(--surface)); }
+</style>
+<header hidden>Backdrop · WebView</header>
+<main><strong>WebView</strong><code></code></main>
+<script>
+  const header = document.querySelector("header");
+  header.classList.toggle("lights", nanoui.platform === "macos");
+  nanoui.on("preview", ({ material, dark, tint, custom }) => {
+    header.hidden = !custom;
+    document.body.classList.toggle("dark", dark);
+    document.body.toggleAttribute("data-material", material !== "none");
+    document.body.style.setProperty("--tint", tint);
+    document.querySelector("code").textContent = "." + material;
+  });
+</script>
+</html>

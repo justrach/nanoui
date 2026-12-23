@@ -8,6 +8,7 @@ const ui = @import("ui/ui.zig");
 const Surface = @import("ui/surface.zig").Surface;
 const Lights = @import("window_lights.zig").Lights;
 const window_delegate = @import("window_delegate.zig");
+const material = @import("backdrop_mac.zig");
 
 const window_types = @import("window_types.zig");
 pub const Asset = window_types.Asset;
@@ -56,6 +57,9 @@ pub const Window = struct {
     /// Pages docked in a native-UI window's views (`dockPage`).
     docked: std.ArrayList(*Page) = .empty,
     surface: ?*Surface = null,
+    backdrop: window_types.Backdrop = .none,
+    backdrop_tint: window_types.BackdropTint = .{},
+    backdrop_saved: ?material.Saved = null,
     title_bar: TitleBar = .default,
     on_close: ?Callback = null,
     on_resize: ?Callback = null,
@@ -134,6 +138,8 @@ pub const Window = struct {
             .app = app,
             .nswindow = nswindow,
             .delegate = delegate,
+            .backdrop = material.effective(options.backdrop),
+            .backdrop_tint = options.backdrop_tint,
             .title_bar = options.title_bar,
             .can_place_lights = hidden_title and !options.hide_caption_buttons,
             .options_lights = options.traffic_lights,
@@ -146,7 +152,10 @@ pub const Window = struct {
         };
 
         switch (options.content) {
-            .page => |p| self.page = try Page.create(self, p),
+            .page => |p| {
+                if (options.theme != null) self.setTheme(options.theme);
+                self.page = try Page.create(self, p);
+            },
             .view => |v| self.surface = try Surface.create(self, v, options.theme),
         }
         if (self.surface) |s| s.setRenderScale(options.render_scale);
@@ -163,11 +172,12 @@ pub const Window = struct {
             const content = objc.msg(objc.Object, nswindow, "contentView", .{});
             objc.msg(void, content, "setWantsLayer:", .{objc.YES});
             if (objc.msg(?objc.Object, content, "layer", .{})) |layer| {
-                objc.msg(void, layer, "setCornerRadius:", .{@as(f64, 12)});
+                objc.msg(void, layer, "setCornerRadius:", .{material.popover_radius});
                 objc.msg(void, layer, "setMasksToBounds:", .{objc.YES});
             }
         }
 
+        material.apply(self, .none);
         if (options.screen) |id| if (screen_list.byId(id)) |sc| {
             // On that screen: from its top left, else centered on it.
             const x = sc.frame.x + (options.x orelse @max(0, (sc.frame.width - options.width) / 2));
@@ -328,10 +338,36 @@ pub const Window = struct {
         objc.msg(void, self.nswindow, "setAlphaValue:", .{std.math.clamp(opacity, 0, 1)});
     }
 
-    /// Windows 11's materials are the DWM's; AppKit has no counterpart, so
-    /// this is accepted and does nothing — the shape `Options.backdrop` has on
-    /// every platform but Windows.
-    pub fn setBackdrop(_: *Window, _: @import("window_types.zig").Backdrop, _: @import("window_types.zig").BackdropTint) void {}
+    /// Direct support before fallback. Liquid Glass requires macOS 26+.
+    pub fn supportsBackdrop(_: *const Window, b: window_types.Backdrop) bool {
+        const choice = material.effective(b);
+        return switch (b) {
+            .auto, .blur => choice.isMaterial(),
+            else => b == choice,
+        };
+    }
+
+    pub fn effectiveBackdrop(self: *const Window) window_types.Backdrop {
+        return self.backdrop;
+    }
+
+    /// Changes the window's theme. Null restores the view or system choice.
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        const s = self.surface orelse return @import("ui/surface_theme.zig").applyWindow(self.nswindow, theme);
+        if (@import("ui/theme.zig").sameChoice(s.theme_override, theme)) return;
+        s.theme_override = theme;
+        self.redraw();
+    }
+
+    pub fn setBackdrop(self: *Window, b: window_types.Backdrop, tint: window_types.BackdropTint) void {
+        const previous = self.backdrop;
+        self.backdrop = material.effective(b);
+        const tint_changed = self.backdrop.isMaterial() and self.backdrop_tint.opacity != tint.opacity;
+        self.backdrop_tint = tint;
+        if (self.backdrop == previous and !tint_changed) return;
+        material.apply(self, previous);
+        self.redraw();
+    }
 
     /// The visible frame of the screen the window is on, in points: the menu
     /// bar and the Dock left out, so it is the room there is for a window.
@@ -488,6 +524,7 @@ pub const Window = struct {
         for (self.docked.items) |p| p.destroy();
         self.docked.deinit(self.app.gpa);
         if (self.surface) |s| s.destroy();
+        if (self.backdrop_saved) |saved| objc.release(saved.color);
         self.page = null;
         self.surface = null;
         if (self.lights != null) Lights.stopObserving(self.delegate);

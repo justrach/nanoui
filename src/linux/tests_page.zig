@@ -75,18 +75,25 @@ test "a page window's fixed theme reaches GTK chrome" {
     defer app.destroy();
     if (!wk.load()) return error.SkipZigTest;
     const settings = gtk.api.gtk_settings_get_default() orelse return error.SkipZigTest;
-    const property = "gtk-application-prefer-dark-theme";
+    const pref = gtk.themePreference();
+    const property = pref.name;
     var before: c_int = 0;
     gtk.api.g_object_get(settings, property, &before, @as(?*anyopaque, null));
     const window = try app.newWindow(.{
         .title = "Fixed theme page",
-        .theme = if (before == 0) ui.Theme.dark_theme else ui.Theme.light,
+        .theme = if (before == pref.dark) ui.Theme.light else ui.Theme.dark_theme,
         .content = .{ .page = .{ .url = "/", .defer_initial_load = true } },
     });
     try testing.expect(window.page != null);
     var actual: c_int = 0;
     gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
-    try testing.expectEqual(@as(c_int, @intFromBool(before == 0)), actual);
+    try testing.expectEqual(pref.value(before != pref.dark), actual);
+    window.setTheme(null);
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(before, actual);
+    window.setTheme(ui.Theme.dark_theme);
+    gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
+    try testing.expectEqual(pref.dark, actual);
     window.close();
     gtk.api.g_object_get(settings, property, &actual, @as(?*anyopaque, null));
     try testing.expectEqual(before, actual);

@@ -92,6 +92,37 @@ test "hidden title bar follows GTK button placement, fullscreen and teardown" {
     layout(settings, "close:");
 }
 
+test "GTK 4 title bar centers once after a GL snapshot and cancels on close" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    if (!gtk.v4) return error.SkipZigTest;
+    const settings = gtk.api.gtk_settings_get_default().?;
+    defer gtk.api.gtk_settings_reset_property(settings, "gtk-decoration-layout");
+    layout(settings, ":close");
+    var demo: Demo = .{};
+    const win = try app.newWindow(.{ .visible = false, .title_bar = .hidden, .content = .{ .view = .init(&demo, Demo.view) } });
+    const controls = &win.controls.?;
+    const bar = controls.sides[1];
+    const top = controls.room.top;
+    const before = gtk.api.gtk_widget_get_margin_top(bar);
+    controls.center(top + 40, true);
+    const pending = controls.center_idle;
+    try testing.expect(pending != 0);
+    controls.center(top + 60, true);
+    try testing.expectEqual(pending, controls.center_idle);
+    try testing.expectEqual(before, gtk.api.gtk_widget_get_margin_top(bar));
+    for (0..64) |_| {
+        if (controls.center_idle == 0) break;
+        _ = gtk.api.g_main_context_iteration(null, 0);
+    }
+    try testing.expectEqual(0, controls.center_idle);
+    try testing.expectEqual(30, gtk.api.gtk_widget_get_margin_top(bar));
+    controls.center(top + 20, true);
+    const last = controls.center_idle;
+    win.close();
+    try testing.expect(gtk.api.g_main_context_find_source_by_id(null, last) == null);
+}
+
 const Handle = struct {
     doubles: u32 = 0,
     fn view(self: *Handle, c: *ui.Context) void {

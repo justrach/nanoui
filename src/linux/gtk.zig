@@ -218,6 +218,7 @@ pub const Api3 = struct {
 /// signals, a draw function, and a clipboard and dialogs that answer later.
 pub const Api4 = struct {
     gtk_init_check: *const fn () callconv(.c) c_int,
+    gtk_check_version: *const fn (major: c_uint, minor: c_uint, micro: c_uint) callconv(.c) ?[*:0]const u8,
     gtk_window_new: *const fn () callconv(.c) *Widget,
     gtk_window_get_toplevels: *const fn () callconv(.c) *anyopaque,
     gtk_window_set_child: *const fn (w: *Widget, child: ?*Widget) callconv(.c) void,
@@ -491,11 +492,50 @@ pub fn connect(instance: *anyopaque, signal: [*:0]const u8, handler: Callback, d
     _ = api.g_signal_connect_data(instance, signal, handler, data, null, 0);
 }
 
-/// Calls `handler` with `data` when GtkSettings' appearance changes: the dark
-/// preference, or the theme name. Returns the handlers, for disconnecting.
-pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [2]c_ulong {
+pub const ThemePreference = struct {
+    name: [*:0]const u8,
+    signal: [*:0]const u8,
+    dark: c_int,
+    light: c_int,
+
+    pub fn value(self: ThemePreference, dark: bool) c_int {
+        return if (dark) self.dark else self.light;
+    }
+};
+
+fn preference(comptime name: [:0]const u8, dark: c_int, light: c_int) ThemePreference {
+    return .{ .name = name, .signal = "notify::" ++ name, .dark = dark, .light = light };
+}
+
+/// The boolean GTK has always had. GTK 4.20 has `color_scheme` too, and keeps
+/// this one apart from it: named themes follow this one until GTK 4.24, and
+/// so does a page's `prefers-color-scheme` until WebKitGTK 2.54.
+pub const prefer_dark = preference("gtk-application-prefer-dark-theme", 1, 0);
+/// GTK 4.20's GtkInterfaceColorScheme: 0 unsupported, 1 default, 2 dark,
+/// 3 light.
+pub const color_scheme = preference("gtk-interface-color-scheme", 2, 3);
+
+/// Whether the GTK that is loaded is GTK 4 and at least 4.`minor`.
+pub fn atLeast4(minor: c_uint) bool {
+    return v4 and v4api.gtk_check_version(4, minor, 0) == null;
+}
+
+pub fn hasColorScheme() bool {
+    return atLeast4(20);
+}
+
+/// The preference GTK's own widgets follow.
+pub fn themePreference() ThemePreference {
+    return if (hasColorScheme()) color_scheme else prefer_dark;
+}
+
+/// Calls `handler` with `data` when GtkSettings' appearance changes: a dark
+/// preference, or the theme name. Returns the handlers, for disconnecting (0
+/// for a preference this GTK doesn't have).
+pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [3]c_ulong {
     return .{
-        api.g_signal_connect_data(settings, "notify::gtk-application-prefer-dark-theme", handler, data, null, 0),
+        api.g_signal_connect_data(settings, prefer_dark.signal, handler, data, null, 0),
+        if (hasColorScheme()) api.g_signal_connect_data(settings, color_scheme.signal, handler, data, null, 0) else 0,
         api.g_signal_connect_data(settings, "notify::gtk-theme-name", handler, data, null, 0),
     };
 }

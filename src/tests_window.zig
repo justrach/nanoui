@@ -9,14 +9,14 @@ const ui = @import("ui/ui.zig");
 const App = @import("app.zig").App;
 const Window = @import("window.zig").Window;
 
-const Page = struct {
-    fn view(_: *Page, c: *ui.Context) void {
+pub const Page = struct {
+    pub fn view(_: *Page, c: *ui.Context) void {
         ui.text(c, "window", .{});
     }
 };
 
 /// An app that runs hidden: no Dock icon, no menus, no focus.
-fn makeApp(gpa: std.mem.Allocator) !*App {
+pub fn makeApp(gpa: std.mem.Allocator) !*App {
     const app = try gpa.create(App);
     app.* = .{
         .gpa = gpa,
@@ -29,7 +29,7 @@ fn makeApp(gpa: std.mem.Allocator) !*App {
     return app;
 }
 
-fn freeApp(app: *App) void {
+pub fn freeApp(app: *App) void {
     while (app.windows.items.len > 0) app.windows.items[app.windows.items.len - 1].close();
     @import("ui/surface_wake.zig").sweep();
     app.windows.deinit(app.gpa);
@@ -43,6 +43,80 @@ fn styleMask(w: *Window) objc.NSUInteger {
 
 fn yes(w: *Window, comptime selector: [:0]const u8) bool {
     return objc.msg(objc.BOOL, w.nswindow, selector, .{}) == objc.YES;
+}
+
+test "Backdrop: AppKit chooses a material, reuses it for tint and restores the content and focus" {
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var p: Page = .{};
+    const w = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&p, Page.view) } });
+    const s = w.surface.?;
+    const original = objc.msg(objc.Object, w.nswindow, "contentView", .{});
+    const original_color = objc.retain(objc.msg(objc.Object, w.nswindow, "backgroundColor", .{}));
+    defer objc.release(original_color);
+    const was_opaque = yes(w, "isOpaque");
+    const glass = objc.classOpt("NSGlassEffectView") != null;
+    try testing.expect(w.supportsBackdrop(.none));
+    try testing.expect(w.supportsBackdrop(.auto));
+    try testing.expect(w.supportsBackdrop(.blur));
+    try testing.expectEqual(glass, w.supportsBackdrop(.liquid_glass));
+    try testing.expect(!w.supportsBackdrop(.mica));
+    try testing.expect(!w.supportsBackdrop(.background_effect));
+    try testing.expect(objc.msg(bool, w.nswindow, "makeFirstResponder:", .{s.nsview}));
+    w.setBackdrop(.auto, .{});
+    const effect = objc.msg(objc.Object, w.nswindow, "contentView", .{});
+    const Backdrop = @import("window_types.zig").Backdrop;
+    const chosen: Backdrop = if (glass) .liquid_glass else .vibrancy;
+    try testing.expectEqual(chosen, w.effectiveBackdrop());
+    if (glass) {
+        try testing.expectEqual(0, objc.msg(objc.NSInteger, effect, "style", .{}));
+        try testing.expectEqual(0, objc.msg(objc.CGFloat, effect, "cornerRadius", .{}));
+        try testing.expectEqual(original, objc.msg(objc.Object, effect, "contentView", .{}));
+    }
+    w.setBackdrop(.liquid_glass, .{ .opacity = 0.35 });
+    s.frame();
+    try testing.expectEqual(chosen, w.effectiveBackdrop());
+    try testing.expectEqual(effect, objc.msg(objc.Object, w.nswindow, "contentView", .{}));
+    try testing.expectEqual(!s.ctx.access.reduce_transparency, s.ctx.transparent_root);
+    try testing.expectEqual(@as(f32, if (s.ctx.access.reduce_transparency) 1 else 0.35), s.ctx.node(0).style.background.?.a);
+    w.setBackdrop(.blur, .{});
+    const vibrancy = objc.msg(objc.Object, w.nswindow, "contentView", .{});
+    try testing.expectEqual(Backdrop.vibrancy, w.effectiveBackdrop());
+    try testing.expectEqual(21, objc.msg(objc.NSInteger, vibrancy, "material", .{}));
+    try testing.expectEqual(0, objc.msg(objc.NSInteger, vibrancy, "blendingMode", .{}));
+    w.setBackdrop(.none, .{});
+    s.frame();
+    try testing.expect(!s.ctx.transparent_root);
+    try testing.expectEqual(was_opaque, yes(w, "isOpaque"));
+    try testing.expect(objc.msg(bool, original_color, "isEqual:", .{objc.msg(objc.Object, w.nswindow, "backgroundColor", .{})}));
+    try testing.expectEqual(original, objc.msg(objc.Object, w.nswindow, "contentView", .{}));
+    try testing.expectEqual(s.nsview, objc.msg(objc.Object, w.nswindow, "firstResponder", .{}));
+}
+
+test "Backdrop: a stage attached over a material stays under Metal after switching it off" {
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var p: Page = .{};
+    const w = try app.newWindow(.{
+        .visible = false,
+        .decorations = false,
+        .backdrop = .auto,
+        .content = .{ .view = .init(&p, Page.view) },
+    });
+    const s = w.surface.?;
+    const stage = objc.new("NSView");
+    defer objc.release(stage);
+    s.attachBackdrop(stage);
+    const host = objc.msg(objc.Object, stage, "superview", .{});
+    try testing.expectEqual(host, w.backdrop_saved.?.content);
+    w.setBackdrop(.blur, .{});
+    w.setBackdrop(.background_effect, .{});
+    s.frame();
+    try testing.expect(w.effectiveBackdrop() == .none);
+    try testing.expectEqual(host, objc.msg(objc.Object, w.nswindow, "contentView", .{}));
+    try testing.expectEqual(host, objc.msg(objc.Object, s.nsview, "superview", .{}));
+    try testing.expect(s.ctx.transparent_root);
+    try testing.expectEqual(0, s.ctx.root_alpha);
 }
 
 test "a window without decorations is borderless and still takes keys" {
@@ -435,6 +509,15 @@ test "the view's theme choice draws that theme and sets the window's appearance"
     const w = try app.newWindow(.{ .title = "themed", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Themed.view) } });
 
     // The frame that made the window built the view again with the choice.
+    try testing.expect(p.seen.?.dark);
+    try testing.expectEqualStrings("NSAppearanceNameDarkAqua", appearanceName(w));
+
+    w.setTheme(ui.Theme.light);
+    w.surface.?.frame();
+    try testing.expect(!p.seen.?.dark);
+    try testing.expectEqualStrings("NSAppearanceNameAqua", appearanceName(w));
+    w.setTheme(null);
+    w.surface.?.frame();
     try testing.expect(p.seen.?.dark);
     try testing.expectEqualStrings("NSAppearanceNameDarkAqua", appearanceName(w));
 

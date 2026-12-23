@@ -10,6 +10,8 @@ const drop_files = @import("drop_files.zig");
 const iconFrame = @import("icon.zig").iconFrame;
 const chrome = @import("chrome.zig");
 const buttons = @import("caption.zig");
+const page_edges = @import("page_edges.zig");
+const page_dock = @import("../page_webview2_dock.zig");
 const place = @import("window_place.zig");
 
 /// The window message a page's queued messages go out on (`Page.flush`):
@@ -79,6 +81,8 @@ pub const Window = struct {
     auto_caption: bool = false,
     resizable: bool = true,
     caption: ?buttons.Bar = null,
+    /// A page's resize borders, where the window has no frame of its own.
+    edges: ?page_edges.Edges = null,
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     on_resize: ?Callback = null,
@@ -101,8 +105,8 @@ pub const Window = struct {
     /// `Options.transparent`: the frame is the window, alpha and all
     /// (`layered.zig`).
     transparent: bool = false,
-    backdrop: @import("../window_types.zig").Backdrop = .none,
-    backdrop_tint: @import("../window_types.zig").BackdropTint = .{},
+    backdrop: window_types.Backdrop = .none,
+    backdrop_tint: window_types.BackdropTint = .{},
     /// Made to present through DirectComposition, for its whole life.
     ///
     /// Not "has a material now": this is fixed at creation, because
@@ -132,16 +136,25 @@ pub const Window = struct {
 
     pub const isMaximized = chrome.maximized;
 
-    /// Switches the window's material and how much of its own background sits
-    /// over it (`chrome.setBackdrop`). The shape a shared caller writes on any
-    /// platform: a no-op everywhere but Windows.
-    pub fn setBackdrop(self: *Window, b: @import("../window_types.zig").Backdrop, tint: @import("../window_types.zig").BackdropTint) void {
+    /// Windows 11 21H2+ for Mica, 22H2+ for Acrylic and Tabbed.
+    /// Switching on a material requires a composition window from creation.
+    pub fn supportsBackdrop(self: *const Window, b: window_types.Backdrop) bool {
+        return b == .none or (self.composition and @import("backdrop.zig").supported(b));
+    }
+
+    pub fn effectiveBackdrop(self: *const Window) window_types.Backdrop {
+        return self.backdrop;
+    }
+
+    pub fn setBackdrop(self: *Window, b: window_types.Backdrop, tint: window_types.BackdropTint) void {
         chrome.setBackdrop(self, b, tint);
     }
+
     pub fn create(app: *App, options: Options) !*Window {
         const self = try app.gpa.create(Window);
         errdefer app.gpa.destroy(self);
-        self.* = .{ .app = app, .main_thread = std.Thread.getCurrentId(), .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .on_resize = options.on_resize, .on_key = options.on_key, .on_fullscreen = options.on_fullscreen, .width = options.width, .height = options.height, .theme = options.theme, .min_width = options.min_width, .min_height = options.min_height, .opacity = options.opacity, .transparent = options.transparent and !options.decorations and !@import("backdrop.zig").effective(options.backdrop).isMaterial(), .decorations = options.decorations, .backdrop = @import("backdrop.zig").effective(options.backdrop), .backdrop_tint = options.backdrop_tint };
+        const material = if (app.gui) @import("backdrop.zig").effective(options.backdrop) else .none;
+        self.* = .{ .app = app, .main_thread = std.Thread.getCurrentId(), .title_bar = options.title_bar, .on_close = options.on_close, .should_close = options.should_close, .on_resize = options.on_resize, .on_key = options.on_key, .on_fullscreen = options.on_fullscreen, .width = options.width, .height = options.height, .theme = options.theme, .min_width = options.min_width, .min_height = options.min_height, .opacity = options.opacity, .transparent = options.transparent and !options.decorations and !material.isMaterial(), .decorations = options.decorations, .backdrop = material, .backdrop_tint = options.backdrop_tint };
         // A page is made once the window it fills exists, below.
         var page_options: ?PageOptions = null;
         switch (options.content) {
@@ -166,10 +179,11 @@ pub const Window = struct {
             if (chrome.chromeless(self)) self.surface.?.ctx.title_bar_height = chrome.title_bar_height;
         }
         var title: [512]u16 = undefined;
-        // `chrome.baseStyle` picks it: `WS_POPUP` for a borderless or backdrop
-        // window (`WS_CAPTION` would put the system caption over the band),
-        // `WS_OVERLAPPEDWINDOW` for a titled one otherwise.
-        var style: u32 = chrome.baseStyle(options.decorations, options.title_bar, options.backdrop);
+        // Windows 11: a custom title bar must reserve the captionless frame
+        // even when a composition-ready window starts with no material.
+        // The frame is fixed at creation. The actual material stays unchanged.
+        const frame_backdrop = if (options.composition_ready) .auto else options.backdrop;
+        var style: u32 = chrome.baseStyle(options.decorations, options.title_bar, frame_backdrop);
         if (options.decorations and !options.resizable) style &= ~@as(u32, w.WS_THICKFRAME | w.WS_MAXIMIZEBOX);
         // The extended style: out of the taskbar and Alt-Tab, and layered for an
         // opacity below 1. `WS_EX_LAYERED` is what makes
@@ -221,6 +235,7 @@ pub const Window = struct {
         }
         if (self.auto_caption and self.page != null)
             buttons.Bar.attach(self) catch |err| std.log.warn("nanoui: no caption buttons ({t}, Win32 error {d})", .{ err, w.GetLastError() });
+        page_edges.Edges.update(self);
         if (!app.flags.hidden and options.visible) self.show();
         return self;
     }
@@ -265,6 +280,24 @@ pub const Window = struct {
         if (self.surface) |s| s.requestFrame();
     }
 
+    /// Native frames update the title bar as they draw. A page has no surface.
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        if (@import("../ui/theme.zig").sameChoice(self.theme, theme)) return;
+        self.theme = theme;
+        if (self.surface) |s| {
+            s.theme_override = theme;
+            // WM_SETTINGCHANGE was ignored while the window forced a theme.
+            if (theme == null) s.system_theme_dark = @import("desktop.zig").isDark();
+            self.redraw();
+        } else {
+            if (self.hwnd != null) self.setTitleBarDark(if (theme) |t| t.dark else @import("desktop.zig").isDark());
+            // Two themes can be as dark and have other colours.
+            if (self.caption) |*bar| bar.paint(self);
+            // Last: the window can close during a call into WebView2.
+            page_dock.refreshBackground(self);
+        }
+    }
+
     /// A dark title bar for a dark theme, as the system draws its own windows
     /// in dark mode. Versions of Windows without it keep a light one.
     pub fn setTitleBarDark(self: *Window, dark: bool) void {
@@ -307,6 +340,7 @@ pub const Window = struct {
         if (msg == w.WM_ACTIVATEAPP) self.app.activeChanged(wp != 0);
         if (msg == w.WM_SIZE) show_mod.sized(self, wp);
         if (self.caption) |*bar| bar.changed(self, msg);
+        if (self.edges) |edges| edges.changed(self, msg);
         // A title bar the app draws: the frame's messages (`chrome.zig`).
         if (chrome.chromeless(self)) if (chrome.handle(self, hwnd, msg, wp, lp)) |r| return r;
         // A move or resize ended: the frame is kept (`frame_autosave`).
@@ -369,7 +403,12 @@ pub const Window = struct {
             return 0;
         }
         // A page has no surface to follow the system's appearance: its title bar does here.
-        if (msg == w.WM_SETTINGCHANGE and self.surface == null and self.theme == null) self.setTitleBarDark(@import("desktop.zig").isDark());
+        if (msg == w.WM_SETTINGCHANGE and self.surface == null and self.theme == null) {
+            const was = self.title_bar_dark;
+            self.setTitleBarDark(@import("desktop.zig").isDark());
+            if (self.title_bar_dark != was) page_dock.refreshBackground(self);
+            return w.DefWindowProcW(hwnd, msg, wp, lp);
+        }
         if (self.page) |p| {
             // The window moved or changed size, or the monitor's scale did:
             // the webview covers the client area as it now is.
@@ -417,6 +456,8 @@ pub const Window = struct {
         self.closed = true;
         if (self.caption) |*bar| bar.detach();
         self.caption = null;
+        if (self.edges) |edges| edges.detach();
+        self.edges = null;
         @import("window_timer.zig").close(self);
         // Where it was, for the next window made with its name.
         place.save(self);

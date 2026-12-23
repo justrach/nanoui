@@ -10,6 +10,8 @@ const std = @import("std");
 const wv = @import("windows/webview2.zig");
 const w = @import("windows/win32.zig");
 const Page = @import("page_webview2.zig").Page;
+const Window = @import("windows/window.zig").Window;
+const Theme = @import("ui/theme.zig").Theme;
 
 const Com = wv.Com;
 const HRESULT = wv.HRESULT;
@@ -31,6 +33,37 @@ pub fn setDefaultBackground(controller: *Com, color: Color) HRESULT {
     return ctl2.slot(*const fn (*Com, Color) callconv(.winapi) HRESULT, 27)(ctl2, color);
 }
 
+/// Getting the controller's view can close the page before we set its background.
+pub fn prepareBackground(p: *Page, controller: *Com) void {
+    if (p.queue.dead or !p.queue.options.transparent) return;
+    const hr = setDefaultBackground(controller, background(p));
+    if (hr < 0) std.log.warn("nanoui: put_DefaultBackgroundColor failed (0x{x}): the page is opaque", .{@as(u32, @bitCast(hr))});
+}
+
+/// What a transparent page is drawn on. A docked one lies over the native UI
+/// around it. One that fills its window has only the window's material behind
+/// it: without one nothing is painted there, so it gets the theme's background
+/// (elsewhere the system paints the window behind it).
+fn background(p: *const Page) Color {
+    const win = p.queue.window;
+    if (p.docked or win.backdrop.isMaterial()) return .{ .a = 0, .r = 0, .g = 0, .b = 0 };
+    const theme = win.theme orelse if (win.title_bar_dark orelse false) Theme.dark_theme else Theme.light;
+    const c = theme.background;
+    return .{ .a = 255, .r = byte(c.r), .g = byte(c.g), .b = byte(c.b) };
+}
+
+fn byte(v: f32) u8 {
+    return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
+}
+
+/// The window's material or theme changed under the page that fills it.
+pub fn refreshBackground(win: *Window) void {
+    const p = win.page orelse return;
+    if (!p.enter()) return;
+    defer p.leave();
+    if (p.controller) |c| prepareBackground(p, c);
+}
+
 /// A rect in points (the window's client coordinates) as the controller's
 /// bounds take it: pixels at `scale`, rounded outward to whole pixels so
 /// the page covers the box it was placed over.
@@ -49,14 +82,8 @@ pub fn scaleOf(hwnd: w.HWND) f64 {
     return if (dpi > 0) @as(f64, @floatFromInt(dpi)) / 96 else 1;
 }
 
-/// What a docked controller is given once it exists: where it is, whether
-/// it shows, and its background.
+/// The frame and visibility requested before the docked controller existed.
 pub fn ready(p: *Page, controller: *Com) void {
-    if (p.queue.options.transparent) {
-        const hr = setDefaultBackground(controller, .{ .a = 0, .r = 0, .g = 0, .b = 0 });
-        if (hr < 0) std.log.warn("nanoui: put_DefaultBackgroundColor failed (0x{x}): the page is opaque", .{@as(u32, @bitCast(hr))});
-    }
-    if (p.queue.dead) return;
     if (p.frame_px) |r| _ = wv.Controller.setBounds(controller, r);
     if (p.queue.dead) return;
     _ = wv.Controller.setIsVisible(controller, if (p.shown) 1 else 0);

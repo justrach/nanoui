@@ -66,14 +66,35 @@ pub fn build() u32 {
     return info.build;
 }
 
-/// Whether `b` can be drawn on build `n`.
-pub fn supportedAt(n: u32, b: types.Backdrop) bool {
-    if (!b.isMaterial()) return false;
+/// Resolve names before applying Windows version fallback. A foreign
+/// material must never turn into Mica on a machine that supports Mica.
+fn material(b: types.Backdrop) types.Backdrop {
     return switch (b) {
-        .none => false,
+        .auto => .mica,
+        .blur => .acrylic,
+        .vibrancy, .liquid_glass, .background_effect => .none,
+        else => b,
+    };
+}
+
+/// The `DWMWA_SYSTEMBACKDROP_TYPE` value before version fallback, or
+/// null if the requested material has no Windows equivalent.
+pub fn dwmSystemBackdropType(b: types.Backdrop) ?u32 {
+    return switch (material(b)) {
+        .mica => 2, // DWMSBT_MAINWINDOW
+        .acrylic => 3, // DWMSBT_TRANSIENTWINDOW
+        .mica_alt, .tabbed => 4, // DWMSBT_TABBEDWINDOW
+        else => null,
+    };
+}
+
+/// Whether `b` can be drawn on build `n` without fallback.
+pub fn supportedAt(n: u32, b: types.Backdrop) bool {
+    return switch (material(b)) {
         // 21H2's Mica-only attribute still draws Mica.
         .mica => n >= build_windows_11,
         .acrylic, .mica_alt, .tabbed => n >= build_system_backdrop,
+        else => false,
     };
 }
 
@@ -85,9 +106,10 @@ pub fn supported(b: types.Backdrop) bool {
 /// The backdrop `b` becomes on build `n`: itself where it can be drawn, Mica
 /// where only Mica can, `.none` where no material can.
 pub fn effectiveAt(n: u32, b: types.Backdrop) types.Backdrop {
-    if (!b.isMaterial()) return .none;
-    if (supportedAt(n, b)) return b;
-    if (b != .mica and supportedAt(n, .mica)) return .mica;
+    const want = material(b);
+    if (want == .none) return .none;
+    if (supportedAt(n, want)) return want;
+    if (supportedAt(n, .mica)) return .mica;
     return .none;
 }
 
@@ -127,7 +149,7 @@ pub fn apply(hwnd: w.HWND, b: types.Backdrop) void {
     // plain black. The app's own tint is drawn by the view, over the material
     // (`BackdropTint.opacity`), and needs nothing from the system.
     if (build() >= build_system_backdrop) {
-        if (want.dwmSystemBackdropType()) |kind| {
+        if (dwmSystemBackdropType(want)) |kind| {
             var v: u32 = kind;
             if (w.DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &v, @sizeOf(u32)) >= 0) return;
         }

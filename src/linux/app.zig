@@ -108,7 +108,7 @@ pub const App = struct {
     /// Draw native UI on the CPU (auto-detected without hardware GPU, or
     /// `NANOUI_RENDERER=cpu`).
     cpu_only: bool = false,
-    /// Set `GSK_RENDERER=cairo` before loading GTK when using CPU rendering.
+    /// Whether GTK 4 native startup may default to Cairo.
     set_gsk_cairo: bool = false,
 
     pub fn create(init: anytype, options: Options) !*App {
@@ -181,9 +181,9 @@ pub const App = struct {
     pub fn startGtk(self: *App, for_page: bool) !void {
         if (self.gui or self.headless) return;
         if (for_page) @import("webkit.zig").prepare();
-        if (self.set_gsk_cairo and !for_page) renderer.configureGskForCpu();
         if (!gtk.load()) return error.GtkMissing;
         @import("layer_probe.zig").chooseBackend();
+        if (gtk.v4 and !for_page) renderer.configureGsk(self.cpu_only, self.set_gsk_cairo);
         if (!gtk.ready()) return error.NoDisplay;
         if (self.debug) std.debug.print("nanoui: GTK {d} ({s})\n", .{ @as(u8, if (gtk.v4) 4 else 3), if (self.cpu_only) "cpu" else "gl" });
         self.gui = true;
