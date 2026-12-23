@@ -218,6 +218,7 @@ pub const Api3 = struct {
 /// signals, a draw function, and a clipboard and dialogs that answer later.
 pub const Api4 = struct {
     gtk_init_check: *const fn () callconv(.c) c_int,
+    gtk_check_version: *const fn (major: c_uint, minor: c_uint, micro: c_uint) callconv(.c) ?[*:0]const u8,
     gtk_window_new: *const fn () callconv(.c) *Widget,
     gtk_window_get_toplevels: *const fn () callconv(.c) *anyopaque,
     gtk_window_set_child: *const fn (w: *Widget, child: ?*Widget) callconv(.c) void,
@@ -491,11 +492,32 @@ pub fn connect(instance: *anyopaque, signal: [*:0]const u8, handler: Callback, d
     _ = api.g_signal_connect_data(instance, signal, handler, data, null, 0);
 }
 
+pub const ThemePreference = struct {
+    name: [*:0]const u8,
+    signal: [*:0]const u8,
+    dark: c_int,
+    light: c_int,
+
+    pub fn value(self: ThemePreference, dark: bool) c_int {
+        return if (dark) self.dark else self.light;
+    }
+};
+
+/// GTK 4.20+ uses GtkInterfaceColorScheme (0 unsupported, 1 default,
+/// 2 dark, 3 light). GTK 3 and older GTK 4 use a boolean dark preference.
+pub fn themePreference() ThemePreference {
+    const scheme = "gtk-interface-color-scheme";
+    const legacy = "gtk-application-prefer-dark-theme";
+    if (v4 and v4api.gtk_check_version(4, 20, 0) == null)
+        return .{ .name = scheme, .signal = "notify::" ++ scheme, .dark = 2, .light = 3 };
+    return .{ .name = legacy, .signal = "notify::" ++ legacy, .dark = 1, .light = 0 };
+}
+
 /// Calls `handler` with `data` when GtkSettings' appearance changes: the dark
 /// preference, or the theme name. Returns the handlers, for disconnecting.
 pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [2]c_ulong {
     return .{
-        api.g_signal_connect_data(settings, "notify::gtk-application-prefer-dark-theme", handler, data, null, 0),
+        api.g_signal_connect_data(settings, themePreference().signal, handler, data, null, 0),
         api.g_signal_connect_data(settings, "notify::gtk-theme-name", handler, data, null, 0),
     };
 }

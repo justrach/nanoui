@@ -236,12 +236,18 @@ test "a window's title bar follows the theme it is drawn with" {
 
     // The next frame drawn with another theme takes the title bar with it.
     const s = dark.surface.?;
-    s.theme_override = ui.Theme.light;
+    dark.setTheme(ui.Theme.light);
     s.frame();
     try testing.expectEqual(false, darkTitleBar(dh).?);
-    s.theme_override = ui.Theme.dark_theme;
+    dark.setTheme(ui.Theme.dark_theme);
     s.frame();
     try testing.expectEqual(true, darkTitleBar(dh).?);
+    const system_dark = @import("desktop.zig").isDark();
+    s.system_theme_dark = !system_dark;
+    dark.setTheme(null);
+    s.frame();
+    try testing.expectEqual(system_dark, darkTitleBar(dh).?);
+    try testing.expect(dark.nativeView().?.theme == null);
 }
 
 test "a translucent window stands down from Direct3D, draw and present" {

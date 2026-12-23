@@ -1,13 +1,11 @@
-//! The Windows page of the gallery: options only Windows can show on a
-//! second window (decorations, the taskbar, the material and its cover), and
-//! the same material controls for the page's own window.
+//! The gallery's window options. Each desktop window has independent
+//! controls for its system material and the cover drawn over it.
+const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const phone = @import("phone.zig");
-
-/// The Backdrop card is Windows-only: the material, and the API that
-/// switches it, exist only there.
-const windows = @import("builtin").os.tag == .windows;
+const windows = builtin.os.tag == .windows;
+const desktop = windows or builtin.os.tag == .macos or (builtin.os.tag == .linux and !builtin.abi.isAndroid());
 
 pub const Demo = struct {
     /// The window the Windows page made, if it is open: one at a time, and
@@ -15,16 +13,12 @@ pub const Demo = struct {
     demo_window: ?*nanoui.Window = null,
 
     // ---- The second window, and only it ----------------------------------
-    /// Its material, and how much of the theme's background covers it. There
-    /// is no opacity of its own to set: the window presents through
-    /// DirectComposition for its whole life, so its frames carry no alpha and
-    /// Cover is the only continuous control over it.
     demo_backdrop: nanoui.Backdrop = .none,
     demo_cover: f32 = 0,
 
     // ---- The gallery's own window, and only it ---------------------------
     /// Its material, and how much of the theme's background covers it.
-    host_backdrop: nanoui.Backdrop = .mica,
+    host_backdrop: nanoui.Backdrop = if (windows) .auto else .none,
     host_cover: f32 = 0,
 
     demo_borderless: bool = true,
@@ -39,8 +33,8 @@ pub const Demo = struct {
         ui.scroll(c, .{ .grow = 1, .width = .fill, .height = .fill, .padding = .all(if (phone.compact(c)) 24 else 28), .gap = 20 });
         defer ui.end(c);
         d.pageCard(c, app, host_window);
-        if (comptime windows) d.backdropCard(c, host_window);
-        notesCard(c);
+        if (comptime desktop) d.backdropCard(c, host_window);
+        if (comptime windows) notesCard(c);
     }
 
     /// The second window: what it is made of, and its own material and cover. Everything in this card acts on that window and nothing else.
@@ -60,65 +54,48 @@ pub const Demo = struct {
             if (ui.checkbox(c, "Borderless", &d.demo_borderless)) d.reopen(c, app, host_window);
             if (ui.checkbox(c, "Out of the taskbar", &d.demo_skip_taskbar)) d.reopen(c, app, host_window);
         }
-        // No opacity slider: this window presents through DirectComposition
-        // for its whole life, so its frames carry no alpha of their own and a
-        // slider would move a number nothing reads. Cover is the continuous
-        // control for a window like this, and it is in the row below.
-        if (comptime windows) Demo.materialControls(c, .{
-            .backdrop = &d.demo_backdrop,
-            .cover = &d.demo_cover,
-            .on_change = Demo.applyDemo,
-            .ctx = d,
-        });
+        if (comptime desktop) materialControls(c, d.demo_window, &d.demo_backdrop, &d.demo_cover);
     }
 
-    /// The gallery's own window: its material and its cover, and nothing of
-    /// the second window's. Every control here acts on the window you are
-    /// reading this in.
     fn backdropCard(d: *Demo, c: *ui.Context, host_window: ?*nanoui.Window) void {
-        if (comptime !windows) return;
-        const th = c.theme;
         ui.card(c, .{ .width = .fill, .gap = 12 });
         defer ui.end(c);
         ui.text(c, "This window", .{ .weight = .semibold });
-        ui.text(c, "The material behind the window you are reading this in. The card above is the second window's.", .{ .size = 12, .color = th.muted, .wrap = true });
-        Demo.materialControls(c, .{
-            .backdrop = &d.host_backdrop,
-            .cover = &d.host_cover,
-            .on_change = Demo.applyHost,
-            .ctx = d,
-            .host = host_window,
-        });
-        const has = d.host_backdrop.isMaterial();
-        const can = nanoui.windows_backdrop.supported(if (has) d.host_backdrop else .mica);
-        ui.text(c, if (has and can) "The material is on." else if (can) "This build can draw a material." else "This build draws no material.", .{ .size = 11.5, .color = th.muted });
+        materialControls(c, host_window, &d.host_backdrop, &d.host_cover);
     }
 
-    /// The four material buttons and the cover slider, for whichever window a
-    /// card is about. Shared so the two cards cannot drift apart.
-    const Controls = struct {
-        backdrop: *nanoui.Backdrop,
-        cover: *f32,
-        on_change: *const fn (*Demo, ?*nanoui.Window) void,
-        ctx: *Demo,
-        host: ?*nanoui.Window = null,
+    const Choice = struct { b: nanoui.Backdrop, label: []const u8 };
+    const common = [_]Choice{
+        .{ .b = .none, .label = "None" },
+        .{ .b = .auto, .label = "Auto" },
+        .{ .b = .blur, .label = "Blur" },
     };
-    fn materialControls(c: *ui.Context, o: Controls) void {
+    const native = switch (builtin.os.tag) {
+        .windows => [_]Choice{
+            .{ .b = .mica, .label = "Mica" },
+            .{ .b = .acrylic, .label = "Acrylic" },
+            .{ .b = .mica_alt, .label = "Tabbed" },
+        },
+        .macos => [_]Choice{
+            .{ .b = .vibrancy, .label = "Vibrancy" },
+            .{ .b = .liquid_glass, .label = "Liquid Glass" },
+        },
+        else => [_]Choice{.{ .b = .background_effect, .label = "Background Effect" }},
+    };
+
+    fn materialControls(c: *ui.Context, window: ?*nanoui.Window, backdrop: *nanoui.Backdrop, cover: *f32) void {
         const th = c.theme;
-        const Choice = struct { b: nanoui.Backdrop, label: []const u8 };
-        {
+        var changed = false;
+        for ([_][]const Choice{ &common, &native }) |choices| {
             const r = ui.div(c).row().gap(8).itemsCenter();
             defer r.end();
-            for ([_]Choice{
-                .{ .b = .none, .label = "None" },
-                .{ .b = .mica, .label = "Mica" },
-                .{ .b = .acrylic, .label = "Acrylic" },
-                .{ .b = .mica_alt, .label = "Tabbed" },
-            }) |ch| {
-                const on = o.backdrop.* == ch.b;
-                if (ui.button(c, ch.label, .{ .variant = if (on) .primary else .secondary }).clicked) {
-                    o.backdrop.* = ch.b;
-                    o.on_change(o.ctx, o.host);
+            for (choices) |ch| {
+                if (ui.button(c, ch.label, .{
+                    .variant = if (backdrop.* == ch.b) .primary else .secondary,
+                    .disabled = if (window) |w| !w.supportsBackdrop(ch.b) else false,
+                }).clicked) {
+                    backdrop.* = ch.b;
+                    changed = true;
                 }
             }
         }
@@ -126,10 +103,23 @@ pub const Demo = struct {
             const r = ui.div(c).row().wFull().gap(12).itemsCenter();
             defer r.end();
             ui.text(c, "Cover", .{ .size = 12, .color = th.muted });
-            if (ui.slider(c, o.cover, .{ .min = 0, .max = 1, .width = .{ .px = 150 } })) o.on_change(o.ctx, o.host);
-            ui.textf(c, .{ .size = 12, .mono = true, .color = th.muted }, "{d:.0}%", .{o.cover.* * 100});
+            if (ui.slider(c, cover, .{ .min = 0, .max = 1, .width = .{ .px = 150 } })) changed = true;
+            ui.textf(c, .{ .size = 12, .mono = true, .color = th.muted }, "{d:.0}%", .{cover.* * 100});
         }
-        ui.text(c, "Cover is how much of the theme's own background sits over the material: at 0 the material is the whole background, at 100% the window is an ordinary surface.", .{ .size = 11, .color = th.muted, .wrap = true });
+        if (window) |w| {
+            if (changed) w.setBackdrop(backdrop.*, .{ .opacity = cover.* });
+            if (w.supportsBackdrop(.auto)) {
+                ui.textf(c, .{ .size = 12, .mono = true }, "Effective material  .{t}", .{w.effectiveBackdrop()});
+            } else {
+                const reason = switch (builtin.os.tag) {
+                    .linux => "Requires GTK 4.24+ on Wayland with ext-background-effect-v1.",
+                    .macos => "Native windows require macOS 14 or later.",
+                    else => "Requires Windows 11 and a composition window.",
+                };
+                ui.text(c, reason, .{ .size = 12, .color = th.muted, .wrap = true });
+            }
+        }
+        ui.text(c, "Cover blends the theme background over the material. Text and controls keep their opacity.", .{ .size = 11, .color = th.muted, .wrap = true });
     }
 
     /// What the three options become on Windows: the page says it, so the demo
@@ -217,25 +207,6 @@ pub const Demo = struct {
     /// The demo window closed itself: forget it, unless it is not the one we
     /// are holding. A deferred close can land after a replacement was opened,
     /// and clearing then would leave the new one untracked.
-    /// Everything the second window was told to be, applied to it and to
-    /// nothing else.
-    fn applyDemo(d: *Demo, _: ?*nanoui.Window) void {
-        const w = d.demo_window orelse return;
-        if (comptime windows) {
-            nanoui.windows_chrome.setBackdrop(w, d.demo_backdrop, .{ .opacity = d.demo_cover });
-        }
-        if (w.surface) |s| s.requestFrame();
-    }
-
-    /// The gallery's own window: its material and its cover. Never the second
-    /// window's, and it never touches that window.
-    fn applyHost(d: *Demo, host_window: ?*nanoui.Window) void {
-        if (comptime !windows) return;
-        const w = host_window orelse return;
-        nanoui.windows_chrome.setBackdrop(w, d.host_backdrop, .{ .opacity = d.host_cover });
-        if (w.surface) |s| s.requestFrame();
-    }
-
     pub fn closed(ctx: *anyopaque, w: *nanoui.Window) void {
         const d: *Demo = @ptrCast(@alignCast(ctx));
         if (d.demo_window == w) d.demo_window = null;

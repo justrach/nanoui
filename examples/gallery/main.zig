@@ -535,19 +535,9 @@ pub fn main(init: std.process.Init) !void {
         .min_width = 420,
         .min_height = 400,
         .title_bar = .hidden,
-        // The Windows page's "This window" card is about this window, so it is
-        // made with a material already: Mica where the build can draw it. That
-        // card never retargets — the second window has a card of its own.
-        //
-        // Whether it presents through DirectComposition is decided here, once,
-        // from that material — it cannot change later, which is why the card
-        // can switch the material freely and `.none` still comes back.
+        // Windows chooses DirectComposition at creation. The other desktop
+        // hosts can turn on a material later, starting with an ordinary window.
         .backdrop = g.windows.host_backdrop,
-        // No cover: the material is the background, and the view's own cards
-        // and panels sit on it. A cover near 1 makes the window an ordinary
-        // opaque surface and the material invisible, which is not what a page
-        // about materials should open on. The Backdrop card raises it when the
-        // user wants to see what a cover does.
         .backdrop_tint = .{ .opacity = g.windows.host_cover },
         .content = .{ .view = .init(&g, Gallery.view) },
     });

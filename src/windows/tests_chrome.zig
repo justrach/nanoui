@@ -384,7 +384,11 @@ test "a backdrop window's client is the whole window" {
 
 test "baseStyle: a material takes the caption away only when the app draws the bar" {
     const hidden = chrome.baseStyle(true, .hidden, .mica);
-    try testing.expectEqual(@as(u32, 0x80000000 | 0x00040000 | 0x00020000 | 0x00010000 | 0x00080000), hidden);
+    const expected: u32 = if (@import("backdrop.zig").supported(.mica))
+        w.WS_POPUP | w.WS_THICKFRAME | w.WS_MINIMIZEBOX | w.WS_MAXIMIZEBOX | w.WS_SYSMENU
+    else
+        w.WS_OVERLAPPEDWINDOW;
+    try testing.expectEqual(expected, hidden);
     // The system's caption, its menu and its buttons stay: what Microsoft's
     // own Win32 Mica sample does, and the only combination that keeps them.
     const native = chrome.baseStyle(true, .default, .mica);

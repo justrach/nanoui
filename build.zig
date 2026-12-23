@@ -7,7 +7,7 @@ pub const android = @import("tools/android/apk.zig");
 pub const web = @import("tools/web/build.zig");
 const helpers = @import("tools/build_helpers.zig");
 
-const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "frameless", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "clipboard", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "ios-open-urls", "document-input", "custom-editor", "pencil" };
+const examples = [_][]const u8{ "hello", "hello-cjk", "counter", "frameless", "backdrop", "gallery", "ruler", "duo", "board", "basics", "map", "turn", "access", "todo", "sgbus", "browser", "drop", "clipboard", "scenes", "page-auth", "page-drop", "page-drag", "menu", "collection-picker", "picker-async", "media-transport", "ios-url-result", "ios-open-urls", "document-input", "custom-editor", "pencil" };
 const frameworks = [_][]const u8{ "AppKit", "Carbon", "WebKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 const ios_frameworks = [_][]const u8{ "UIKit", "CoreLocation", "MapKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreFoundation", "Foundation", "ImageIO", "UniformTypeIdentifiers", "CoreVideo" };
 
@@ -31,6 +31,9 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "tester_shares_caches", b.option(bool, "tester-shares-caches", "Lend every Tester in a test binary one renderer and text system, kept warm (tests only)") orelse false);
 
     const os = target.result.os.tag;
+    // Zig finds the native SDK. Cross builds can name one or use Xcode's.
+    const macos_sdk = b.option([]const u8, "macos-sdk", "Path to MacOSX.sdk for macOS cross-compilation") orelse
+        if (os == .macos and !target.query.isNative()) std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result) else null;
     const desktop = os == .macos or os == .windows or (os == .linux and !target.result.abi.isAndroid());
     const nanoui = b.addModule("nanoui", .{
         .root_source_file = b.path("src/nanoui.zig"),
@@ -55,33 +58,20 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         rt_mod.addOptions("build_options", rt_options);
-        if (!target.query.isNative()) {
-            if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
-                rt_mod.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
-                rt_mod.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
-            }
+        if (macos_sdk) |sdk| {
+            addDarwinSdkPaths(b, rt_mod, sdk);
+            addDarwinSdkPaths(b, nanoui, sdk);
         }
         const rt_lib = b.addLibrary(.{ .linkage = .static, .name = "nanoui-rt", .root_module = rt_mod, .use_llvm = use_llvm });
         rt_lib.use_new_linker = new_linker;
         nanoui.linkLibrary(rt_lib);
-    }
-    if (os == .macos) {
-        // A target other than this Mac's (an older macOS for a release,
-        // `-Dtarget=aarch64-macos.13.0`) gets no SDK from Zig: use Xcode's.
-        if (!target.query.isNative()) {
-            if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
-                nanoui.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
-                nanoui.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
-            }
-        }
         for (frameworks) |f| nanoui.linkFramework(f, .{});
         nanoui.linkSystemLibrary("objc", .{});
     } else if (os == .ios) {
         // Never this machine: the SDK is Xcode's, the device's or the
         // Simulator's (`-Dtarget=aarch64-ios`, `aarch64-ios-simulator`).
         if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
-            nanoui.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
-            nanoui.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+            addDarwinSdkPaths(b, nanoui, sdk);
         }
         for (ios_frameworks) |f| nanoui.linkFramework(f, .{});
         nanoui.linkSystemLibrary("objc", .{});
@@ -177,7 +167,7 @@ pub fn build(b: *std.Build) void {
     // window that carries the caption buttons over WebView2.
     const manifest = if (os == .windows) b.path("examples/windows.manifest") else null;
     for (examples ++ .{"presentation-probe"}) |name| {
-        if ((os == .ios or target.result.abi.isAndroid()) and std.mem.eql(u8, name, "frameless")) continue;
+        if (!desktop and (std.mem.eql(u8, name, "frameless") or std.mem.eql(u8, name, "backdrop"))) continue;
         if (os != .macos and std.mem.eql(u8, name, "presentation-probe")) continue;
         if (os != .ios and std.mem.startsWith(u8, name, "ios-")) continue;
         if (!desktop and (std.mem.eql(u8, name, "page-drag") or std.mem.eql(u8, name, "clipboard"))) continue;
@@ -208,6 +198,8 @@ pub fn build(b: *std.Build) void {
             b.step("ruler", "Build the native ruler example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "frameless"))
             b.step("frameless", "Build the desktop frameless example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "backdrop"))
+            b.step("backdrop", "Build the desktop backdrop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "counter"))
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "clipboard"))
@@ -285,8 +277,8 @@ pub fn build(b: *std.Build) void {
     }
 
     if (!target.result.abi.isAndroid()) {
-        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor", "clipboard" }) |name| {
-            if (!desktop and std.mem.eql(u8, name, "clipboard")) continue;
+        for ([_][]const u8{ "access", "collection-picker", "picker-async", "document-input", "custom-editor", "clipboard", "backdrop" }) |name| {
+            if (!desktop and (std.mem.eql(u8, name, "clipboard") or std.mem.eql(u8, name, "backdrop"))) continue;
             const example_test = b.addTest(.{ .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
                 .target = target,
@@ -297,6 +289,8 @@ pub fn build(b: *std.Build) void {
             test_step.dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "clipboard"))
                 b.step("test-clipboard", "Test the desktop clipboard example offscreen").dependOn(&run_example_test.step);
+            if (std.mem.eql(u8, name, "backdrop"))
+                b.step("test-backdrop", "Test the desktop backdrop example offscreen").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "custom-editor"))
                 b.step("test-custom-editor", "Test the custom editor text services fixture").dependOn(&run_example_test.step);
             if (std.mem.eql(u8, name, "document-input"))
@@ -356,6 +350,7 @@ pub fn build(b: *std.Build) void {
         font_bench.root_module.linkSystemLibrary("dwrite", .{});
         font_bench.root_module.linkSystemLibrary("psapi", .{});
     } else if (os == .macos) {
+        if (macos_sdk) |sdk| addDarwinSdkPaths(b, font_bench.root_module, sdk);
         for (frameworks) |f| font_bench.root_module.linkFramework(f, .{});
         font_bench.root_module.linkSystemLibrary("objc", .{});
     } else if (os == .ios) {
@@ -402,6 +397,11 @@ pub fn build(b: *std.Build) void {
     run_new_feature.setCwd(b.path("."));
     run_new_feature.addPassthruArgs();
     b.step("new-feature", "Scaffold a cross-host App feature (contract, stubs, headless test)").dependOn(&run_new_feature.step);
+}
+
+fn addDarwinSdkPaths(b: *std.Build, module: *std.Build.Module, sdk: []const u8) void {
+    module.addSystemFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+    module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
 }
 
 /// An example as an iOS app: `zig-out/ios/<Name>.app`, and `run-<name>`

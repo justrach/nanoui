@@ -94,7 +94,7 @@ pub fn run(c: *Context, view: View, ts: *text.TextSystem, instances: *std.ArrayL
     // `root_alpha` is the one thing a window's backdrop adds: the root still
     // gets a background, at the tint's alpha, so raising it washes the frame
     // over the material instead of leaving the root empty. At 0 it is left
-    // unset, which is what lets the DWM's material through everywhere.
+    // unset, letting the system material show through.
     if (c.node(0).style.background == null) {
         if (!c.transparent_root) {
             c.node(0).style.background = c.theme.background;

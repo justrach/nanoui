@@ -35,9 +35,9 @@ var scheme_cache: Scheme = .unset;
 var settings_dark: ?bool = null;
 var watchers: ?*Watch = null;
 
-const dark_property = "gtk-application-prefer-dark-theme";
 var chrome_apps: ?*Chrome = null;
-var unforced_preference: ?bool = null;
+// Keep the exact GtkSettings value, including GTK 4.20's default and unsupported.
+var unforced_preference: ?c_int = null;
 var chrome_watch: c_ulong = 0;
 var writing_chrome = false;
 
@@ -83,15 +83,16 @@ fn applyChrome(forced: ?bool) void {
     if (forced == null and unforced_preference == null) return;
     if (!gtk.ready()) return;
     const settings = gtk.api.gtk_settings_get_default() orelse return;
+    const pref = gtk.themePreference();
     const current = gtkPreference(settings);
     writing_chrome = true;
     defer writing_chrome = false;
     if (forced) |next| {
         if (unforced_preference == null) {
             unforced_preference = current;
-            chrome_watch = gtk.api.g_signal_connect_data(settings, "notify::" ++ dark_property, @ptrCast(&onChromePreferenceChanged), null, null, 0);
-        } else if (next == current) return;
-        gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(next)), @as(?*anyopaque, null));
+            chrome_watch = gtk.api.g_signal_connect_data(settings, pref.signal, @ptrCast(&onChromePreferenceChanged), null, null, 0);
+        } else if (pref.value(next) == current) return;
+        gtk.api.g_object_set(settings, pref.name, pref.value(next), @as(?*anyopaque, null));
     } else {
         const previous = unforced_preference orelse return;
         gtk.api.g_signal_handler_disconnect(settings, chrome_watch);
@@ -100,9 +101,9 @@ fn applyChrome(forced: ?bool) void {
         settings_dark = null;
         // Remove our override first. GTK exposes the resolved value, so
         // preserve a prior caller preference if reset changed what we saved.
-        gtk.api.gtk_settings_reset_property(settings, dark_property);
+        gtk.api.gtk_settings_reset_property(settings, pref.name);
         if (gtkPreference(settings) != previous)
-            gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(previous)), @as(?*anyopaque, null));
+            gtk.api.g_object_set(settings, pref.name, previous, @as(?*anyopaque, null));
     }
 }
 
@@ -111,16 +112,16 @@ fn onChromePreferenceChanged(settings: *anyopaque, _: ?*anyopaque, _: ?*anyopaqu
     const forced = commonChrome() orelse return;
     const current = gtkPreference(settings);
     // GTK may deliver another notification for the write inside this handler.
-    if (current == forced) return;
+    if (current == gtk.themePreference().value(forced)) return;
     unforced_preference = current;
     settings_dark = null;
     applyChrome(forced);
 }
 
-fn gtkPreference(settings: *anyopaque) bool {
+fn gtkPreference(settings: *anyopaque) c_int {
     var prefer: c_int = 0;
-    gtk.api.g_object_get(settings, dark_property, &prefer, @as(?*anyopaque, null));
-    return prefer != 0;
+    gtk.api.g_object_get(settings, gtk.themePreference().name, &prefer, @as(?*anyopaque, null));
+    return prefer;
 }
 
 /// Whether the desktop asks for dark colors: `gtk_theme` (`GTK_THEME`), where
@@ -151,7 +152,10 @@ fn readSettings() bool {
     if (!gtk.ready()) return false;
     const settings = gtk.api.gtk_settings_get_default() orelse return false;
     const prefer = unforced_preference orelse gtkPreference(settings);
-    if (prefer) return true;
+    const pref = gtk.themePreference();
+    if (prefer == pref.dark) return true;
+    // A false legacy preference still allows an explicitly dark theme name.
+    if (pref.light != 0 and prefer == pref.light) return false;
     var name: ?[*:0]u8 = null;
     gtk.api.g_object_get(settings, "gtk-theme-name", &name, @as(?*anyopaque, null));
     defer if (name) |n| gtk.api.g_free(n);
@@ -186,6 +190,29 @@ test "GtkSettings are read once and kept" {
     settings_dark = null;
     _ = dark(null);
     try std.testing.expectEqual(before + 2, settings_reads);
+}
+
+test "GtkSettings restores both neutral color schemes after light and dark overrides" {
+    if (!gtk.ready() or !gtk.v4 or gtk.v4api.gtk_check_version(4, 20, 0) != null) return error.SkipZigTest;
+    const settings = gtk.api.gtk_settings_get_default().?;
+    const property = "gtk-interface-color-scheme";
+    const saved = gtkPreference(settings);
+    defer {
+        gtk.api.gtk_settings_reset_property(settings, property);
+        if (gtkPreference(settings) != saved)
+            gtk.api.g_object_set(settings, property, saved, @as(?*anyopaque, null));
+    }
+    var chrome: Chrome = .{};
+    defer chrome.update(false, null);
+    for ([_]c_int{ 0, 1 }) |neutral| {
+        gtk.api.g_object_set(settings, property, neutral, @as(?*anyopaque, null));
+        chrome.update(true, true);
+        try std.testing.expectEqual(@as(c_int, 2), gtkPreference(settings));
+        chrome.update(true, false);
+        try std.testing.expectEqual(@as(c_int, 3), gtkPreference(settings));
+        chrome.update(true, null);
+        try std.testing.expectEqual(neutral, gtkPreference(settings));
+    }
 }
 
 test "GTK_THEME overrides the desktop" {

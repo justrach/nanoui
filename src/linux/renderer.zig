@@ -1,7 +1,9 @@
-//! Renderer selection on Linux: decides between OpenGL (`GtkGLArea`) and the
-//! CPU rasterizer (`GtkDrawingArea`), and sets `GSK_RENDERER=cairo` before GTK
-//! loads when drawing on the CPU unless the caller already set `GSK_RENDERER`.
-//! Formally verified across all 72 combinations in `NanoUI.LinuxStartup`.
+//! Linux native UI uses OpenGL (`GtkGLArea`) or the CPU (`GtkDrawingArea`).
+//! When a native window starts GTK 4, the GSK default is process-wide.
+//! Matching GL avoids Vulkan startup and GL/Vulkan interop on every native
+//! window. Snapshot blur also works with other renderers.
+//! `NanoUI.LinuxStartup` models the 72 inputs to decide and the defaults
+//! requested before GTK initialization. GTK chooses the actual renderer.
 const std = @import("std");
 const builtin = @import("builtin");
 
@@ -108,13 +110,21 @@ pub fn hasHardwareGpu(io: std.Io) bool {
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
-/// Sets `GSK_RENDERER=cairo` and `GDK_DISABLE=gl,vulkan` before GTK initializes
-/// so GTK 4 skips EGL/Vulkan probing and Mesa LLVM loads on CPU-only hosts,
-/// without clobbering any explicit caller setting (`overwrite = 0`).
-pub fn configureGskForCpu() void {
-    if (comptime builtin.os.tag != .linux) return;
-    _ = setenv("GSK_RENDERER", "cairo", 0);
-    _ = setenv("GDK_DISABLE", "gl,vulkan", 0);
+const GskDefaults = struct { renderer: [:0]const u8, disable: [:0]const u8 };
+
+fn gskDefaults(cpu_only: bool, set_gsk_cairo: bool, user_gsk_set: bool) ?GskDefaults {
+    if (user_gsk_set) return null;
+    if (set_gsk_cairo) return .{ .renderer = "cairo", .disable = "gl,vulkan" };
+    if (!cpu_only) return .{ .renderer = "gl", .disable = "vulkan" };
+    return null;
+}
+
+/// Recheck GSK_RENDERER here in case it changed after App.create.
+/// Both defaults leave existing environment values alone.
+pub fn configureGsk(cpu_only: bool, set_gsk_cairo: bool) void {
+    const defaults = gskDefaults(cpu_only, set_gsk_cairo, std.c.getenv("GSK_RENDERER") != null) orelse return;
+    _ = setenv("GSK_RENDERER", defaults.renderer.ptr, 0);
+    _ = setenv("GDK_DISABLE", defaults.disable.ptr, 0);
 }
 
 test "parseEnv maps cpu, gl and auto" {
@@ -167,6 +177,14 @@ test "decide satisfies all 72 Lean model invariants" {
                         if (env == .auto and (!gpu or hint)) try std.testing.expectEqual(Backend.cpu, d.backend);
                         if (user_gsk) try std.testing.expect(!d.set_gsk_cairo);
                         if (d.backend == .gl) try std.testing.expect(!d.set_gsk_cairo);
+                        const defaults = gskDefaults(d.backend == .cpu, d.set_gsk_cairo, user_gsk);
+                        if (user_gsk) {
+                            try std.testing.expect(defaults == null);
+                        } else {
+                            const gl = d.backend == .gl;
+                            try std.testing.expectEqualStrings(if (gl) "gl" else "cairo", defaults.?.renderer);
+                            try std.testing.expectEqualStrings(if (gl) "vulkan" else "gl,vulkan", defaults.?.disable);
+                        }
                     }
                 }
             }

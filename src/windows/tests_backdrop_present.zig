@@ -28,6 +28,49 @@ const Bar = struct {
     }
 };
 
+test "Backdrop: a window created without composition cannot opt in later" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var bar: Bar = .{};
+    const win = try app.newWindow(.{
+        .visible = false,
+        .content = .{ .view = .init(&bar, Bar.view) },
+    });
+    defer win.destroyNow();
+    try testing.expect(win.supportsBackdrop(.none));
+    try testing.expect(!win.supportsBackdrop(.auto));
+    try testing.expect(!win.supportsBackdrop(.blur));
+    win.setBackdrop(.auto, .{});
+    try testing.expect(win.effectiveBackdrop() == .none);
+    try testing.expect(!win.composition);
+}
+
+test "Backdrop: a composition-ready window opened on None keeps the right frame when enabled" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var bar: Bar = .{};
+    for ([_]@import("window.zig").TitleBar{ .default, .hidden }) |title_bar| {
+        const win = try app.newWindow(.{
+            .visible = false,
+            .title_bar = title_bar,
+            .composition_ready = true,
+            .content = .{ .view = .init(&bar, Bar.view) },
+        });
+        defer win.destroyNow();
+        const h = win.hwnd.?;
+        const supported = @import("backdrop.zig").supported(.auto);
+        try testing.expectEqual(supported, win.supportsBackdrop(.auto));
+        try testing.expect(win.effectiveBackdrop() == .none);
+        win.setBackdrop(.auto, .{});
+        const expected: @import("../window_types.zig").Backdrop = if (supported) .mica else .none;
+        try testing.expectEqual(expected, win.effectiveBackdrop());
+        const style: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_STYLE))));
+        try testing.expectEqual(title_bar == .default or !supported, style & w.WS_CAPTION != 0);
+        win.setBackdrop(.none, .{});
+        try testing.expect(win.effectiveBackdrop() == .none);
+    }
+}
+
 test "a material switched off and on leaves the presentation alone" {
     const gpa = testing.allocator;
     const app = try makeApp(gpa);
@@ -39,7 +82,7 @@ test "a material switched off and on leaves the presentation alone" {
         .height = 260,
         .visible = false,
         .title_bar = .hidden,
-        .backdrop = .mica,
+        .backdrop = .auto,
         .content = .{ .view = .init(&bar, Bar.view) },
     }) catch return error.SkipZigTest;
     defer win.destroyNow();
@@ -55,10 +98,14 @@ test "a material switched off and on leaves the presentation alone" {
     //
     // So the presentation is a property of the window and does not move.
     try testing.expect(win.composition);
+    try testing.expect(win.supportsBackdrop(.auto));
+    try testing.expect(!win.supportsBackdrop(.vibrancy));
+    try testing.expectEqual(@import("../window_types.zig").Backdrop.mica, win.effectiveBackdrop());
     const before: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_EXSTYLE))));
     try testing.expect(before & w.WS_EX_NOREDIRECTIONBITMAP != 0);
 
     win.setBackdrop(.none, .{});
+    try testing.expectEqual(@import("../window_types.zig").Backdrop.none, win.effectiveBackdrop());
     const off: u32 = @bitCast(@as(i32, @truncate(w.GetWindowLongPtrW(h, w.GWL_EXSTYLE))));
     try testing.expect(!win.backdrop.isMaterial());
     try testing.expect(win.composition);
@@ -84,12 +131,20 @@ test "a material switched off and on leaves the presentation alone" {
     if (win.surface) |s| {
         try testing.expect(s.ctx.transparent_root);
         try testing.expectApproxEqAbs(@as(f32, 0.7), s.ctx.root_alpha, 0.001);
+        // Auto resolves to the same Mica. Only a new tint needs a frame.
+        try testing.expect(!s.frame_posted);
+        win.setBackdrop(.auto, .{ .opacity = 0.7 });
+        try testing.expect(!s.frame_posted);
+        win.setBackdrop(.mica, .{ .opacity = 0.3 });
+        try testing.expect(s.frame_posted);
     }
     win.setBackdrop(.none, .{});
     loop.runFor(0.05);
     if (win.surface) |s| {
         try testing.expect(s.ctx.transparent_root);
         try testing.expectEqual(@as(f32, 0), s.ctx.root_alpha);
+        win.setBackdrop(.none, .{ .opacity = 0.5 });
+        try testing.expect(!s.frame_posted);
     }
 }
 

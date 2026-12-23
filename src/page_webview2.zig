@@ -453,6 +453,7 @@ pub const Page = struct {
         if (wv.Controller.webView(ctl, &view) < 0) return;
         const v = view orelse return;
         self.webview = v;
+        dock.prepareBackground(self, ctl);
         if (self.queue.dead) return;
 
         if (self.docked) {

@@ -277,9 +277,16 @@ pub fn setBackdrop(win: *Window, b: @import("../window_types.zig").Backdrop, tin
     // without a material its frames are simply cleared opaque instead of
     // transparent, which is what `.none` means. Nothing is released, nothing
     // is remade, and there is no state left to get wrong.
-    win.backdrop = @import("backdrop.zig").effective(b);
+    if (!win.composition) return;
+    const backdrop = @import("backdrop.zig");
+    const previous = win.backdrop;
+    win.backdrop = backdrop.effective(b);
+    const tint_changed = win.backdrop.isMaterial() and win.backdrop_tint.opacity != tint.opacity;
     win.backdrop_tint = tint;
-    applyBackdrop(win);
+    // Tabbed and Mica Alt name the same DWM material.
+    if (backdrop.dwmSystemBackdropType(previous) != backdrop.dwmSystemBackdropType(win.backdrop)) {
+        applyBackdrop(win);
+    } else if (!tint_changed) return;
     // The root's own background follows the material: with one it is the tint
     // over the DWM's layer, without one the theme's. A window that is not
     // presenting through composition has no use for either — its frames are

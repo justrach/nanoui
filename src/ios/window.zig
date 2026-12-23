@@ -121,6 +121,7 @@ pub const Window = struct {
     }
 
     fn realizePage(self: *Window, vc: objc.Object) void {
+        if (self.theme != null) self.applyPageTheme(vc);
         const screen = objc.msg(objc.Object, objc.class("UIScreen"), "mainScreen", .{});
         const host = objc.msg(objc.Object, objc.alloc("UIView"), "initWithFrame:", .{objc.msg(objc.CGRect, screen, "bounds", .{})});
         objc.msg(void, host, "setBackgroundColor:", .{objc.msg(objc.Object, objc.class("UIColor"), "systemBackgroundColor", .{})});
@@ -301,7 +302,15 @@ pub const Window = struct {
     pub fn setOpacity(_: *Window, _: f64) void {}
     /// No system material on a phone; accepted so a shared window
     /// description compiles (`Options.backdrop`).
-    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
+    pub fn setBackdrop(_: *Window, _: window_types.Backdrop, _: window_types.BackdropTint) void {}
+
+    pub fn supportsBackdrop(_: *const Window, b: window_types.Backdrop) bool {
+        return b == .none;
+    }
+
+    pub fn effectiveBackdrop(_: *const Window) window_types.Backdrop {
+        return .none;
+    }
 
     /// The window is the screen.
     pub fn monitorSize(self: *Window) [2]f64 {
@@ -332,6 +341,21 @@ pub const Window = struct {
         if (self.own_scene) return scenes.focused(self);
         if (!self.shown or !self.app.active) return false;
         return self.app.topController() == self.controller;
+    }
+
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        if (@import("../ui/theme.zig").sameChoice(self.theme, theme)) return;
+        self.theme = theme;
+        if (self.surface) |s| {
+            s.theme_override = theme;
+            self.redraw();
+        } else if (self.controller) |vc| self.applyPageTheme(vc);
+    }
+
+    fn applyPageTheme(self: *Window, vc: objc.Object) void {
+        const style: objc.NSInteger = if (self.theme) |t| if (t.dark) 2 else 1 else 0;
+        objc.msg(void, vc, "setOverrideUserInterfaceStyle:", .{style});
+        objc.msg(void, vc, "setNeedsStatusBarAppearanceUpdate", .{});
     }
 
     pub fn redraw(self: *Window) void {
