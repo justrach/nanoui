@@ -463,15 +463,13 @@ pub const Page = struct {
             if (self.queue.dead) return;
             if (self.drop_host) |d| d.setVisible(self.shown);
             _ = wv.Controller.setIsVisible(ctl, if (self.shown) 1 else 0);
-            if (self.queue.dead) return;
-            // Put the buttons above the controller's new child window.
-            const win = self.queue.window;
-            if (win.caption) |*bar| bar.layout(win);
         }
+        if (self.queue.dead) return;
+        // Put the buttons and borders above the controller's new child window.
+        @import("windows/page_edges.zig").raise(self.queue.window);
 
         // WebView2's own settings: the inspectable page keeps its menus and
         // developer tools, as WKWebView's does.
-        if (self.queue.dead) return;
         var settings: ?*Com = null;
         if (wv.WebView.settings(v, &settings) >= 0) if (settings) |s| {
             defer s.release();

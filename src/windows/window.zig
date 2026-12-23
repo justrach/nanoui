@@ -10,6 +10,8 @@ const drop_files = @import("drop_files.zig");
 const iconFrame = @import("icon.zig").iconFrame;
 const chrome = @import("chrome.zig");
 const buttons = @import("caption.zig");
+const page_edges = @import("page_edges.zig");
+const page_dock = @import("../page_webview2_dock.zig");
 const place = @import("window_place.zig");
 
 /// The window message a page's queued messages go out on (`Page.flush`):
@@ -79,6 +81,8 @@ pub const Window = struct {
     auto_caption: bool = false,
     resizable: bool = true,
     caption: ?buttons.Bar = null,
+    /// A page's resize borders, where the window has no frame of its own.
+    edges: ?page_edges.Edges = null,
     on_close: ?Callback = null,
     should_close: ?ShouldClose = null,
     on_resize: ?Callback = null,
@@ -231,6 +235,7 @@ pub const Window = struct {
         }
         if (self.auto_caption and self.page != null)
             buttons.Bar.attach(self) catch |err| std.log.warn("nanoui: no caption buttons ({t}, Win32 error {d})", .{ err, w.GetLastError() });
+        page_edges.Edges.update(self);
         if (!app.flags.hidden and options.visible) self.show();
         return self;
     }
@@ -284,8 +289,12 @@ pub const Window = struct {
             // WM_SETTINGCHANGE was ignored while the window forced a theme.
             if (theme == null) s.system_theme_dark = @import("desktop.zig").isDark();
             self.redraw();
-        } else if (self.hwnd != null) {
-            self.setTitleBarDark(if (theme) |t| t.dark else @import("desktop.zig").isDark());
+        } else {
+            if (self.hwnd != null) self.setTitleBarDark(if (theme) |t| t.dark else @import("desktop.zig").isDark());
+            // Two themes can be as dark and have other colours.
+            if (self.caption) |*bar| bar.paint(self);
+            // Last: the window can close during a call into WebView2.
+            page_dock.refreshBackground(self);
         }
     }
 
@@ -331,6 +340,7 @@ pub const Window = struct {
         if (msg == w.WM_ACTIVATEAPP) self.app.activeChanged(wp != 0);
         if (msg == w.WM_SIZE) show_mod.sized(self, wp);
         if (self.caption) |*bar| bar.changed(self, msg);
+        if (self.edges) |edges| edges.changed(self, msg);
         // A title bar the app draws: the frame's messages (`chrome.zig`).
         if (chrome.chromeless(self)) if (chrome.handle(self, hwnd, msg, wp, lp)) |r| return r;
         // A move or resize ended: the frame is kept (`frame_autosave`).
@@ -393,7 +403,12 @@ pub const Window = struct {
             return 0;
         }
         // A page has no surface to follow the system's appearance: its title bar does here.
-        if (msg == w.WM_SETTINGCHANGE and self.surface == null and self.theme == null) self.setTitleBarDark(@import("desktop.zig").isDark());
+        if (msg == w.WM_SETTINGCHANGE and self.surface == null and self.theme == null) {
+            const was = self.title_bar_dark;
+            self.setTitleBarDark(@import("desktop.zig").isDark());
+            if (self.title_bar_dark != was) page_dock.refreshBackground(self);
+            return w.DefWindowProcW(hwnd, msg, wp, lp);
+        }
         if (self.page) |p| {
             // The window moved or changed size, or the monitor's scale did:
             // the webview covers the client area as it now is.
@@ -441,6 +456,8 @@ pub const Window = struct {
         self.closed = true;
         if (self.caption) |*bar| bar.detach();
         self.caption = null;
+        if (self.edges) |edges| edges.detach();
+        self.edges = null;
         @import("window_timer.zig").close(self);
         // Where it was, for the next window made with its name.
         place.save(self);

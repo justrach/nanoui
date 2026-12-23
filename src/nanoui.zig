@@ -333,6 +333,8 @@ test {
             // How a window with a material presents: its extended style, its
             // clear colour, and what happens when no chain can be made.
             _ = @import("windows/tests_backdrop_present.zig");
+            // A page's resize borders where the window has no system frame.
+            _ = @import("windows/tests_page_edges.zig");
             _ = @import("windows/cursor.zig");
             _ = @import("page_webview2_dock.zig");
             _ = @import("windows/tests_webview2_lifetime.zig");
