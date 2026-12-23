@@ -351,6 +351,9 @@ nanoui loads what each platform has instead of linking it, so every platform
 builds from any machine (iOS from a Mac with Xcode, for its SDK; Android with
 Android's SDK and NDK). On a Mac, `zig build -Dtarget=x86_64-linux-gnu` or
 `-Dtarget=x86_64-windows-gnu` makes a Linux or Windows binary.
+To cross-compile for macOS with a local SDK, run
+`zig build backdrop -Dtarget=aarch64-macos -Dmacos-sdk=/path/to/MacOSX.sdk`.
+Omit `-Dmacos-sdk` to use the SDK selected by Xcode.
 
 | | macOS | iOS | Android | Linux | Windows |
 |---|---|---|---|---|---|
