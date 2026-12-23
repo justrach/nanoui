@@ -120,3 +120,21 @@ test "Backdrop: removing blur preserves an undecorated window's own transparency
     if (gtk.v4) try testing.expect(hasClass(w.gtkwindow.?, "nanoui-transparent"));
     try testing.expect(!hasClass(w.gtkwindow.?, "nanoui-blur"));
 }
+
+test "Backdrop: a view that skips its root's background in an ordinary window is over the theme's" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    const Bare = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            c.transparent_root = true;
+        }
+    };
+    var bare: Bare = .{};
+    const w = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&bare, Bare.view) } });
+    const s = w.surface.?;
+    s.size = .{ .w = 240, .h = 160 };
+    for (0..2) |_| {
+        s.frame();
+        try testing.expectEqual(s.ctx.theme.background, s.shown().clear);
+    }
+}

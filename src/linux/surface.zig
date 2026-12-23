@@ -248,13 +248,19 @@ pub const Surface = struct {
 
     pub fn updateBackground(self: *Surface) void {
         const win = self.window;
-        self.ctx.transparent_root = win.transparent != .none or win.backdrop.isMaterial();
+        self.ctx.transparent_root = self.seeThrough();
         self.ctx.root_alpha = if (win.backdrop.isMaterial()) win.backdrop_tint.opacity else 0;
     }
 
-    /// What the frame is drawn over: nothing, in a transparent window.
-    fn clearColor(self: *Surface) types.Color {
-        return if (self.ctx.transparent_root) .transparent else self.ctx.theme.background;
+    fn seeThrough(self: *const Surface) bool {
+        return self.window.transparent != .none or self.window.backdrop.isMaterial();
+    }
+
+    /// What the frame is drawn over: nothing, in a transparent window. A view
+    /// can also skip its root's background (`Context.transparent_root`) in one
+    /// that isn't.
+    fn clearColor(self: *const Surface) types.Color {
+        return if (self.seeThrough()) .transparent else self.ctx.theme.background;
     }
 
     fn updateCursor(self: *Surface) void {
