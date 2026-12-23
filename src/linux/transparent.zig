@@ -154,13 +154,54 @@ pub fn setBlur(win: *gtk.Widget, on: bool) void {
     const class = "nanoui-blur";
     if (!on) return api4.gtk_widget_remove_css_class(win, class);
     const display = gtk.api.gdk_display_get_default() orelse return;
-    // GTK 4.24 rebuilds the rounded blur mask pixel by pixel and includes
-    // the window shadow in the snapshot. Keep the blur rectangular
-    // without disabling decorations, so GTK still handles edge resizing.
-    addCss(display, &blur_css_added,
-        \\window.nanoui-blur { background: none; box-shadow: none; border-radius: 0; }
-    );
+    // Clear only the fill so GTK keeps the theme's shadow and corner radius.
+    addCss(display, &blur_css_added, "window.nanoui-blur { background: none; }");
     api4.gtk_widget_add_css_class(win, class);
+}
+
+test "Backdrop: GTK 4 blur clears the fill but keeps rounded corners and the window shadow" {
+    const testing = std.testing;
+    const app = try @import("tests_window.zig").makeApp(testing.allocator);
+    defer app.destroy();
+    if (!gtk.v4) return error.SkipZigTest;
+    try testing.expect(load4());
+
+    // Render the shared window CSS offscreen, even on X11 without Wayland blur.
+    const Paint = struct {
+        gtk_widget_get_style_context: *const fn (*gtk.Widget) callconv(.c) *anyopaque,
+        gtk_style_context_add_provider: *const fn (*anyopaque, *anyopaque, c_uint) callconv(.c) void,
+        gtk_render_background: *const fn (*anyopaque, *anyopaque, f64, f64, f64, f64) callconv(.c) void,
+        cairo_create: *const fn (*anyopaque) callconv(.c) *anyopaque,
+        cairo_destroy: *const fn (*anyopaque) callconv(.c) void,
+        cairo_surface_flush: *const fn (*anyopaque) callconv(.c) void,
+    };
+    var paint: Paint = undefined;
+    inline for (@typeInfo(Paint).@"struct".field_names) |name| {
+        @field(paint, name) = @ptrCast(@alignCast(std.c.dlsym(null, name).?));
+    }
+    const win = gtk.v4api.gtk_window_new();
+    defer gtk.v4api.gtk_window_destroy(win);
+    const style = paint.gtk_widget_get_style_context(win);
+    const provider = api4.gtk_css_provider_new();
+    defer gtk.api.g_object_unref(provider);
+    // A sharp four-pixel shadow makes the corner test independent of the desktop theme.
+    const css = "window { background: white; border-radius: 16px; box-shadow: 0 0 0 4px black; }";
+    api4.gtk_css_provider_load_from_data(provider, css.ptr, css.len);
+    paint.gtk_style_context_add_provider(style, provider, css_priority - 1);
+
+    for ([_]bool{ false, true, false }) |blur| {
+        setBlur(win, blur);
+        var pixels: [64][64]u32 = @splat(@splat(0));
+        const surface = gtk.api.cairo_image_surface_create_for_data(@ptrCast(&pixels), 0, 64, 64, 64 * 4);
+        defer gtk.api.cairo_surface_destroy(surface);
+        const cr = paint.cairo_create(surface);
+        defer paint.cairo_destroy(cr);
+        paint.gtk_render_background(style, cr, 8, 8, 48, 48);
+        paint.cairo_surface_flush(surface);
+        try testing.expectEqual(@as(u32, if (blur) 0 else 0xffffffff), pixels[32][32]);
+        try testing.expectEqual(0xff000000, pixels[32][6]); // Shadow outside the left edge.
+        try testing.expectEqual(0, pixels[6][6]); // A square shadow would cover this pixel.
+    }
 }
 
 /// Before the child draws: the window cleared to nothing.

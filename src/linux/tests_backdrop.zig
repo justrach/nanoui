@@ -50,7 +50,7 @@ test "Backdrop: GTK resolves aliases, switches CSS and preserves the root backgr
         s.frame();
         try testing.expectEqual(on, w.effectiveBackdrop().isMaterial());
         try testing.expectEqual(on, hasClass(win, "nanoui-blur"));
-        // The native blur removes only the theme shadow and rounded clip.
+        // Switching materials keeps GTK decorations and edge resizing intact.
         try testing.expect(gtk.api.gtk_window_get_decorated(win) != 0);
         try testing.expect(gtk.api.gtk_window_get_resizable(win) != 0);
         try testing.expectEqual(on, s.ctx.transparent_root);
@@ -65,6 +65,7 @@ test "Backdrop: GTK resolves aliases, switches CSS and preserves the root backgr
 
 test {
     _ = @import("backdrop.zig");
+    _ = @import("transparent.zig");
 }
 
 test "Backdrop: syncing the same material from a GTK view lets the window go idle" {
