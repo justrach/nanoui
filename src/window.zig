@@ -172,7 +172,7 @@ pub const Window = struct {
             const content = objc.msg(objc.Object, nswindow, "contentView", .{});
             objc.msg(void, content, "setWantsLayer:", .{objc.YES});
             if (objc.msg(?objc.Object, content, "layer", .{})) |layer| {
-                objc.msg(void, layer, "setCornerRadius:", .{@as(f64, 12)});
+                objc.msg(void, layer, "setCornerRadius:", .{material.popover_radius});
                 objc.msg(void, layer, "setMasksToBounds:", .{objc.YES});
             }
         }

@@ -424,6 +424,7 @@ test {
     std.testing.refAllDecls(@import("tray.zig").Tray);
     // The window's own: borderless, out of the window cycle, its alpha.
     _ = @import("tests_window.zig");
+    _ = @import("tests_backdrop_mac.zig");
     // Screens, the About panel's options, recent documents.
     _ = @import("screens.zig");
     _ = @import("app_extras.zig");

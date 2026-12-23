@@ -108,6 +108,8 @@ pub const Surface = struct {
     resize_step_at: f64 = 0,
     geometry_changed: bool = false,
     transparent: bool = false,
+    /// The Metal layer has an alpha channel now (`theme_side.updateBackground`).
+    layer_alpha: bool = false,
     after_frame_ctx: ?*anyopaque = null,
     after_frame: ?*const fn (ctx: ?*anyopaque, s: *Surface) bool = null,
     keys_released: ?KeysReleased = null,
@@ -493,7 +495,7 @@ pub const Surface = struct {
         self.renderer.textures = c.textures.items;
         self.renderer.gradients = c.gradients.items;
         self.renderer.before_encode = self.before_encode;
-        const clear = if (c.transparent_root) types.Color.transparent else c.theme.background;
+        const clear = theme_side.clearColor(self);
         self.renderer.setBackdrop(clear);
         const present_at = if (target_in > 0) target_in else if (self.last_present_target > 0) @max(wall_now, self.last_present_target + dur) else wall_now;
         self.renderer.present_at = present_at;

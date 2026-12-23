@@ -9,14 +9,14 @@ const ui = @import("ui/ui.zig");
 const App = @import("app.zig").App;
 const Window = @import("window.zig").Window;
 
-const Page = struct {
-    fn view(_: *Page, c: *ui.Context) void {
+pub const Page = struct {
+    pub fn view(_: *Page, c: *ui.Context) void {
         ui.text(c, "window", .{});
     }
 };
 
 /// An app that runs hidden: no Dock icon, no menus, no focus.
-fn makeApp(gpa: std.mem.Allocator) !*App {
+pub fn makeApp(gpa: std.mem.Allocator) !*App {
     const app = try gpa.create(App);
     app.* = .{
         .gpa = gpa,
@@ -29,7 +29,7 @@ fn makeApp(gpa: std.mem.Allocator) !*App {
     return app;
 }
 
-fn freeApp(app: *App) void {
+pub fn freeApp(app: *App) void {
     while (app.windows.items.len > 0) app.windows.items[app.windows.items.len - 1].close();
     @import("ui/surface_wake.zig").sweep();
     app.windows.deinit(app.gpa);

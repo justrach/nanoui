@@ -41,6 +41,36 @@ test "Backdrop: macOS prefers regular glass, falls back to vibrancy and keeps bl
         try expect(Backdrop.none, resolve(b, .liquid_glass));
 }
 
+/// The corners of a popover's content, and of the material under it.
+pub const popover_radius: objc.CGFloat = 12;
+
+const EdgeInsets = extern struct { top: objc.CGFloat, left: objc.CGFloat, bottom: objc.CGFloat, right: objc.CGFloat };
+
+/// `NSVisualEffectView.maskImage`: a rounded rectangle that stretches by its
+/// middle, drawn at the scale it is shown at. The window's shadow follows it.
+fn popoverMask() objc.Object {
+    const r = popover_radius;
+    var draw = objc.BlockRet(u8, &.{objc.CGRect}, objc.BOOL).init(&mask_ctx, drawMask);
+    const image = objc.msg(objc.Object, objc.class("NSImage"), "imageWithSize:flipped:drawingHandler:", .{
+        objc.CGSize{ .width = 2 * r + 1, .height = 2 * r + 1 }, objc.NO, &draw,
+    });
+    objc.msg(void, image, "setCapInsets:", .{EdgeInsets{ .top = r, .left = r, .bottom = r, .right = r }});
+    // To stretch, not to tile: 0 on Intel, and iOS's 1 on Apple silicon.
+    objc.msg(void, image, "setResizingMode:", .{@as(objc.NSInteger, if (@import("builtin").cpu.arch == .x86_64) 0 else 1)});
+    return image;
+}
+
+/// AppKit keeps the block, and this with it: the drawing needs nothing.
+var mask_ctx: u8 = 0;
+
+fn drawMask(_: *u8, rect: objc.CGRect) objc.BOOL {
+    objc.msg(void, objc.msg(objc.Object, objc.class("NSColor"), "blackColor", .{}), "setFill", .{});
+    objc.msg(void, objc.msg(objc.Object, objc.class("NSBezierPath"), "bezierPathWithRoundedRect:xRadius:yRadius:", .{
+        rect, popover_radius, popover_radius,
+    }), "fill", .{});
+    return objc.YES;
+}
+
 /// The effect view owns the content. Only the original window colour needs
 /// an extra retain until the material is turned off or the window closes.
 pub const Saved = struct {
@@ -102,11 +132,15 @@ pub fn apply(w: *Window, previous: Backdrop) void {
             objc.msg(void, effect, "setStyle:", .{@as(objc.NSInteger, 0)}); // regular
             // macOS 26+: below a system title bar the top edge is an internal
             // seam. Let the titled window clip the glass to its outer corners.
-            if (w.title_bar == .default and objc.msg(objc.NSUInteger, win, "styleMask", .{}) & 1 != 0)
+            if (w.title_bar == .popover)
+                objc.msg(void, effect, "setCornerRadius:", .{popover_radius})
+            else if (w.title_bar == .default and objc.msg(objc.NSUInteger, win, "styleMask", .{}) & 1 != 0)
                 objc.msg(void, effect, "setCornerRadius:", .{@as(objc.CGFloat, 0)});
         } else {
             objc.msg(void, effect, "setBlendingMode:", .{@as(objc.NSInteger, 0)}); // behindWindow
             objc.msg(void, effect, "setMaterial:", .{@as(objc.NSInteger, 21)}); // underWindowBackground
+            // A popover's window has no frame of its own to clip the material.
+            if (w.title_bar == .popover) objc.msg(void, effect, "setMaskImage:", .{popoverMask()});
         }
         objc.msg(void, win, "setContentView:", .{effect});
     }
