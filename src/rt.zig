@@ -74,6 +74,9 @@ const minimal = struct {
 };
 
 pub fn createFromMinimal(min: std.process.Init.Minimal, options: nanoui.AppOptions) !*nanoui.App {
+    // One app at a time: a second would take these from the first.
+    // (`App.destroy` gives them back on macOS only.)
+    if (comptime desktop) if (minimal.end != null) return error.AppExists;
     const gpa = gpaInit();
     errdefer gpaDeinit();
     minimal.arena = .init(std.heap.page_allocator);
@@ -104,9 +107,10 @@ pub fn endMinimal() void {
     end();
 }
 
-/// The allocator that comes with `nanoui.Init`: in a macOS app the runtime
-/// library's, whose reports of leaks and misuse have stack traces
-/// (`nanoui.std_options` leaves those out of the app).
+/// The allocator that comes with `nanoui.Init`: libc's in release builds.
+/// Elsewhere it finds leaks and misuse, and a macOS app has the runtime
+/// library's, whose reports have stack traces (`nanoui.std_options` leaves
+/// those out of the app).
 fn gpaInit() std.mem.Allocator {
     if (comptime !safe_mode) return std.heap.c_allocator;
     if (comptime enabled) {

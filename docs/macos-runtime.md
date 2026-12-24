@@ -7,9 +7,11 @@ signal handlers during creation. Zig's process startup options still
 control any handler installed before `main`.
 
 `nanoui.Init` is Zig's minimal process input on macOS. `App.create` makes
-what else an app needs of a `std.process.Init`: `app.gpa`, the runtime
-library's allocator, and `app.io`, a `std.Io.Threaded` compiled with the
-app.
+what else an app needs of a `std.process.Init`: `app.gpa` (in debug and
+safe builds the runtime library's, which reports leaks) and `app.io`, a
+`std.Io.Threaded` compiled with the app. That one logs, so an app that sets
+`std_options_debug_threaded_io` to null needs its own `std.Options.logFn`;
+`nanoui.std_options_debug_threaded_io` is never null.
 
 ## What the app and the runtime share
 

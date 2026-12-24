@@ -152,6 +152,7 @@ fn callErrors(app: *nano.App) !void {
         \\</script>
         }},
     } } });
+    errdefer w.close(); // Before `titles` goes.
     if (!waitFor(&titles, Titles.heard)) return error.PageNeverAnswered;
     const said = titles.said[0..titles.len.?];
     if (!std.mem.eql(u8, said, "Titles.set: RuntimeStateEmptyTitle")) {
@@ -201,6 +202,7 @@ fn downloads(app: *nano.App, dir: std.Io.Dir, path: []const u8) !void {
         \\</script>
         }},
     } } });
+    errdefer w.close(); // Before `saved` goes.
     if (!waitFor(&saved, Export.settled)) return error.DownloadNeverEnded;
     if (saved.status.? != .finished) return error.DownloadFailed;
     var entries = dir.iterate();
