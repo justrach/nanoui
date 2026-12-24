@@ -14,11 +14,22 @@ const hooks = @import("ui/context_hooks.zig");
 pub const desktop = builtin.os.tag == .macos;
 pub const enabled = desktop and !@import("build_options").in_rt and !builtin.is_test;
 
+/// The `Io` for nanoui's own work with an app's files, given the app's
+/// (`App.io`). The runtime library needs one of its own: errors are numbered
+/// apart in the app and here, so what the app's `Io` returns is another
+/// error in this copy, and std's own code, which switches on them, goes
+/// astray (`Dir.deleteTree` left the folder it was to delete).
+pub fn ownIo(app_io: std.Io) std.Io {
+    if (comptime desktop and @import("build_options").in_rt) return std.Io.Threaded.global_single_threaded.io();
+    return app_io;
+}
+
 comptime {
     if (desktop and @import("build_options").in_rt) {
         @export(&nanoui_rt_panic, .{ .name = "nanoui_rt_panic" });
         @export(&nanoui_rt_app_create, .{ .name = "nanoui_rt_app_create" });
-        @export(&nanoui_rt_app_create_minimal, .{ .name = "nanoui_rt_app_create_minimal" });
+        @export(&nanoui_rt_gpa, .{ .name = "nanoui_rt_gpa" });
+        @export(&nanoui_rt_gpa_deinit, .{ .name = "nanoui_rt_gpa_deinit" });
         @export(&nanoui_rt_app_destroy, .{ .name = "nanoui_rt_app_destroy" });
         @export(&nanoui_rt_app_new_window, .{ .name = "nanoui_rt_app_new_window" });
         @export(&nanoui_rt_app_run, .{ .name = "nanoui_rt_app_run" });
@@ -40,33 +51,97 @@ comptime {
     }
 }
 
-var rt_safe_alloc: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
-var rt_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-var rt_threaded: std.Io.Threaded = undefined;
-var rt_env_map: std.process.Environ.Map = undefined;
-var rt_minimal_active: bool = false;
+const safe_mode = builtin.mode == .debug or builtin.mode == .safe;
+var safe_alloc: std.heap.SafeAllocator = undefined;
+
+/// What `nanoui.Init` leaves for `App.create` to make. A macOS app makes it
+/// in its own copy, not the runtime library's: the app uses `App.io`, and
+/// has to know its errors (`ownIo`).
+const minimal = struct {
+    var arena: std.heap.ArenaAllocator = undefined;
+    var threaded: std.Io.Threaded = undefined;
+    var environ_map: std.process.Environ.Map = undefined;
+    /// `deinit` once an app holds these. A pointer, so that an app which
+    /// never asked for them isn't compiled with them.
+    var end: ?*const fn () void = null;
+
+    fn deinit() void {
+        environ_map.deinit();
+        threaded.deinit();
+        arena.deinit();
+        gpaDeinit();
+    }
+};
 
 pub fn createFromMinimal(min: std.process.Init.Minimal, options: nanoui.AppOptions) !*nanoui.App {
-    const gpa = switch (builtin.mode) {
-        .debug, .safe => rt_safe_alloc.allocator(),
-        .fast, .small => std.heap.c_allocator,
-    };
-    rt_arena = .init(std.heap.page_allocator);
-    rt_threaded = .init(gpa, .{
+    // One app at a time: a second would take these from the first.
+    // (`App.destroy` gives them back on macOS only.)
+    if (comptime desktop) if (minimal.end != null) return error.AppExists;
+    const gpa = gpaInit();
+    errdefer gpaDeinit();
+    minimal.arena = .init(std.heap.page_allocator);
+    errdefer minimal.arena.deinit();
+    minimal.threaded = .init(gpa, .{
         .argv0 = .init(min.args),
         .environ = min.environ,
     });
-    rt_env_map = try std.process.Environ.createMap(min.environ, gpa);
-    const preopens = try std.process.Preopens.init(rt_arena.allocator());
-    rt_minimal_active = true;
-    return nanoui.App.createImpl(.{
+    errdefer minimal.threaded.deinit();
+    minimal.environ_map = try std.process.Environ.createMap(min.environ, gpa);
+    errdefer minimal.environ_map.deinit();
+    const app = try nanoui.App.create(std.process.Init{
         .minimal = min,
-        .arena = &rt_arena,
+        .arena = &minimal.arena,
         .gpa = gpa,
-        .io = rt_threaded.io(),
-        .environ_map = &rt_env_map,
-        .preopens = preopens,
+        .io = minimal.threaded.io(),
+        .environ_map = &minimal.environ_map,
+        .preopens = try std.process.Preopens.init(minimal.arena.allocator()),
     }, options);
+    minimal.end = &minimal.deinit;
+    return app;
+}
+
+/// Frees what `createFromMinimal` made, if it did. After the app.
+pub fn endMinimal() void {
+    const end = minimal.end orelse return;
+    minimal.end = null;
+    end();
+}
+
+/// The allocator that comes with `nanoui.Init`: libc's in release builds.
+/// Elsewhere it finds leaks and misuse, and a macOS app has the runtime
+/// library's, whose reports have stack traces (`nanoui.std_options` leaves
+/// those out of the app).
+fn gpaInit() std.mem.Allocator {
+    if (comptime !safe_mode) return std.heap.c_allocator;
+    if (comptime enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_gpa(out: *std.mem.Allocator) callconv(.c) void;
+        };
+        var gpa: std.mem.Allocator = undefined;
+        Ext.nanoui_rt_gpa(&gpa);
+        return gpa;
+    }
+    safe_alloc = .init(std.heap.page_allocator, .{});
+    return safe_alloc.allocator();
+}
+
+fn gpaDeinit() void {
+    if (comptime !safe_mode) return;
+    if (comptime enabled) {
+        const Ext = struct {
+            extern fn nanoui_rt_gpa_deinit() callconv(.c) void;
+        };
+        return Ext.nanoui_rt_gpa_deinit();
+    }
+    _ = safe_alloc.deinit();
+}
+
+fn nanoui_rt_gpa(out: *std.mem.Allocator) callconv(.c) void {
+    out.* = gpaInit();
+}
+
+fn nanoui_rt_gpa_deinit() callconv(.c) void {
+    gpaDeinit();
 }
 
 fn nanoui_rt_panic(ptr: [*]const u8, len: usize, addr: usize, has_addr: u8) callconv(.c) noreturn {
@@ -104,21 +179,8 @@ fn nanoui_rt_app_create(init_ptr: *const std.process.Init, opts_ptr: *const nano
     return 0;
 }
 
-fn nanoui_rt_app_create_minimal(min_ptr: *const std.process.Init.Minimal, opts_ptr: *const nanoui.AppOptions, out: **nanoui.App) callconv(.c) u8 {
-    installSignalHandlers(opts_ptr.*);
-    out.* = createFromMinimal(min_ptr.*, opts_ptr.*) catch return 1;
-    return 0;
-}
-
 fn nanoui_rt_app_destroy(app: *nanoui.App) callconv(.c) void {
     app.destroyImpl();
-    if (rt_minimal_active) {
-        rt_minimal_active = false;
-        rt_env_map.deinit();
-        rt_threaded.deinit();
-        rt_arena.deinit();
-        if (builtin.mode == .debug or builtin.mode == .safe) _ = rt_safe_alloc.deinit();
-    }
 }
 
 fn nanoui_rt_app_new_window(app: *nanoui.App, opts_ptr: *const nanoui.WindowOptions, out: **nanoui.Window) callconv(.c) u8 {

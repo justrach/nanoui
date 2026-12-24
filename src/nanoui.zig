@@ -203,14 +203,15 @@ pub const version = @import("build_options").version;
 
 /// Minimal process entry (`main(init: nanoui.Init)`), with `panic` and
 /// `std_options` delegated to `libnanoui-rt.a` so rebuilds after an edit
-/// skip recompiling `std.Io.Threaded` and DWARF unwinding in the app's unit.
+/// skip recompiling DWARF unwinding in the app's unit. `App.create` makes
+/// the rest of a `std.process.Init`: the app's `gpa` and `io`.
 pub const Init = if (@import("rt.zig").desktop) std.process.Init.Minimal else std.process.Init;
 pub const std_options: std.Options = .{
     .enable_segfault_handler = !@import("rt.zig").enabled and std.debug.default_enable_segfault_handler,
     .allow_stack_tracing = !@import("rt.zig").enabled,
     .unexpected_error_tracing = !@import("rt.zig").enabled,
 };
-pub const std_options_debug_threaded_io: ?*std.Io.Threaded = if (@import("rt.zig").enabled) null else std.Io.Threaded.global_single_threaded;
+pub const std_options_debug_threaded_io: ?*std.Io.Threaded = std.Io.Threaded.global_single_threaded;
 pub const panic = if (@import("rt.zig").enabled) std.debug.FullPanic(rtPanic) else std.debug.FullPanic(std.debug.defaultPanic);
 
 fn rtPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
@@ -411,6 +412,8 @@ test {
         // Its headers where one load replaces another, in WebKitGTK's own order.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_request.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
+        // `requestIdleCallback`, which the bridge supplies.
+        if (builtin.os.tag == .linux) _ = @import("tests_page_idle.zig");
         return;
     }
     // Analyze every declaration, used by an example or not.
@@ -451,6 +454,8 @@ test {
     _ = @import("tests_page_download.zig");
     // Composed page navigation policy and trusted IPC provenance.
     _ = @import("tests_page_nav_policy.zig");
+    // `requestIdleCallback`, which the bridge supplies.
+    _ = @import("tests_page_idle.zig");
 }
 
 test {

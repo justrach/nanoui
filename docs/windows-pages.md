@@ -43,7 +43,9 @@ table — the same table, the same `/nanoui.js`. Both origins are
 
 The bridge is one file for both (`src/bridge.js`): it posts through
 `chrome.webview.postMessage` when the page has it, and through
-`window.webkit.messageHandlers` otherwise.
+`window.webkit.messageHandlers` otherwise. The `requestIdleCallback` it
+supplies to WebKit ([linux-pages.md](linux-pages.md)) is left out here:
+WebView2 has its own.
 
 ## Switching between pages
 

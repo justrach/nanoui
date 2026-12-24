@@ -49,18 +49,21 @@ pub const Wake = struct {
 
 /// The surfaces made and not yet freed, newest first. All on the main
 /// thread, as the ticks and wakes that look in it.
-var open: ?*Surface = null;
-var last_id: usize = 0;
+const Open = struct { first: ?*Surface = null, last_id: usize = 0 };
+/// An app's own calls (`Window.redraw`) look here for a surface the runtime
+/// library made: one list for both.
+const open = @import("../rt_state.zig").Shared(Open, "surfaces", .{}).get;
 
 pub fn register(s: *Surface) void {
-    last_id += 1;
-    s.wake.id = last_id;
-    s.wake.next = open;
-    open = s;
+    const list = open();
+    list.last_id += 1;
+    s.wake.id = list.last_id;
+    s.wake.next = list.first;
+    list.first = s;
 }
 
 pub fn unregister(s: *Surface) void {
-    var link = &open;
+    var link = &open().first;
     while (link.*) |o| : (link = &o.wake.next) if (o == s) {
         link.* = s.wake.next;
         return;
@@ -81,7 +84,7 @@ pub fn token(s: *const Surface) ?*anyopaque {
 /// The surface a queued `token` names, if it hasn't been freed.
 pub fn find(ptr: ?*anyopaque) ?*Surface {
     const id = @intFromPtr(ptr);
-    var it = open;
+    var it = open().first;
     while (it) |s| : (it = s.wake.next) if (s.wake.id == id) return s;
     return null;
 }
@@ -89,7 +92,7 @@ pub fn find(ptr: ?*anyopaque) ?*Surface {
 /// Frees the surfaces closed while ticks or wakes were still queued for
 /// them, which won't run now that the app has stopped (`App.destroy`).
 pub fn sweep() void {
-    var it = open;
+    var it = open().first;
     while (it) |s| {
         it = s.wake.next;
         if (s.torn_down) free(s);

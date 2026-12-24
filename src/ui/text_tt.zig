@@ -178,15 +178,15 @@ pub const TextSystem = struct {
 
     /// Fonts came or went (`ui.registerFontFace`): what was shaped goes.
     pub fn syncFonts(self: *TextSystem) void {
-        if (self.fonts_seen == registry.generation) return;
-        self.fonts_seen = registry.generation;
+        if (self.fonts_seen == registry.generation()) return;
+        self.fonts_seen = registry.generation();
         self.dropCaches();
         self.db.dropBrought();
     }
 
     /// Whether every font brought so far is in what this measures with.
     pub fn fontsCurrent(self: *const TextSystem) bool {
-        return self.fonts_seen == registry.generation;
+        return self.fonts_seen == registry.generation();
     }
 
     /// Whether a name of a family list would find a font: brought, or installed.

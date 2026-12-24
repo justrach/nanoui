@@ -207,10 +207,10 @@ pub const TextSystem = struct {
     /// Fonts came or went (`ui.registerFontFace`): family stacks and shaped runs
     /// go, while `run_fonts`, `tables`, `installed` and `atlas` stay warm.
     pub fn syncFonts(self: *TextSystem) void {
-        if (self.fonts_seen == registry.generation) return;
-        self.fonts_seen = registry.generation;
+        if (self.fonts_seen == registry.generation()) return;
+        self.fonts_seen = registry.generation();
         if (self.run_fonts.items.len > 4096) return self.dropCaches();
-        if (registry.only_scoped_at) {
+        if (registry.onlyScopedAt()) {
             self.evictScopedFonts();
             return;
         }
@@ -254,7 +254,7 @@ pub const TextSystem = struct {
 
     /// Whether every font brought so far is in what this measures with.
     pub fn fontsCurrent(self: *const TextSystem) bool {
-        return self.fonts_seen == registry.generation;
+        return self.fonts_seen == registry.generation();
     }
 
     /// Whether a name of a family list would find a font: brought, or installed.

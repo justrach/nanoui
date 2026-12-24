@@ -59,18 +59,25 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
         pub const Service = struct {
             name: []const u8,
             ctx: *anyopaque,
-            dispatch: *const fn (ctx: *anyopaque, call: *Call, method: []const u8, args: []const std.json.Value, out: *std.Io.Writer) anyerror!void,
+            /// Calls `method` and writes what it returns. Null when that
+            /// went well, and otherwise the error's name: in a macOS app
+            /// the caller is the runtime library (`rt.zig`), where the same
+            /// error has another number, so no error may cross here.
+            dispatch: *const fn (ctx: *anyopaque, call: *Call, method: []const u8, args: []const std.json.Value, out: *std.Io.Writer) ?[]const u8,
             client: tsgen.Service,
         };
 
         pub fn service(comptime T: type, ptr: *T) Service {
             const Impl = struct {
-                fn dispatch(ctx: *anyopaque, call: *Call, method: []const u8, args: []const std.json.Value, out: *std.Io.Writer) anyerror!void {
+                fn dispatch(ctx: *anyopaque, call: *Call, method: []const u8, args: []const std.json.Value, out: *std.Io.Writer) ?[]const u8 {
                     const self: *T = @ptrCast(@alignCast(ctx));
                     inline for (comptime tsgen.methodNames(T)) |name| {
-                        if (std.mem.eql(u8, method, name)) return invoke(T, name, self, call, args, out);
+                        if (std.mem.eql(u8, method, name)) {
+                            invoke(T, name, self, call, args, out) catch |err| return @errorName(err);
+                            return null;
+                        }
                     }
-                    return error.UnknownMethod;
+                    return "UnknownMethod";
                 }
             };
             return .{ .name = tsgen.shortName(T), .ctx = ptr, .dispatch = Impl.dispatch, .client = comptime tsgen.service(T) };
@@ -98,7 +105,8 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
             if (args.len > next) return error.TooManyArguments;
             const result = @call(.auto, func, tuple);
             const value = if (@typeInfo(@TypeOf(result)) == .error_union) try result else result;
-            try writeJson(value, out);
+            // `out` is the caller's, and so is the number of its one error.
+            writeJson(value, out) catch return error.WriteFailed;
         }
 
         pub fn writeJson(value: anytype, out: *std.Io.Writer) !void {
@@ -225,15 +233,16 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
                 const answer = is_main_frame or policy == null;
                 var call: Call = .{ .arena = a, .window = window, .page = @ptrCast(page), .label = page.queue.options.label, .url = url };
                 // Refused by the page's policy: the error reply, and no service sees it.
-                (if (allowed) callMethod(app, &call, env.m, env.a, &aw.writer) else error.CallerNotAllowed) catch |err| {
+                const failed: ?[]const u8 = if (allowed) callMethod(app, &call, env.m, env.a, &aw.writer) else "CallerNotAllowed";
+                if (failed) |name| {
                     aw.shrinkRetainingCapacity(mark);
                     aw.writer.writeAll("\"ok\":false,\"e\":") catch return;
-                    const text = std.fmt.allocPrint(a, "{s}: {s}", .{ env.m, @errorName(err) }) catch return;
+                    const text = std.fmt.allocPrint(a, "{s}: {s}", .{ env.m, name }) catch return;
                     std.json.Stringify.encodeJsonString(text, .{}, &aw.writer) catch return;
                     aw.writer.writeByte('}') catch return;
                     if (answer) page.enqueue(aw.written(), false);
                     return;
-                };
+                }
                 aw.writer.writeByte('}') catch return;
                 if (answer) page.enqueue(aw.written(), false);
             } else if (std.mem.eql(u8, env.t, "dom-ready")) {
@@ -255,11 +264,12 @@ pub fn ipc(comptime Window: type, comptime App: type) type {
             }
         }
 
-        fn callMethod(app: *App, call: *Call, method: []const u8, args: []const std.json.Value, out: *std.Io.Writer) !void {
-            const dot = std.mem.indexOfScalar(u8, method, '.') orelse return error.UnknownMethod;
-            const svc = app.services.get(method[0..dot]) orelse return error.UnknownService;
-            try out.writeAll("\"ok\":true,\"v\":");
-            try svc.dispatch(svc.ctx, call, method[dot + 1 ..], args, out);
+        /// Null, or the name of what went wrong (`Service.dispatch`).
+        fn callMethod(app: *App, call: *Call, method: []const u8, args: []const std.json.Value, out: *std.Io.Writer) ?[]const u8 {
+            const dot = std.mem.indexOfScalar(u8, method, '.') orelse return "UnknownMethod";
+            const svc = app.services.get(method[0..dot]) orelse return "UnknownService";
+            out.writeAll("\"ok\":true,\"v\":") catch return "WriteFailed";
+            return svc.dispatch(svc.ctx, call, method[dot + 1 ..], args, out);
         }
     };
 }
