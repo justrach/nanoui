@@ -14,6 +14,16 @@ const hooks = @import("ui/context_hooks.zig");
 pub const desktop = builtin.os.tag == .macos;
 pub const enabled = desktop and !@import("build_options").in_rt and !builtin.is_test;
 
+/// The `Io` for nanoui's own work with an app's files, given the app's
+/// (`App.io`). The runtime library needs one of its own: errors are numbered
+/// apart in the app and here, so what the app's `Io` returns is another
+/// error in this copy, and std's own code, which switches on them, goes
+/// astray (`Dir.deleteTree` left the folder it was to delete).
+pub fn ownIo(app_io: std.Io) std.Io {
+    if (comptime desktop and @import("build_options").in_rt) return std.Io.Threaded.global_single_threaded.io();
+    return app_io;
+}
+
 comptime {
     if (desktop and @import("build_options").in_rt) {
         @export(&nanoui_rt_panic, .{ .name = "nanoui_rt_panic" });

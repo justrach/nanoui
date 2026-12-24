@@ -386,14 +386,15 @@ pub const App = struct {
     }
 
     fn writeClient(self: *App, dir_path: []const u8) !void {
+        const io = @import("rt.zig").ownIo(self.io);
         const cwd = std.Io.Dir.cwd();
-        try cwd.createDirPath(self.io, dir_path);
-        var dir = try cwd.openDir(self.io, dir_path, .{});
-        defer dir.close(self.io);
+        try cwd.createDirPath(io, dir_path);
+        var dir = try cwd.openDir(io, dir_path, .{});
+        defer dir.close(io);
         const dts = try self.clientDts(self.gpa);
         defer self.gpa.free(dts);
-        try dir.writeFile(self.io, .{ .sub_path = "nanoui.d.ts", .data = dts });
-        try dir.writeFile(self.io, .{ .sub_path = "nanoui.js", .data = try self.clientJs() });
+        try dir.writeFile(io, .{ .sub_path = "nanoui.d.ts", .data = dts });
+        try dir.writeFile(io, .{ .sub_path = "nanoui.js", .data = try self.clientJs() });
         std.log.info("nanoui: wrote {s}/nanoui.js and nanoui.d.ts", .{dir_path});
     }
 

@@ -7,6 +7,7 @@ const objc = @import("objc.zig");
 const window_types = @import("window_types.zig");
 const Page = @import("page_webkit.zig").Page;
 const Staging = @import("page_download_staging.zig").Staging;
+const ownIo = @import("rt.zig").ownIo;
 
 const wk_policy_cancel: objc.NSInteger = 0;
 const wk_policy_download: objc.NSInteger = 2;
@@ -261,7 +262,7 @@ fn dlDidFinish(self_obj: objc.Object, _: objc.SEL, _: objc.Object) callconv(.c) 
     p.enterDownload();
     defer p.leaveDownload();
     const stage = item.staging orelse return settle(item, .failed, "No download destination");
-    stage.install(p.queue.window.app.io, item.chosen_path.?) catch {
+    stage.install(ownIo(p.queue.window.app.io), item.chosen_path.?) catch {
         return settle(item, .failed, "Could not replace the download destination");
     };
     settle(item, .finished, "");
@@ -316,7 +317,7 @@ fn resolveById(id: u64, path_opt: ?[]const u8) void {
     defer pool.pop();
     item.chosen_path = p.queue.gpa.dupe(u8, raw_path) catch
         return rejectDestination(item, h, .failed, "Out of memory");
-    const io = p.queue.window.app.io;
+    const io = ownIo(p.queue.window.app.io);
     item.staging = Staging.create(p.queue.gpa, io, raw_path) catch
         return rejectDestination(item, h, .failed, "Could not prepare the download destination");
     const nsurl = objc.msg(?objc.Object, objc.class("NSURL"), "fileURLWithPath:isDirectory:", .{
@@ -334,7 +335,7 @@ fn settle(item: *Item, status: window_types.PageDownloadStatus, err_msg: []const
     const gpa = p.queue.gpa;
     p.downloads.remove(item);
     item.detachDelegate();
-    if (item.staging) |stage| stage.deinit(gpa, p.queue.window.app.io);
+    if (item.staging) |stage| stage.deinit(gpa, ownIo(p.queue.window.app.io));
 
     if (p.queue.options.download) |dl_opts| {
         if (dl_opts.on_complete) |cb| {
