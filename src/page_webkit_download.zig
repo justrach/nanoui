@@ -22,8 +22,11 @@ const DestinationBlock = extern struct {
 extern "c" fn _Block_copy(aBlock: *const anyopaque) *const anyopaque;
 extern "c" fn _Block_release(aBlock: *const anyopaque) void;
 
-var next_pending_id: u64 = 0;
-var pending_head: ?*Item = null;
+const Pending = struct { head: ?*Item = null, last_id: u64 = 0 };
+/// Downloads waiting for the app to say where they go. A docked page's are
+/// listed by the app, and the runtime library takes them out as the window
+/// closes: one list for both.
+const pending = @import("rt_state.zig").Shared(Pending, "page_downloads", .{}).get;
 
 /// Tracks active downloads owned by a single `Page` so closing the page can
 /// cancel every pending prompt or in-flight `WKDownload` deterministically.
@@ -363,19 +366,21 @@ fn callDestBlock(block_ptr: *const anyopaque, url: ?objc.Object) void {
 }
 
 fn linkPending(item: *Item) void {
-    next_pending_id += 1;
-    item.pending_id = next_pending_id;
-    item.next_pending = pending_head;
-    pending_head = item;
+    const list = pending();
+    list.last_id += 1;
+    item.pending_id = list.last_id;
+    item.next_pending = list.head;
+    list.head = item;
 }
 
 fn takePendingById(id: u64) ?*Item {
     if (id == 0) return null;
+    const list = pending();
     var prev: ?*Item = null;
-    var cur = pending_head;
+    var cur = list.head;
     while (cur) |it| {
         if (it.pending_id == id) {
-            if (prev) |pr| pr.next_pending = it.next_pending else pending_head = it.next_pending;
+            if (prev) |pr| pr.next_pending = it.next_pending else list.head = it.next_pending;
             it.next_pending = null;
             it.pending_id = 0;
             return it;

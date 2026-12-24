@@ -14,23 +14,39 @@ const std = @import("std");
 const portable = @import("text.zig").portable;
 const sfnt = @import("tt/sfnt.zig");
 
-pub var fonts: [64][]const u8 = undefined;
-pub var count: usize = 0;
+const State = struct {
+    fonts: [64][]const u8 = @splat(""),
+    count: usize = 0,
+    /// The faces brought so far.
+    faces: std.ArrayList(*Face) = .empty,
+    faces_gpa: ?std.mem.Allocator = null,
+    serial: u64 = 0,
+    generation: u64 = 0,
+    unscoped_generation: u64 = 0,
+    only_scoped_at: bool = true,
+    decoded_cache: [32]DecodedEntry = @splat(.{}),
+    decoded_hand: usize = 0,
+};
+/// Touched on the main thread only. An app brings fonts, and the runtime
+/// library's windows draw with them: one registry for both.
+const state = @import("../rt_state.zig").Shared(State, "fonts", .{}).get;
 
 /// Registers the font file `bytes` (kept by the caller: an `@embedFile`).
 /// False if it can't be read or too many are registered. Register fonts
 /// before the windows that use them.
 pub fn register(bytes: []const u8) bool {
-    if (count == fonts.len) return false;
+    const s = state();
+    if (s.count == s.fonts.len) return false;
     if (!portable and !@import("fonts.zig").registerData(bytes)) return false;
-    fonts[count] = bytes;
-    count += 1;
-    unscoped_generation += 1;
+    s.fonts[s.count] = bytes;
+    s.count += 1;
+    s.unscoped_generation += 1;
     return true;
 }
 
 pub fn registered() []const []const u8 {
-    return fonts[0..count];
+    const s = state();
+    return s.fonts[0..s.count];
 }
 
 /// What `registerFontFace` is told of a face.
@@ -95,16 +111,20 @@ pub fn rangesCoverPrintableAscii(ranges: []const [2]u21) bool {
 
 pub const RegisterError = sfnt.Error;
 
-/// The faces brought so far. Touched on the main thread only.
-var faces: std.ArrayList(*Face) = .empty;
-var faces_gpa: ?std.mem.Allocator = null;
-var serial: u64 = 0;
 /// Bumped when faces come or go: text systems drop what they shaped.
-pub var generation: u64 = 0;
+pub fn generation() u64 {
+    return state().generation;
+}
+
 /// Bumped when unscoped fonts (`register` or non-`@` `registerFace`) change.
-pub var unscoped_generation: u64 = 0;
+pub fn unscopedGeneration() u64 {
+    return state().unscoped_generation;
+}
+
 /// True while every registered `@font-face` family contains `'@'` (page-scoped web fonts).
-pub var only_scoped_at: bool = true;
+pub fn onlyScopedAt() bool {
+    return state().only_scoped_at;
+}
 
 const DecodedEntry = struct {
     h1: u64 = 0,
@@ -115,9 +135,6 @@ const DecodedEntry = struct {
     complex_ascii: bool = false,
 };
 
-var decoded_cache: [32]DecodedEntry = @splat(.{});
-var decoded_hand: usize = 0;
-
 const DecodedResult = struct {
     bytes: []const u8,
     native: ?*anyopaque,
@@ -127,7 +144,8 @@ const DecodedResult = struct {
 fn decodeCached(gpa: std.mem.Allocator, raw: []const u8) RegisterError!DecodedResult {
     const h1 = std.hash.Wyhash.hash(0, raw);
     const h2 = std.hash.Wyhash.hash(0x9e3779b97f4a7c15, raw);
-    for (decoded_cache) |e| {
+    const s = state();
+    for (s.decoded_cache) |e| {
         if (e.raw_len == raw.len and e.h1 == h1 and e.h2 == h2 and e.sfnt.len > 0) {
             const bytes = try gpa.dupe(u8, e.sfnt);
             const native: ?*anyopaque = if (!portable) (if (e.native) |n| @import("text_stack_mac.zig").retain(n) else null) else null;
@@ -143,8 +161,8 @@ fn decodeCached(gpa: std.mem.Allocator, raw: []const u8) RegisterError!DecodedRe
     errdefer if (!portable) if (native) |n| @import("text_stack_mac.zig").forget(n);
     const complex_ascii = sfnt.hasUnshieldedMultiLigature(bytes);
     if (std.heap.page_allocator.dupe(u8, bytes)) |cached_bytes| {
-        const slot = &decoded_cache[decoded_hand];
-        decoded_hand = (decoded_hand + 1) & 31;
+        const slot = &s.decoded_cache[s.decoded_hand];
+        s.decoded_hand = (s.decoded_hand + 1) & 31;
         if (slot.sfnt.len > 0) std.heap.page_allocator.free(slot.sfnt);
         if (!portable) if (slot.native) |n| @import("text_stack_mac.zig").forget(n);
         slot.* = .{
@@ -161,16 +179,13 @@ fn decodeCached(gpa: std.mem.Allocator, raw: []const u8) RegisterError!DecodedRe
 
 /// Frees any decoded web font bytes and native font descriptors retained in the cache.
 pub fn clearDecodedCache() void {
-    for (&decoded_cache) |*slot| {
+    const s = state();
+    for (&s.decoded_cache) |*slot| {
         if (slot.sfnt.len > 0) std.heap.page_allocator.free(slot.sfnt);
         if (!portable) if (slot.native) |n| @import("text_stack_mac.zig").forget(n);
         slot.* = .{};
     }
-    decoded_hand = 0;
-}
-
-pub fn unscopedGeneration() u64 {
-    return unscoped_generation;
+    s.decoded_hand = 0;
 }
 
 /// Adds a face (`FaceOptions`). The bytes need not outlive the call. `gpa` is
@@ -178,7 +193,8 @@ pub fn unscopedGeneration() u64 {
 pub fn registerFace(gpa: std.mem.Allocator, o: FaceOptions) RegisterError!void {
     if (o.family.len == 0) return error.NotAFont;
     const is_unscoped = std.mem.indexOfScalar(u8, o.family, '@') == null;
-    if (is_unscoped) only_scoped_at = false;
+    const s = state();
+    if (is_unscoped) s.only_scoped_at = false;
     const f = try gpa.create(Face);
     errdefer gpa.destroy(f);
     const family = try gpa.dupe(u8, o.family);
@@ -202,7 +218,7 @@ pub fn registerFace(gpa: std.mem.Allocator, o: FaceOptions) RegisterError!void {
         if (!portable) if (native) |n| @import("text_stack_mac.zig").forget(n);
         if (bytes.len > 0) gpa.free(bytes);
     }
-    serial += 1;
+    s.serial += 1;
     f.* = .{
         .family = family,
         .bytes = bytes,
@@ -212,25 +228,26 @@ pub fn registerFace(gpa: std.mem.Allocator, o: FaceOptions) RegisterError!void {
         .stretch = .{ @min(o.stretch[0], o.stretch[1]), @max(o.stretch[0], o.stretch[1]) },
         .ranges = ranges,
         .order = o.order,
-        .serial = serial,
+        .serial = s.serial,
         .gpa = gpa,
         .native = native,
         .complex_ascii = complex_ascii,
     };
-    const list_gpa = faces_gpa orelse gpa;
-    faces_gpa = list_gpa;
-    faces.append(list_gpa, f) catch |e| {
+    const list_gpa = s.faces_gpa orelse gpa;
+    s.faces_gpa = list_gpa;
+    s.faces.append(list_gpa, f) catch |e| {
         release(f);
         return e;
     };
-    generation += 1;
-    if (is_unscoped) unscoped_generation += 1;
+    s.generation += 1;
+    if (is_unscoped) s.unscoped_generation += 1;
 }
 
 /// Gives a pending face of `family`, the one registered with `order`, its file or
 /// the installed font it is.
 pub fn fillFace(family: []const u8, order: u32, bytes: []const u8, local: ?[]const u8) RegisterError!void {
-    for (faces.items) |f| {
+    const s = state();
+    for (s.faces.items) |f| {
         if (f.order != order or f.bytes.len > 0 or f.local != null or !std.ascii.eqlIgnoreCase(f.family, family)) continue;
         if (local) |l| {
             f.local = try f.gpa.dupe(u8, l);
@@ -241,8 +258,8 @@ pub fn fillFace(family: []const u8, order: u32, bytes: []const u8, local: ?[]con
             f.native = res.native;
             f.complex_ascii = res.complex_ascii;
         }
-        generation += 1;
-        if (std.mem.indexOfScalar(u8, f.family, '@') == null) unscoped_generation += 1;
+        s.generation += 1;
+        if (std.mem.indexOfScalar(u8, f.family, '@') == null) s.unscoped_generation += 1;
         return;
     }
     return error.NotAFont;
@@ -260,31 +277,32 @@ fn release(f: *Face) void {
 
 /// Takes away the families whose names start with `prefix`.
 pub fn unregisterFamilies(prefix: []const u8) void {
+    const s = state();
     var kept: usize = 0;
     var gone = false;
     var gone_unscoped = false;
-    for (faces.items) |f| {
+    for (s.faces.items) |f| {
         if (std.ascii.startsWithIgnoreCase(f.family, prefix)) {
             if (std.mem.indexOfScalar(u8, f.family, '@') == null) gone_unscoped = true;
             release(f);
             gone = true;
         } else {
-            faces.items[kept] = f;
+            s.faces.items[kept] = f;
             kept += 1;
         }
     }
-    faces.items.len = kept;
-    if (gone) generation += 1;
-    if (gone_unscoped) unscoped_generation += 1;
-    if (kept == 0) if (faces_gpa) |g| {
-        faces.deinit(g);
-        faces = .empty;
-        faces_gpa = null;
+    s.faces.items.len = kept;
+    if (gone) s.generation += 1;
+    if (gone_unscoped) s.unscoped_generation += 1;
+    if (kept == 0) if (s.faces_gpa) |g| {
+        s.faces.deinit(g);
+        s.faces = .empty;
+        s.faces_gpa = null;
     };
 }
 
 pub fn hasFamily(name: []const u8) bool {
-    for (faces.items) |f| if (std.ascii.eqlIgnoreCase(f.family, name)) return true;
+    for (state().faces.items) |f| if (std.ascii.eqlIgnoreCase(f.family, name)) return true;
     return false;
 }
 
@@ -324,20 +342,21 @@ pub fn score(weight: [2]u16, italic: bool, stretch: [2]u16, want_weight: u16, wa
 pub fn best(family: []const u8, weight: u16, italic: bool, stretch: u16, out: []*const Face) usize {
     var top: ?*const Face = null;
     var top_score: u64 = std.math.maxInt(u64);
-    for (faces.items) |f| {
+    const faces = state().faces.items;
+    for (faces) |f| {
         if (!std.ascii.eqlIgnoreCase(f.family, family)) continue;
-        const s = score(f.weight, f.italic, f.stretch, weight, italic, stretch);
-        if (s < top_score) {
-            top_score = s;
+        const distance = score(f.weight, f.italic, f.stretch, weight, italic, stretch);
+        if (distance < top_score) {
+            top_score = distance;
             top = f;
         }
     }
     const t = top orelse return 0;
     var n: usize = 0;
-    var i = faces.items.len;
+    var i = faces.len;
     while (i > 0 and n < out.len) {
         i -= 1;
-        const f = faces.items[i];
+        const f = faces[i];
         if (!std.ascii.eqlIgnoreCase(f.family, family)) continue;
         if (f.italic != t.italic or !std.mem.eql(u16, &f.weight, &t.weight) or !std.mem.eql(u16, &f.stretch, &t.stretch)) continue;
         // By rule, the later first; faces of one rule by when they came.

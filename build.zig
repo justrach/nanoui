@@ -273,6 +273,7 @@ pub fn build(b: *std.Build) void {
             signal_tests.dependOn(&run_signal.step);
         }
         test_step.dependOn(signal_tests);
+        test_step.dependOn(@import("tools/fixtures/runtime_state_build.zig").run(b, nanoui, use_llvm, new_linker));
         test_step.dependOn(@import("tools/fixtures/startup_alert_build.zig").compile(b, nanoui, use_llvm, new_linker));
     }
 

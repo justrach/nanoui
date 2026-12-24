@@ -11,6 +11,21 @@ control any handler installed before `main`.
 host. Use an app-owned `std.Options.logFn` or debug I/O if the app needs
 standard-library logging.
 
+## What the app and the runtime share
+
+A macOS app holds nanoui's code twice: compiled with the app, and in the
+runtime library, which makes the windows. A global variable in nanoui is
+two variables there. What one copy writes and the other reads goes through
+`Shared` (`src/rt_state.zig`): the open surfaces, which
+`window.redrawFromAnyThread` looks in, `window.after`'s timers, which end
+with their window, the fonts from `ui.registerFont` and
+`ui.registerFontFace`, a page's downloads that wait for a destination, and
+the dot `--nanoui-play` draws.
+
+nanoui's unit tests hold the code once, so they pass with such a global.
+`zig build test-runtime-state`, part of `zig build test` on a Mac, checks a
+program linked as an app is.
+
 ## Find frame requests
 
 Set `NANOUI_DEBUG_WAKES=1` before creating a macOS window to trace
