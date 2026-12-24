@@ -91,7 +91,7 @@ src/tests_page.zig    the page's platform-free parts, tested
 src/ipc.zig           bound services, calls, typed events, page messages
 src/page_ipc.zig      who in a page may call the app's services (PageOptions.ipc_policy)
 src/tsgen.zig         comptime TypeScript declarations and JS client
-src/bridge.js         the page runtime (window.nanoui)
+src/bridge.js         the page runtime (window.nanoui), and requestIdleCallback where the engine has none
 src/menu.zig          menus from templates: roles, accelerators, checkboxes
 src/tray.zig          status bar icons (Windows: windows/tray.zig, the notification area;
                       windows/tray_model.zig, its menu model, tested everywhere)

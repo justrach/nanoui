@@ -28,16 +28,6 @@ test "the bridge posts through whichever webview the page is in" {
     try testing.expect(std.mem.indexOf(u8, page.bridge_js, "__nanoui_setPages") != null);
 }
 
-test "the bridge fills the idle callback WebKit leaves out" {
-    // A page that calls `requestIdleCallback` unguarded throws on an engine
-    // that has none, and its error boundary takes the app with it. The bridge
-    // gives it a timer to call instead, and leaves an engine's own alone.
-    try testing.expect(std.mem.indexOf(u8, page.bridge_js, "window.requestIdleCallback =") != null);
-    try testing.expect(std.mem.indexOf(u8, page.bridge_js, "window.cancelIdleCallback =") != null);
-    try testing.expect(std.mem.indexOf(u8, page.bridge_js, "typeof window.requestIdleCallback === \"function\"") != null);
-    try testing.expect(std.mem.indexOf(u8, page.bridge_js, "timeRemaining") != null);
-}
-
 test {
     _ = @import("ipc.zig");
     _ = @import("page_ipc.zig");

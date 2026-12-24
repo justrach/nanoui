@@ -411,6 +411,8 @@ test {
         // Its headers where one load replaces another, in WebKitGTK's own order.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_page_request.zig");
         if (builtin.os.tag == .linux) _ = @import("tests_page_nav_policy.zig");
+        // `requestIdleCallback`, which the bridge supplies.
+        if (builtin.os.tag == .linux) _ = @import("tests_page_idle.zig");
         return;
     }
     // Analyze every declaration, used by an example or not.
@@ -451,6 +453,8 @@ test {
     _ = @import("tests_page_download.zig");
     // Composed page navigation policy and trusted IPC provenance.
     _ = @import("tests_page_nav_policy.zig");
+    // `requestIdleCallback`, which the bridge supplies.
+    _ = @import("tests_page_idle.zig");
 }
 
 test {

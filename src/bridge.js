@@ -1,20 +1,23 @@
 /// The page runtime, injected at document start into every page's main frame.
 // It owns the wire protocol (see README): calls go out as JSON strings,
 // replies and events come back batched through __nanoui.receive([...]).
-// It also fills the one gap a page cannot see: the idle callback. WebKit's
-// WebView has no `requestIdleCallback`, and a page that calls it unguarded --
-// a code highlighter, say -- throws on the message that draws it, so its error
-// boundary takes the whole app down. A timer on the next tick stands in for the
-// idle period, with a 50 ms slice as its budget. It runs before any `timeout`
-// the page asked for, so `didTimeout` is always false, as it would be in an
-// idle period that arrived in time.
+
+// `requestIdleCallback`, where the engine has none: released WebKit (macOS, iOS
+// and Linux) leaves it off, and a page that calls it without looking throws. A
+// stopgap for this one API: a timer stands in for the idle period, so it doesn't
+// wait for one, and every call gets the 50 ms an idle period lasts at most. An
+// engine's own is left alone.
 (() => {
   if (typeof window.requestIdleCallback === "function") return;
-  window.requestIdleCallback = (callback) => {
+  window.requestIdleCallback = (callback, options) => {
+    if (typeof callback !== "function") throw new TypeError("requestIdleCallback: the callback is not a function");
+    const timeout = options?.timeout;
+    const asked = performance.now();
     return setTimeout(() => {
       const start = performance.now();
       callback({
-        didTimeout: false,
+        // The page was busy for longer than the callback could wait.
+        didTimeout: timeout > 0 && start - asked >= timeout,
         timeRemaining: () => Math.max(0, 50 - (performance.now() - start)),
       });
     }, 1);
