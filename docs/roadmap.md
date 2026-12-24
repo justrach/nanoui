@@ -1,11 +1,17 @@
 # nanoui Roadmap
 
-Baseline: **[`v0.16.1`](https://github.com/justrach/nanoui/releases/tag/v0.16.1)** (2026-12-23).
+Baseline: **[`v0.16.2`](https://github.com/justrach/nanoui/releases/tag/v0.16.2)** (2026-12-24).
 See [Benchmarks](benchmarks.md) for macOS, iOS, iPadOS, CPU-raster, and Linux numbers (measured on `v0.14.7`–`v0.14.8`), [CLI Reference](cli.md) for `nui` workflows, [docs/ios.md](ios.md) for iOS/iPadOS bundling, [docs/android.md](android.md) for Android details, and the [platform matrix](platform-matrix.md) for which host has each feature today.
 
 ---
 
 ## Shipped Recently
+
+### `v0.16.2` (2026-12-24)
+
+- **Idle callbacks ([#591](https://github.com/justrach/nanoui/pull/591), [#596](https://github.com/justrach/nanoui/pull/596)):** pages in WebKit, which has no `requestIdleCallback`, get one, so a page that calls it no longer throws.
+- **macOS windows ([#596](https://github.com/justrach/nanoui/pull/596)):** `window.redrawFromAnyThread` draws, `window.after`'s timers end with their window, fonts from `ui.registerFont` and `ui.registerFontFace` show in windows, and a docked page can close while its download waits for a destination.
+- **macOS errors ([#596](https://github.com/justrach/nanoui/pull/596)):** a page hears the right error when its call fails, a page's download leaves no folder beside the file, and `app.io` gives a `nanoui.Init` app the errors it knows ([macos-runtime.md](macos-runtime.md)). Such an app needs its own `std.Options.logFn` if it sets `std_options_debug_threaded_io` to null itself.
 
 ### `v0.16.1` (2026-12-23)
 
