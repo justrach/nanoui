@@ -145,17 +145,7 @@ pub const App = struct {
 
     /// Creates the app. Call from `main`, on the main thread.
     pub fn create(init: anytype, options: Options) !*App {
-        if (@TypeOf(init) == std.process.Init.Minimal) {
-            if (@import("rt.zig").enabled) {
-                const Ext = struct {
-                    extern fn nanoui_rt_app_create_minimal(min_ptr: *const std.process.Init.Minimal, opts_ptr: *const Options, out: **App) callconv(.c) u8;
-                };
-                var out: *App = undefined;
-                if (Ext.nanoui_rt_app_create_minimal(&init, &options, &out) != 0) return error.AppInitFailed;
-                return out;
-            }
-            return @import("rt.zig").createFromMinimal(init, options);
-        }
+        if (@TypeOf(init) == std.process.Init.Minimal) return @import("rt.zig").createFromMinimal(init, options);
         if (@import("rt.zig").enabled) {
             const Ext = struct {
                 extern fn nanoui_rt_app_create(init_ptr: *const std.process.Init, opts_ptr: *const Options, out: **App) callconv(.c) u8;
@@ -227,6 +217,7 @@ pub const App = struct {
     }
 
     pub fn destroy(self: *App) void {
+        defer @import("rt.zig").endMinimal();
         if (@import("rt.zig").enabled) {
             const Ext = struct {
                 extern fn nanoui_rt_app_destroy(app: *App) callconv(.c) void;
