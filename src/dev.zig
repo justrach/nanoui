@@ -15,6 +15,7 @@
 //!                            pages report with nanoui.log() and finish with nanoui.window.close()
 //!   --nanoui-eval-visible=JS evaluate JS without suppressing the ordinary window presentation
 const std = @import("std");
+const builtin = @import("builtin");
 const ui = @import("ui/ui.zig");
 const platform = @import("platform.zig");
 
@@ -75,8 +76,16 @@ pub fn snapshot(app: anytype, path: []const u8) !void {
         };
         // Headless on Linux and Windows there is no surface, and nothing to quiet.
         if (w.surface) |surface| surface.view = ui.View.init(&quiet.nothing, quiet.view);
+        // Emoji as Linux's windows draw them; a test's Tester has no system's text.
+        const gtk_text = builtin.os.tag == .linux and !builtin.abi.isAndroid();
+        var shared: ui.TesterShared = undefined;
+        if (gtk_text) {
+            try shared.init(app.gpa);
+            @import("linux/glyphs.zig").install(&shared.text);
+        }
+        defer if (gtk_text) shared.deinit();
         var t: ui.Tester = undefined;
-        try t.init(app.gpa, s.view, .{ .width = s.width, .height = s.height, .scale = s.scale, .dark = app.flags.dark, .theme = s.theme });
+        try t.init(app.gpa, s.view, .{ .shared = if (gtk_text) &shared else null, .width = s.width, .height = s.height, .scale = s.scale, .dark = app.flags.dark, .theme = s.theme });
         defer t.deinit();
         // Live state first: the event loop runs (replies, timers) without a
         // visible window, and the view is drawn as it goes, so what it asks

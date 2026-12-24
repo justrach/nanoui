@@ -41,7 +41,7 @@ records whether the behavior actually works.
 | `access.document` reaches the host | no | no | no | no | yes | no | only Android's `Snapshot` carries documents |
 | Android IME selection range | n/a | n/a | n/a | n/a | yes | n/a | |
 | Android keyboard after window focus | n/a | n/a | n/a | n/a | yes | n/a | |
-| Android `glyph_fallback` hooks | n/a | n/a | n/a | n/a | yes | yes | |
+| `glyph_fallback` hooks | n/a | n/a | yes | n/a | yes | yes | Windows draws emoji in outline |
 | `PageOptions.transparent` | yes | stub | yes | yes | n/a | n/a | iOS ignores it; macOS uses WKWebView's private `drawsBackground` key |
 | `PageOptions.ipc_policy` | yes | yes | yes | yes | n/a | n/a | |
 | `Page.startFileDrag` | yes | stub | yes | yes | n/a | n/a | iOS has no prepared-file drag session |

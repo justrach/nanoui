@@ -116,6 +116,27 @@ pub fn colored(text: []const u8) bool {
     return false;
 }
 
+/// Whether `cp` asks for an emoji: one shown in colour unless told not to
+/// be, or the selector that tells the character before it to be. Text fonts
+/// have some in outline (DejaVu Sans has faces), which a host that draws
+/// colours is asked for instead.
+pub fn presentsEmoji(cp: u21) bool {
+    if (cp >= 0x1f000) return isPictographic(cp) or (cp >= 0x1f1e6 and cp <= 0x1f1ff);
+    if (cp == 0xfe0f) return true;
+    if (cp < 0x231a or cp > 0x2b55) return false;
+    // Emoji_Presentation below U+1F000.
+    for ([_][2]u21{
+        .{ 0x231a, 0x231b }, .{ 0x23e9, 0x23ec }, .{ 0x23f0, 0x23f0 }, .{ 0x23f3, 0x23f3 }, .{ 0x25fd, 0x25fe },
+        .{ 0x2614, 0x2615 }, .{ 0x2648, 0x2653 }, .{ 0x267f, 0x267f }, .{ 0x2693, 0x2693 }, .{ 0x26a1, 0x26a1 },
+        .{ 0x26aa, 0x26ab }, .{ 0x26bd, 0x26be }, .{ 0x26c4, 0x26c5 }, .{ 0x26ce, 0x26ce }, .{ 0x26d4, 0x26d4 },
+        .{ 0x26ea, 0x26ea }, .{ 0x26f2, 0x26f3 }, .{ 0x26f5, 0x26f5 }, .{ 0x26fa, 0x26fa }, .{ 0x26fd, 0x26fd },
+        .{ 0x2705, 0x2705 }, .{ 0x270a, 0x270b }, .{ 0x2728, 0x2728 }, .{ 0x274c, 0x274c }, .{ 0x274e, 0x274e },
+        .{ 0x2753, 0x2755 }, .{ 0x2757, 0x2757 }, .{ 0x2795, 0x2797 }, .{ 0x27b0, 0x27b0 }, .{ 0x27bf, 0x27bf },
+        .{ 0x2b1b, 0x2b1c }, .{ 0x2b50, 0x2b50 }, .{ 0x2b55, 0x2b55 },
+    }) |range| if (cp >= range[0] and cp <= range[1]) return true;
+    return false;
+}
+
 /// Whether the host drew with its white paint alone: a glyph of no color,
 /// as ☎ is with the text selector after it.
 fn paintOnly(rgba: []const u8, premultiplied: bool) bool {

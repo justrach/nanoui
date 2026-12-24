@@ -241,3 +241,11 @@ test "a system's color font is left to the host only where the host draws it" {
     ts.db.addMemory(emoji);
     try testing.expectEqual(@as(?u32, 1), ts.db.fallback(star, 400));
 }
+
+test "which characters ask for an emoji" {
+    try testing.expect(fallback.presentsEmoji(0x1f604));
+    try testing.expect(fallback.presentsEmoji(0x26a1));
+    try testing.expect(fallback.presentsEmoji(0xfe0f));
+    // Text unless the selector follows, a check mark, and plain text.
+    for ([_]u21{ 0x2764, 0x2713, 'a', 0x65e5 }) |cp| try testing.expect(!fallback.presentsEmoji(cp));
+}

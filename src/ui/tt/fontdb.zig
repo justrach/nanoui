@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const font = @import("font.zig");
+const emoji = @import("../glyph_fallback.zig").presentsEmoji;
 const registry = @import("../font_registry.zig");
 const fontindex = @import("fontindex.zig");
 const fontmap = @import("fontmap.zig");
@@ -559,7 +560,7 @@ pub const Db = struct {
     /// Whether `fallback` may answer with face `i`, read as `f`, for `cp`.
     /// A color font the app brought is the app's to draw, not the system's.
     fn draws(db: *const Db, i: u32, f: *const font.Font, cp: u21) bool {
-        if (db.system_draws_color and f.t.color and db.faces.items[i].memory == null) return false;
+        if (db.system_draws_color and (f.t.color or emoji(cp)) and db.faces.items[i].memory == null) return false;
         return f.glyphIndex(cp) != 0;
     }
 
@@ -575,6 +576,7 @@ pub const Db = struct {
         for (0..db.faces.items.len) |i| {
             if (tries >= 48) break;
             if (db.loaded.contains(@intCast(i)) or db.faces.items[i].private) continue;
+            if (db.system_draws_color and emoji(cp) and db.faces.items[i].memory == null) continue;
             if (i > 0 and std.mem.eql(u8, db.faces.items[i - 1].style.name(), db.faces.items[i].style.name())) continue;
             tries += 1;
             const face = db.faces.items[i];

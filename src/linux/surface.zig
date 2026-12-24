@@ -94,6 +94,8 @@ pub const Surface = struct {
             .start_time = clock.now(),
         };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
+        // Emoji, whose colors nanoui's fonts can't draw, by GTK's own text.
+        @import("glyphs.zig").install(&self.text);
         self.ctx = .init(gpa, &self.text);
         self.ctx.renderer = if (self.gl) "OpenGL" else "CPU";
         self.ctx.input.window_active = window.isFocused();
