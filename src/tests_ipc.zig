@@ -130,6 +130,46 @@ test "a call carries its page, label and the sending document's origin" {
     try testing.expectEqualStrings("{\"t\":\"reply\",\"id\":7,\"ok\":true,\"v\":\"" ++ page_mod.origin ++ "\"}", r.page.sent.items);
 }
 
+/// Methods that fail, and one that takes an argument.
+const Failing = struct {
+    calls: usize = 0,
+
+    pub fn add(self: *Failing, title: []const u8) !usize {
+        self.calls += 1;
+        if (title.len == 0) return error.EmptyTitle;
+        return title.len;
+    }
+};
+
+test "a failed call's reply names the error" {
+    var r: Rig = undefined;
+    try r.init("", "/index.html");
+    defer r.deinit();
+    var failing: Failing = .{};
+    const svc = I.service(Failing, &failing);
+    try r.app.services.put(testing.allocator, svc.name, svc);
+    const cases = [_]struct { method: []const u8, args: []const u8, reply: []const u8 }{
+        .{ .method = "Failing.add", .args = "[\"milk\"]", .reply = "\"ok\":true,\"v\":4" },
+        .{ .method = "Failing.add", .args = "[\"\"]", .reply = "\"ok\":false,\"e\":\"Failing.add: EmptyTitle\"" },
+        .{ .method = "Failing.add", .args = "[]", .reply = "\"ok\":false,\"e\":\"Failing.add: MissingArgument\"" },
+        .{ .method = "Failing.add", .args = "[1]", .reply = "\"ok\":false,\"e\":\"Failing.add: InvalidArgument\"" },
+        .{ .method = "Failing.add", .args = "[\"a\",\"b\"]", .reply = "\"ok\":false,\"e\":\"Failing.add: TooManyArguments\"" },
+        .{ .method = "Failing.nope", .args = "[]", .reply = "\"ok\":false,\"e\":\"Failing.nope: UnknownMethod\"" },
+        .{ .method = "Nobody.add", .args = "[]", .reply = "\"ok\":false,\"e\":\"Nobody.add: UnknownService\"" },
+        .{ .method = "add", .args = "[]", .reply = "\"ok\":false,\"e\":\"add: UnknownMethod\"" },
+    };
+    for (cases) |case| {
+        r.page.sent.clearRetainingCapacity();
+        const body = try std.fmt.allocPrint(testing.allocator, "{{\"t\":\"call\",\"id\":3,\"m\":\"{s}\",\"a\":{s}}}", .{ case.method, case.args });
+        defer testing.allocator.free(body);
+        const reply = try std.fmt.allocPrint(testing.allocator, "{{\"t\":\"reply\",\"id\":3,{s}}}", .{case.reply});
+        defer testing.allocator.free(reply);
+        I.handlePageMessage(&r.window, &r.page, body, "", true);
+        try testing.expectEqualStrings(reply, r.page.sent.items);
+    }
+    try testing.expectEqual(@as(usize, 2), failing.calls);
+}
+
 test "a page that navigated itself is seen where it went" {
     var r: Rig = undefined;
     try r.init("motion-code", "/code.html");
