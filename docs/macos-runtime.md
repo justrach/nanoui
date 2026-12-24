@@ -6,10 +6,10 @@ signal handling. An app that owns its own crash capture can pass
 signal handlers during creation. Zig's process startup options still
 control any handler installed before `main`.
 
-`nanoui.Init` is Zig's minimal process input on macOS. Apps that forward
-`nanoui.std_options_debug_threaded_io` get no standard debug I/O on that
-host. Use an app-owned `std.Options.logFn` or debug I/O if the app needs
-standard-library logging.
+`nanoui.Init` is Zig's minimal process input on macOS. `App.create` makes
+what else an app needs of a `std.process.Init`: `app.gpa`, the runtime
+library's allocator, and `app.io`, a `std.Io.Threaded` compiled with the
+app.
 
 ## What the app and the runtime share
 
@@ -22,7 +22,15 @@ with their window, the fonts from `ui.registerFont` and
 `ui.registerFontFace`, a page's downloads that wait for a destination, and
 the dot `--nanoui-play` draws.
 
-nanoui's unit tests hold the code once, so they pass with such a global.
+Errors don't pass between the two either. Zig numbers a program's errors
+as it compiles it, so `error.FileNotFound` in the app is some other error, or
+none, in the runtime library, and `@errorName` and `switch` go astray there.
+What one copy calls in the other says how it went with a flag, or by the
+error's name (`Service.dispatch` in `src/ipc.zig`). An `std.Io` returns
+errors too, so the code that uses one has to be compiled with it: `app.io`
+is the app's, and the runtime library's own file work takes `rt.ownIo`.
+
+nanoui's unit tests hold the code once, so they pass with either mistake.
 `zig build test-runtime-state`, part of `zig build test` on a Mac, checks a
 program linked as an app is.
 

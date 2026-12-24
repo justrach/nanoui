@@ -1,6 +1,7 @@
-//! What an app and the macOS runtime library must share (`src/rt_state.zig`).
-//! Linked as an app is, with nanoui's code twice; a test binary has it once
-//! and passes either way. No window is shown.
+//! What an app and the macOS runtime library must share (`src/rt_state.zig`),
+//! and the errors that must not pass between them (`rt.ownIo`): the two
+//! number their errors apart. Linked as an app is, with nanoui's code twice;
+//! a test binary has it once and passes either way. No window is shown.
 const std = @import("std");
 const nano = @import("nanoui");
 const ui = nano.ui;
@@ -14,10 +15,10 @@ fn runFor(seconds: f64) void {
     _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
 }
 
-/// Whether `ready` says so within five seconds: a loaded machine may take a
-/// while, and what is lost never comes.
+/// Whether `ready` says so within twenty seconds: a loaded machine may take a
+/// while (WebKit's processes most of all), and what is lost never comes.
 fn waitFor(ctx: anytype, comptime ready: fn (@TypeOf(ctx)) bool) bool {
-    for (0..500) |_| {
+    for (0..2000) |_| {
         if (ready(ctx)) return true;
         runFor(0.01);
     }
@@ -118,10 +119,139 @@ fn fonts(gpa: std.mem.Allocator) !void {
     if (@abs(rect.w - 72) > 0.5) return error.FontNotShared;
 }
 
-pub fn main(init: std.process.Init) !void {
+/// A page's call that fails. The runtime hears the page and answers it; the
+/// error is the app's own, and in no list of the runtime's.
+const Titles = struct {
+    said: [128]u8 = undefined,
+    len: ?usize = null,
+
+    pub fn set(_: *Titles, title: []const u8) !void {
+        if (title.len == 0) return error.RuntimeStateEmptyTitle;
+    }
+
+    pub fn hear(self: *Titles, text: []const u8) void {
+        const n = @min(text.len, self.said.len);
+        @memcpy(self.said[0..n], text[0..n]);
+        self.len = n;
+    }
+
+    fn heard(self: *Titles) bool {
+        return self.len != null;
+    }
+};
+
+fn callErrors(app: *nano.App) !void {
+    var titles: Titles = .{};
+    try app.bind(&titles);
+    const w = try app.newWindow(.{ .title = "call", .visible = false, .content = .{ .page = .{
+        .url = "/index.html",
+        .private = true,
+        .assets = &.{.{ .path = "/index.html", .data =
+        \\<!doctype html><script>
+        \\nanoui.call("Titles.set", "").then(() => "no error", (e) => e.message).then((said) => nanoui.call("Titles.hear", said));
+        \\</script>
+        }},
+    } } });
+    if (!waitFor(&titles, Titles.heard)) return error.PageNeverAnswered;
+    const said = titles.said[0..titles.len.?];
+    if (!std.mem.eql(u8, said, "Titles.set: RuntimeStateEmptyTitle")) {
+        std.debug.print("the page heard: {s}\n", .{said});
+        return error.PageHeardAnotherError;
+    }
+    w.close();
+    runFor(0.05);
+}
+
+const Export = struct {
+    path: []const u8,
+    status: ?nano.PageDownloadStatus = null,
+
+    fn decide(ctx: ?*anyopaque, _: nano.PageDownloadRequest, dest: *nano.PageDownloadDestination) void {
+        const self: *Export = @ptrCast(@alignCast(ctx.?));
+        dest.choose(self.path);
+    }
+
+    fn done(ctx: ?*anyopaque, result: nano.PageDownloadResult) void {
+        const self: *Export = @ptrCast(@alignCast(ctx.?));
+        self.status = result.status;
+    }
+
+    fn settled(self: *Export) bool {
+        return self.status != null;
+    }
+};
+
+/// The runtime stages a page's download in a folder of its own beside the
+/// destination, and deletes that folder when it is done.
+fn downloads(app: *nano.App, dir: std.Io.Dir, path: []const u8) !void {
+    const file = try std.fs.path.join(app.gpa, &.{ path, "export.txt" });
+    defer app.gpa.free(file);
+    var saved: Export = .{ .path = file };
+    const w = try app.newWindow(.{ .title = "download", .visible = false, .content = .{ .page = .{
+        .url = "/index.html",
+        .private = true,
+        .download = .{ .ctx = &saved, .decide_destination = Export.decide, .on_complete = Export.done },
+        .assets = &.{.{ .path = "/index.html", .data =
+        \\<!doctype html><body><script>
+        \\const a = document.createElement("a");
+        \\a.href = URL.createObjectURL(new Blob(["exported"], { type: "application/octet-stream" }));
+        \\a.download = "export.txt";
+        \\document.body.append(a);
+        \\addEventListener("load", () => a.click());
+        \\</script>
+        }},
+    } } });
+    if (!waitFor(&saved, Export.settled)) return error.DownloadNeverEnded;
+    if (saved.status.? != .finished) return error.DownloadFailed;
+    var entries = dir.iterate();
+    var count: usize = 0;
+    while (try entries.next(app.io)) |entry| : (count += 1) {
+        if (std.mem.eql(u8, entry.name, "export.txt")) continue;
+        std.debug.print("the download left {s}\n", .{entry.name});
+        return error.DownloadLeftItsFolder;
+    }
+    if (count != 1) return error.DownloadNotSaved;
+    w.close();
+    runFor(0.05);
+}
+
+fn sleep(io: std.Io) anyerror!void {
+    try io.sleep(.fromSeconds(30), .awake);
+}
+
+/// `App.io` is the app's to use, so its errors are the app's.
+fn files(io: std.Io, dir: std.Io.Dir) !void {
+    if (dir.access(io, "missing", .{})) |_| return error.MissingFileFound else |err| {
+        if (@as(anyerror, err) != error.FileNotFound) return error.MissingFileIsAnotherError;
+    }
+    // Learns that `tree/inner` is a folder from the error deleting it gives.
+    try dir.createDirPath(io, "tree/inner");
+    try dir.deleteTree(io, "tree");
+    if (dir.access(io, "tree", .{})) |_| return error.TreeNotDeleted else |_| {}
+    var task = try io.concurrent(sleep, .{io});
+    if (task.cancel(io)) |_| return error.SleepNotCanceled else |err| {
+        if (err != error.Canceled) return error.CanceledIsAnotherError;
+    }
+}
+
+/// `nano.Init`, so that `App.create` makes `App.io`: an app with a whole
+/// `std.process.Init` brings one it was compiled with.
+pub fn main(init: nano.Init) !void {
     const app = try nano.App.create(init, .{ .name = "Runtime state", .activation = .accessory, .quit_on_last_window_closed = false });
     defer app.destroy();
     try redraws(app);
     try timers(app);
-    try fonts(init.gpa);
+    try fonts(app.gpa);
+    var random: [8]u8 = undefined;
+    app.io.random(&random);
+    var buf: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, "/tmp/nanoui-runtime-state-{s}", .{std.fmt.bytesToHex(random, .lower)});
+    const tmp = std.Io.Dir.cwd();
+    try tmp.createDirPath(app.io, path);
+    defer tmp.deleteTree(app.io, path) catch {};
+    var dir = try tmp.openDir(app.io, path, .{ .iterate = true });
+    defer dir.close(app.io);
+    try files(app.io, dir);
+    try callErrors(app);
+    try downloads(app, dir, path);
 }
