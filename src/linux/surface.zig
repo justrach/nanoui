@@ -328,6 +328,16 @@ pub fn glStart(s: *Surface) void {
     if (s.window.app.debug) std.debug.print("nanoui: window {x} draws with {s} on {s}\n", .{ @intFromPtr(s.window), s.ctx.renderer, glarea.gpuName() });
 }
 
+/// The GL area is about to lose its context. GTK 4's contexts share their
+/// objects, so what this one's renderer made would stay until the app ends.
+pub fn glStop(s: *Surface) void {
+    if (s.renderer) |*r| {
+        glarea.api.gtk_gl_area_make_current(s.area);
+        r.deinit();
+        s.renderer = null;
+    }
+}
+
 fn noteFirstFrame(s: *Surface) void {
     if (s.first_drawn) return;
     s.first_drawn = true;

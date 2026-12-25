@@ -19,6 +19,8 @@ pub fn attachArea(s: *Surface) void {
     if (s.gl) {
         gtk.connect(area, "render", @ptrCast(&onRender), s);
         gtk.connect(area, "realize", @ptrCast(&onRealize), s);
+        // Before the area's own handler, which lets the context go.
+        gtk.connect(area, "unrealize", @ptrCast(&onUnrealize), s);
     } else g4.gtk_drawing_area_set_draw_func(area, onDraw, s, null);
     gtk.connect(area, "resize", @ptrCast(&onResize), s);
     const click = g4.gtk_gesture_click_new();
@@ -48,6 +50,10 @@ pub fn attachArea(s: *Surface) void {
 
 fn onRealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     surface.glStart(of(data));
+}
+
+fn onUnrealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
+    surface.glStop(of(data));
 }
 
 fn onRender(_: *gtk.Widget, _: *anyopaque, data: ?*anyopaque) callconv(.c) c_int {
