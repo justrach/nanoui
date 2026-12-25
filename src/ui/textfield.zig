@@ -157,7 +157,7 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
             e.anchor = range[0] + utf8.floorBoundary(marked, m.sel_start);
             result.changed = true;
         },
-        .unmark => e.marked = null,
+        .unmark => textedit.unmark(buffer, e, opts, result),
         .select => |r| {
             e.anchor = utf8.floorBoundary(s, r.anchor);
             e.caret = utf8.floorBoundary(s, r.caret);
