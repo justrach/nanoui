@@ -111,7 +111,7 @@ const Mixed = struct {
 };
 
 test "RTL arrows cross hard and soft breaks without reversing or bouncing" {
-    if (@import("build_options").portable or @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (@import("build_options").portable) return error.SkipZigTest;
     const letters = "אבגדהוזחטיכלמנסעפצקרשת";
     for ([_]bool{ false, true }) |area| {
         var s: Mixed = .{ .area = area, .multiline = true };
@@ -155,6 +155,11 @@ test "RTL arrows cross hard and soft breaks without reversing or bouncing" {
 }
 
 test "visual bidi arrows preserve byte order, split selection and pointer affinity" {
+    const Shared = @import("tester_shared.zig").Shared;
+    var dw: Shared = undefined;
+    const windows = @import("dwrite.zig").enabled;
+    if (windows) dw = .{ .gpa = testing.allocator, .renderer = {}, .text = .init(testing.allocator, .directwrite) };
+    defer if (windows) dw.deinit();
     for ([_]bool{ false, true }) |area| {
         var s: Mixed = .{ .area = area };
         defer s.buf.deinit();
@@ -162,11 +167,11 @@ test "visual bidi arrows preserve byte order, split selection and pointer affini
         s.buf.set(sample);
         s.buf.focus();
         var t: ui.Tester = undefined;
-        try t.init(testing.allocator, .init(&s, Mixed.view), .{});
+        try t.init(testing.allocator, .init(&s, Mixed.view), .{ .shared = if (windows) &dw else null });
         defer t.deinit();
         t.settle(0.1);
         if (!@import("text_visual.zig").hasRtl(t.text.layout(sample, .{}).glyphs)) {
-            if (!@import("text.zig").portable) return error.NoRtlRun;
+            if (windows or !@import("text.zig").portable) return error.NoRtlRun;
             return error.SkipZigTest;
         }
         s.buf.want_caret = 3;

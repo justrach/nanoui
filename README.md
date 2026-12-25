@@ -358,7 +358,7 @@ Omit `-Dmacos-sdk` to use the SDK selected by Xcode.
 | | macOS | iOS | Android | Linux | Windows |
 |---|---|---|---|---|---|
 | windows, input, timers | AppKit | UIKit: screens over each other, touch, keyboards | NativeActivity: screens over each other, touch, keyboards, Back | GTK 4, else GTK 3 (loaded with `dlopen`); `layer_shell` windows are Wayland layer surfaces (gtk4-layer-shell) | Win32 |
-| text | CoreText | CoreText | nanoui's TrueType reader, Android's fonts | Pango + Cairo on GTK, built-in TrueType on SDL and if Pango initialization fails | nanoui's TrueType reader (`src/ui/tt/`) |
+| text | CoreText | CoreText | nanoui's TrueType reader, Android's fonts | Pango + Cairo on GTK, built-in TrueType on SDL and if Pango initialization fails | [DirectWrite](docs/desktop-parity.md#windows-text) with TrueType fallback |
 | rendering | Metal | Metal | OpenGL ES 3; CPU without it | OpenGL in a GtkGLArea: desktop GL 3.3 or OpenGL ES 3, whichever GTK gives; CPU only with `NANOUI_RENDERER=cpu` | Direct3D 11 (`src/ui/d3d11.zig`) in a DXGI flip swap chain; the CPU for translucent windows and while the GPU starts, shown by GDI without Direct3D |
 | icons | SF Symbols, and the app's (`ui.registerIcons`) | the same | line icons drawn by nanoui (`src/ui/icons.zig`), and the app's | the same | the same |
 | SVG (`ui.svg`) | drawn by nanoui (`src/ui/svg.zig`) | the same | the same | the same | the same |

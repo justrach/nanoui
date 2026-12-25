@@ -341,6 +341,7 @@ Pixel glyph_pixel(Varyings v, float clip_cover) {
     float opacity = v.i_color.a * clip_cover;
     // A truncated line fading out: `border_width` points before `radius`.
     if (v.i_misc.y > 0.0) opacity *= clamp((v.i_misc.x - v.v_world.x) / v.i_misc.y, 0.0, 1.0);
+    if (v.i_misc.z == 13.0) return scalar_pixel(images.SampleLevel(sampler_images, v.v_uv, 0) * opacity);
     float gray = atlas.SampleLevel(sampler_atlas, v.v_uv, 0).r;
     uint2 side;
     atlas.GetDimensions(side.x, side.y);
@@ -453,7 +454,7 @@ Pixel quad_ps(Varyings v) {
         return scalar_pixel(frame_tex.Load(int3(int2(v.pos.xy), 0)) * (v.i_color.a * fade * clip_cover * v.v_pulse_alpha));
     }
     if (v.i_misc.z == 9.0) return scalar_pixel(float4(0.0, 0.0, 0.0, 0.0));
-    if (v.i_misc.z == 1.0) return glyph_pixel(v, clip_cover * v.v_pulse_alpha);
+    if (v.i_misc.z == 1.0 || v.i_misc.z == 13.0) return glyph_pixel(v, clip_cover * v.v_pulse_alpha);
     return scalar_pixel(shade(v) * (clip_cover * v.v_pulse_alpha));
 }
 

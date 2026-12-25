@@ -98,7 +98,7 @@ pub fn drawThenRead(r: *d3d11.Renderer, t: *ui.Tester, clear: ui.Color) !gpu.Pix
 
 /// Draws the Tester's last frame with Direct3D 11 and with the CPU renderer, and
 /// expects them within `limits`.
-fn compare(t: *ui.Tester, limits: Limits) !void {
+pub fn compare(t: *ui.Tester, limits: Limits) !void {
     const gpa = testing.allocator;
     var maybe = try renderer();
     if (maybe == null) return error.SkipZigTest;

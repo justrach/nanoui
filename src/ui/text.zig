@@ -1,6 +1,6 @@
 //! Text, whichever system shapes it: CoreText on macOS and iOS (`text_mac.zig`),
-//! Pango on GTK, nanoui's TrueType reader elsewhere (`text_tt.zig`), or there too
-//! when built with `-Dportable=true` (to test that path on a Mac). All
+//! Pango on GTK, DirectWrite on Windows, and nanoui's TrueType reader
+//! elsewhere, on fallback or when built with `-Dportable=true`. All
 //! give the same interface: fonts, shaped and wrapped layouts, carets, and
 //! the glyph atlas.
 const std = @import("std");

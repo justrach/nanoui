@@ -1,5 +1,5 @@
-//! TextSystem owns frame resources and caches. Each host constructs
-//! exactly one engine. Only desktop Linux needs runtime dispatch.
+//! TextSystem owns frame resources and caches. DirectWrite shares the
+//! TrueType font registry and can fall back for an individual paragraph.
 const std = @import("std");
 const builtin = @import("builtin");
 const types = @import("types.zig");
@@ -10,6 +10,7 @@ const atlas_mod = @import("atlas_tt.zig");
 const glyph_fallback = @import("glyph_fallback.zig");
 const registry = @import("font_registry.zig");
 const utf8 = @import("utf8.zig");
+const dw = @import("text_dwrite.zig");
 const native_windows = @import("dwrite.zig").enabled;
 const desktop_linux = builtin.os.tag == .linux and !builtin.abi.isAndroid();
 pub const supports_pango = desktop_linux and !@import("build_options").portable;
@@ -22,7 +23,7 @@ pub const rich = struct {
     pub const mono_scale = spans_mod.mono_scale;
 
     pub fn layout(ts: *TextSystem, s: []const u8, base: types.TextStyle, spans: []const types.Span, offset: usize) Layout {
-        return ts.layoutAttributed(s, base, spans, offset);
+        return ts.layoutAttributed(s, base, spans, offset, true);
     }
 };
 
@@ -31,8 +32,8 @@ pub const Sprite = atlas_mod.Sprite;
 pub const subpixel_bins = atlas_mod.subpixel_bins;
 
 pub const SpriteKey = atlas_mod.Key;
-pub const has_geometry = supports_pango;
-const Geometry = if (supports_pango) pango.Geometry else void;
+pub const has_geometry = supports_pango or native_windows;
+const Geometry = if (supports_pango) pango.Geometry else if (native_windows) dw.Geometry else void;
 pub const GeometryRanges = if (has_geometry) Geometry.Ranges else void;
 
 pub const Font = struct {
@@ -77,6 +78,7 @@ pub fn fontKey(style: types.TextStyle) FontKey {
 pub const TextSystem = struct {
     gpa: std.mem.Allocator,
     backend: Backend,
+    direct: if (native_windows) ?dw.Engine else void = if (native_windows) null else {},
     atlas: Atlas,
     /// The pictures shown (`ui.image`).
     images: @import("images.zig").Images,
@@ -108,7 +110,10 @@ pub const TextSystem = struct {
     pub const Engine = if (desktop_linux) union(enum) {
         truetype,
         pango: pango.Widget,
-    } else enum { truetype };
+    } else if (native_windows) enum { truetype, directwrite } else enum { truetype };
+
+    /// Win32 surfaces and offscreen tests must choose the same layout.
+    pub const windows_engine: Engine = if (native_windows) .directwrite else .truetype;
 
     const Backend = if (supports_pango) union(enum) {
         truetype: truetype.Engine,
@@ -116,7 +121,7 @@ pub const TextSystem = struct {
     } else union(enum) { truetype: truetype.Engine };
 
     pub fn init(gpa: std.mem.Allocator, engine: Engine) TextSystem {
-        return .{
+        var system: TextSystem = .{
             .gpa = gpa,
             .backend = start(gpa, engine),
             .atlas = .init(gpa),
@@ -124,6 +129,8 @@ pub const TextSystem = struct {
             .fonts_seen = registry.generation(),
             .registered_count = registry.registered().len,
         };
+        if (native_windows and engine == .directwrite) system.direct = .{};
+        return system;
     }
 
     fn start(gpa: std.mem.Allocator, engine: Engine) Backend {
@@ -156,6 +163,7 @@ pub const TextSystem = struct {
         self.layouts.deinit(self.gpa);
         self.previous.deinit(self.gpa);
         self.wraps.deinit(self.gpa);
+        if (native_windows) if (self.direct) |*d| d.reset(self.gpa);
         self.atlas.deinit();
         switch (self.backend) {
             inline else => |*e| e.deinit(),
@@ -192,6 +200,7 @@ pub const TextSystem = struct {
         freeLayouts(self.gpa, &self.layouts);
         freeLayouts(self.gpa, &self.previous);
         self.wraps.clear(self.gpa);
+        if (native_windows) if (self.direct) |*d| d.reset(self.gpa);
         self.atlas.reset();
         switch (self.backend) {
             inline else => |*e| e.reset(),
@@ -201,6 +210,14 @@ pub const TextSystem = struct {
     pub fn syncFonts(self: *TextSystem) void {
         if (self.fontsCurrent()) return;
         self.dropCaches();
+        // The TrueType path also uses DirectWrite for coverage. Its cache
+        // keys are pointers into the database and its loader borrows bytes.
+        // Release them before dropBrought frees or reuses their storage.
+        if (native_windows and self.atlas.native.fonts.count() != 0) {
+            self.atlas.native.deinit(self.gpa);
+            self.atlas.native = .{};
+            self.atlas.phase_counts.clearRetainingCapacity();
+        }
         switch (self.backend) {
             inline else => |*e| e.syncFonts(),
         }
@@ -307,12 +324,19 @@ pub const TextSystem = struct {
     }
 
     pub fn layout(self: *TextSystem, s: []const u8, style: types.TextStyle) Layout {
-        return self.layoutAttributed(s, style, &.{}, 0);
+        return self.layoutAttributed(s, style, &.{}, 0, true);
     }
 
-    fn layoutAttributed(self: *TextSystem, s: []const u8, style: types.TextStyle, spans: []const types.Span, offset: usize) Layout {
+    pub fn layoutAttributed(self: *TextSystem, s: []const u8, style: types.TextStyle, spans: []const types.Span, offset: usize, allow_direct: bool) Layout {
         if (s.len == 0) return .{ .width = 0, .glyphs = &.{} };
         const k = key(s, style, if (spans.len == 0) 1 else 3 ^ rich.spansHash(spans, offset, offset + s.len));
+        // The DirectWrite cache remembers initialization failures. Errors
+        // specific to this text must not disable native layout for other text.
+        if (native_windows and allow_direct) if (self.direct) |*d| {
+            const native_key = k ^ 0x647772697465;
+            if (self.cached(native_key)) |l| return l;
+            if (d.single(self, s, style, spans, offset)) |l| return self.keep(native_key, l) else |_| {}
+        };
         if (self.cached(k)) |l| return l;
         return switch (self.backend) {
             inline else => |*e| e.single(self, k, s, style, spans, offset),
@@ -337,17 +361,24 @@ pub const TextSystem = struct {
 
     pub fn glyph(self: *TextSystem, g: Glyph, bin: u8, dilation: u8) ?Sprite {
         _ = dilation;
+        if (native_windows and g.native) return self.direct.?.glyph(self, g, bin);
         return switch (self.backend) {
             inline else => |*e| e.glyph(self, g, bin),
         };
     }
 
     pub fn colorGlyph(self: *TextSystem, g: Glyph, bin: u8) ?Sprite {
+        if (native_windows and g.native and g.color) {
+            const d = &self.direct.?;
+            const f = d.faces.items[g.font];
+            return d.colors.sprite(self, f.ptr, f.size, g, bin);
+        }
         if (supports_pango and g.color and self.backend == .pango) return self.backend.pango.colorGlyph(self, g, bin);
         return null;
     }
 
     pub fn positions(self: *TextSystem, g: Glyph) u8 {
+        if (native_windows and g.native) return self.direct.?.positions(self, g);
         if (!native_windows or self.backend != .truetype) return subpixel_bins;
         return self.backend.truetype.positions(self, g);
     }
@@ -366,6 +397,9 @@ pub const TextSystem = struct {
     }
 
     pub fn wrapAttributed(self: *TextSystem, s: []const u8, style: types.TextStyle, spans: []const types.Span, max_width: f32) []const Line {
+        if (native_windows and s.len > 0) if (self.direct) |*d| {
+            if (d.wrap(self, s, style, spans, max_width)) |rows| return rows else |_| {}
+        };
         return switch (self.backend) {
             inline else => |*e| e.wrap(self, s, style, spans, max_width),
         };

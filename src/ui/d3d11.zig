@@ -128,6 +128,7 @@ pub const Renderer = struct {
     classic_text_params: text_blend.Params = .{},
     classic_gray_params: text_blend.Params = .{},
     rgb_text: bool = true,
+    opaque_target: bool = true,
     frame: Target = .{},
     /// The size the last frame was drawn at, which the frame texture may be
     /// larger than (it is grown, never shrunk): what `read` and the copy to
@@ -358,6 +359,8 @@ pub const Renderer = struct {
         bindTarget(g, f.rtv.?);
         // The clear keeps the colour's own alpha: a backdrop window's client
         // area is transparent so the DWM's material shows through it.
+        // ClearType cannot supply independent coverage to a translucent target.
+        r.opaque_target = clear.a >= 1;
         const rgba: [4]f32 = .{ clear.r, clear.g, clear.b, clear.a };
         g.slot(*const fn (*Com, *Com, *const [4]f32) callconv(.winapi) void, ClearRenderTargetView)(g, f.rtv.?, &rgba);
         // The instances go up first: `setState` binds their view, and on the
@@ -533,7 +536,7 @@ pub const Renderer = struct {
         p.viewport = .{ size.w, size.h };
         p.scale = scale;
         p.time = r.time;
-        p.rgb_text = if (!r.rgb_text) 0 else if (r.group_depth > 0) -1 else 1;
+        p.rgb_text = if (!r.rgb_text) 0 else if (!r.opaque_target or r.group_depth > 0) -1 else 1;
         p.gamma = r.text_params.gamma;
         p.contrast = r.text_params.contrast;
         p.grayscale_contrast = r.text_params.grayscale_contrast;

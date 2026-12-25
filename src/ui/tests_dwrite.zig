@@ -1,5 +1,5 @@
 //! Windows coverage/compositing regressions. Direct2D draws the same
-//! glyph positions independently; this change does not replace shaping.
+//! glyph positions independently, with the actual face used to shape them.
 const std = @import("std");
 const ui = @import("ui.zig");
 const dwrite = @import("dwrite.zig");
@@ -30,7 +30,10 @@ fn compare(t: *ui.Tester, sample: Sample) !void {
     const rf = t.text.backend.truetype.run_fonts.items[f.id];
     const native = &t.text.atlas.native;
     try std.testing.expectEqual(@as(usize, 0), native.failures);
-    const face = native.fonts.get(.{ .face = @intFromPtr(rf.font), .simulations = 0 }) orelse return error.MissingNativeFace;
+    const face = if (layout.glyphs[0].native)
+        t.text.direct.?.faces.items[layout.glyphs[0].font].ptr
+    else
+        native.fonts.get(.{ .face = @intFromPtr(rf.font), .simulations = 0 }) orelse return error.MissingNativeFace;
     var indices: [Sample.words.len]u16 = undefined;
     var advances: [Sample.words.len]f32 = undefined;
     for (layout.glyphs, 0..) |glyph, i| {

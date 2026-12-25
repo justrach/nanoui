@@ -8,31 +8,32 @@ const font = @import("tt/font.zig");
 const blending = @import("text_blend.zig");
 pub const enabled = @import("builtin").os.tag == .windows and !@import("build_options").portable;
 
-const Guid = extern struct { a: u32, b: u16, c: u16, d: [8]u8 };
+pub const Guid = extern struct { a: u32, b: u16, c: u16, d: [8]u8 };
 const factory5_iid: Guid = .{ .a = 0x958db99a, .b = 0xbe2a, .c = 0x4f09, .d = .{ 0xaf, 0x7d, 0x65, 0x18, 0x98, 0x03, 0xd1, 0xd3 } };
 const face3_iid: Guid = .{ .a = 0xd37d7598, .b = 0x09be, .c = 0x4222, .d = .{ 0xa2, 0x36, 0x20, 0x81, 0x34, 0x1c, 0xc1, 0xf2 } };
 const params1_iid: Guid = .{ .a = 0x94413cf4, .b = 0xa6fc, .c = 0x4248, .d = .{ 0x8b, 0x50, 0x66, 0x74, 0x34, 0x8f, 0xca, 0xd3 } };
-const Com = extern struct {
+pub const Com = extern struct {
     vtable: [*]const *const anyopaque,
 
-    fn method(self: *Com, comptime index: usize, comptime F: type) F {
+    pub fn method(self: *Com, comptime index: usize, comptime F: type) F {
         return @ptrCast(@alignCast(self.vtable[index]));
     }
 
-    fn release(self: *Com) void {
+    pub fn release(self: *Com) void {
         if (enabled) _ = self.method(2, *const fn (*Com) callconv(.winapi) u32)(self);
     }
 };
 extern "dwrite" fn DWriteCreateFactory(u32, *const Guid, *?*Com) callconv(.winapi) i32;
 extern "user32" fn SystemParametersInfoW(u32, u32, *anyopaque, u32) callconv(.winapi) i32;
-const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
-const GlyphRun = extern struct {
+pub const Rect = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
+pub const Offset = extern struct { advance: f32, ascender: f32 };
+pub const GlyphRun = extern struct {
     face: *Com,
     em_size: f32,
     count: u32 = 1,
-    indices: *const u16,
-    advances: ?*const f32 = null,
-    offsets: ?*const anyopaque = null,
+    indices: [*]const u16,
+    advances: ?[*]const f32 = null,
+    offsets: ?[*]const Offset = null,
     sideways: i32 = 0,
     bidi_level: u32 = 0,
 };
@@ -123,7 +124,7 @@ pub const Cache = struct {
         self.scratch.deinit(gpa);
     }
 
-    fn initialize(self: *Cache) !void {
+    pub fn initialize(self: *Cache) !void {
         if (self.factory != null) return;
         if (self.unavailable) return error.DirectWriteUnavailable;
         errdefer self.unavailable = true;
@@ -230,7 +231,7 @@ pub const Cache = struct {
         return f;
     }
 
-    fn face3(base: *Com) !*Com {
+    pub fn face3(base: *Com) !*Com {
         var result: ?*Com = null;
         if (base.method(0, *const fn (*Com, *const Guid, *?*Com) callconv(.winapi) i32)(base, &face3_iid, &result) < 0) return error.DirectWriteFontFace;
         return result orelse return error.DirectWriteFontFace;
@@ -253,7 +254,11 @@ pub const Cache = struct {
     }
 
     pub fn positions(self: *Cache, gpa: std.mem.Allocator, rf: anytype, scale: f32) !u8 {
-        const m = self.mode(try self.face(gpa, rf), rf.size, scale);
+        return self.facePositions(try self.face(gpa, rf), rf.size, scale);
+    }
+
+    pub fn facePositions(self: *Cache, f: *Com, size: f32, scale: f32) u8 {
+        const m = self.mode(f, size, scale);
         if (m.rendering <= 3) return 1;
         if (self.cleartype) return 6;
         return switch (m.rendering) {
@@ -272,11 +277,11 @@ pub const Cache = struct {
         return .{ .params = .{ .gamma = blending.gammaRatios(gamma), .contrast = contrast, .grayscale_contrast = contrast }, .clear_level = std.math.clamp(level, 0, 1) };
     }
 
-    fn analyze(self: *Cache, run: *const GlyphRun, phase: f32, rendering: u32, grid: u32, clear: bool) !struct { analysis: *Com, bounds: Rect } {
+    pub fn analyze(self: *Cache, run: *const GlyphRun, phase: f32, y: f32, rendering: u32, grid: u32, clear: bool) !struct { analysis: *Com, bounds: Rect } {
         const factory = self.factory.?;
         var analysis: ?*Com = null;
         // Factory3 accepts the high-DPI downsampled rendering mode too.
-        if (factory.method(31, *const fn (*Com, *const GlyphRun, ?*const anyopaque, u32, u32, u32, u32, f32, f32, *?*Com) callconv(.winapi) i32)(factory, run, null, rendering, 0, grid, if (clear) 0 else 1, phase, 0, &analysis) < 0) return error.DirectWriteAnalysis;
+        if (factory.method(31, *const fn (*Com, *const GlyphRun, ?*const anyopaque, u32, u32, u32, u32, f32, f32, *?*Com) callconv(.winapi) i32)(factory, run, null, rendering, 0, grid, if (clear) 0 else 1, phase, y, &analysis) < 0) return error.DirectWriteAnalysis;
         const a = analysis orelse return error.DirectWriteAnalysis;
         errdefer a.release();
         var bounds: Rect = undefined;
@@ -286,11 +291,15 @@ pub const Cache = struct {
 
     pub fn rasterize(self: *Cache, gpa: std.mem.Allocator, rf: anytype, glyph: u16, scale: f32, phase: f32) !?Bitmap {
         if (!enabled) return null;
-        const run: GlyphRun = .{ .face = try self.face(gpa, rf), .em_size = rf.size * scale, .indices = &glyph };
-        const m = self.mode(run.face, rf.size, scale);
-        const gray = try self.analyze(&run, phase, m.rendering, m.grid, false);
+        return self.rasterizeFace(gpa, try self.face(gpa, rf), rf.size, glyph, scale, phase);
+    }
+
+    pub fn rasterizeFace(self: *Cache, gpa: std.mem.Allocator, f: *Com, size: f32, glyph: u16, scale: f32, phase: f32) !?Bitmap {
+        const run: GlyphRun = .{ .face = f, .em_size = size * scale, .indices = @ptrCast(&glyph) };
+        const m = self.mode(f, size, scale);
+        const gray = try self.analyze(&run, phase, 0, m.rendering, m.grid, false);
         defer gray.analysis.release();
-        const clear = if (self.cleartype) try self.analyze(&run, phase, m.rendering, m.grid, true) else null;
+        const clear = if (self.cleartype) try self.analyze(&run, phase, 0, m.rendering, m.grid, true) else null;
         defer if (clear) |c| c.analysis.release();
         if (m.rendering == 2) {
             if (self.classic_grayscale_blending == null)

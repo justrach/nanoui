@@ -82,6 +82,20 @@ Without `span_box`, backgrounds retain the existing glyph-fitted shape.
 for text, placeholder, suggestion, wrapping, selection, and caret geometry.
 Defaults remain regular proportional text.
 
+## Windows text
+
+Win32 windows and the offscreen Tester use DirectWrite for paragraph
+layout, line breaking, font fallback and glyph rendering. Text fields use
+the same layout for hit testing, selection and IME placement. DirectWrite
+color layers are composited into the image atlas, with the same glyph's
+monochrome outline as a fallback. On transparent targets D3D11 uses
+grayscale coverage for monochrome text.
+
+If DirectWrite cannot initialize, nanoui uses the built-in TrueType
+typesetter. A layout error affects only that paragraph. Later paragraphs
+can still use DirectWrite. A portable build uses the built-in typesetter
+and rasterizer throughout.
+
 ## Layout and offscreen rendering
 
 Multiline fields depend on the previous layout's width. They request a

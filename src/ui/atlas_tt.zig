@@ -39,7 +39,7 @@ pub const RunFont = struct {
     embolden: f32 = 0,
 };
 
-pub const Key = struct { font: u16, glyph: u16, bin: u8 };
+pub const Key = struct { font: u16, glyph: u16, bin: u8, native: bool = false };
 const SymbolKey = struct { name: u64, size_bits: u32, weight: u8 };
 
 pub const Atlas = struct {
@@ -225,22 +225,26 @@ pub const Atlas = struct {
                 a.native.failures += 1;
                 return a.rasterizePortable(rf, g, bin);
             }) orelse return null;
-            // Native coverage is already grid-fitted. Keep its texels at
-            // 1:1 physical pixels; no second smoothing or bitmap scaling.
-            const w = bitmap.w + 2 * pad;
-            const h = bitmap.h + 2 * pad;
-            const at = a.place(w, h) orelse return null;
-            a.scratch.resize(a.gpa, w * h) catch return null;
-            @memset(a.scratch.items, 0);
-            for (0..bitmap.h) |y| @memcpy(a.scratch.items[(y + pad) * w + pad ..][0..bitmap.w], bitmap.bytes[y * bitmap.stride ..][0..bitmap.w]);
-            a.blit(at, w, h, a.scratch.items);
-            for (0..bitmap.h) |y| {
-                const dst = ((at[1] + @as(u32, @intCast(y)) + pad) * a.size + at[0] + pad) * 4;
-                @memcpy(a.native_pixels[dst..][0 .. bitmap.w * 4], bitmap.rgb[y * bitmap.w * 4 ..][0 .. bitmap.w * 4]);
-            }
-            return .{ .uv = a.uv(at, w, h), .x = (bitmap.x - @as(f32, pad)) / a.scale, .y = (-bitmap.y - @as(f32, pad)) / a.scale, .w = @as(f32, @floatFromInt(w)) / a.scale, .h = @as(f32, @floatFromInt(h)) / a.scale };
+            return a.placeNative(bitmap);
         }
         return a.rasterizePortable(rf, g, bin);
+    }
+
+    pub fn placeNative(a: *Atlas, bitmap: windows.Bitmap) ?Sprite {
+        // Native coverage is already grid-fitted. Keep its texels at
+        // 1:1 physical pixels; no second smoothing or bitmap scaling.
+        const w = bitmap.w + 2 * pad;
+        const h = bitmap.h + 2 * pad;
+        const at = a.place(w, h) orelse return null;
+        a.scratch.resize(a.gpa, w * h) catch return null;
+        @memset(a.scratch.items, 0);
+        for (0..bitmap.h) |y| @memcpy(a.scratch.items[(y + pad) * w + pad ..][0..bitmap.w], bitmap.bytes[y * bitmap.stride ..][0..bitmap.w]);
+        a.blit(at, w, h, a.scratch.items);
+        for (0..bitmap.h) |y| {
+            const dst = ((at[1] + @as(u32, @intCast(y)) + pad) * a.size + at[0] + pad) * 4;
+            @memcpy(a.native_pixels[dst..][0 .. bitmap.w * 4], bitmap.rgb[y * bitmap.w * 4 ..][0 .. bitmap.w * 4]);
+        }
+        return .{ .uv = a.uv(at, w, h), .x = (bitmap.x - @as(f32, pad)) / a.scale, .y = (-bitmap.y - @as(f32, pad)) / a.scale, .w = @as(f32, @floatFromInt(w)) / a.scale, .h = @as(f32, @floatFromInt(h)) / a.scale };
     }
 
     fn rasterizePortable(a: *Atlas, rf: RunFont, g: u16, bin: u8) ?Sprite {

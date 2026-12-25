@@ -243,6 +243,7 @@ test "a family gets its nearest weight, and fonts go away again" {
     var s: Blank = .{};
     var t = try tester(&s);
     defer t.deinit();
+    errdefer ui.unregisterFontFamilies("family-w");
     try add("family-w", 400, .{ .family = "", .weight = .{ 100, 300 } });
     try add("family-w", 700, .{ .family = "", .weight = .{ 400, 400 } });
     try add("family-w", 900, .{ .family = "", .weight = .{ 900, 900 } });
@@ -353,7 +354,7 @@ test "an icon font's ligature turns a word into its glyph, and spaced letters do
     var s: Blank = .{};
     var t = try tester(&s);
     defer t.deinit();
-    if (text_mod.portable and t.text.backend == .truetype) return error.SkipZigTest;
+    if (text_mod.portable and t.text.backend == .truetype and !@import("dwrite.zig").enabled) return error.SkipZigTest;
     defer ui.unregisterFontFamilies("family-icons");
     const gpa = testing.allocator;
     const bytes = try testfont.build(gpa, .{ .family = "Icons", .ligature = "home", .ligature_advance = 1400 });

@@ -299,12 +299,27 @@ pub const Engine = struct {
         const styled = rich.styled(spans);
         const k = System.key(s, style, (@as(u64, @intFromFloat(@max(0, @min(max_width, 1e6)))) + 2) ^ (if (styled) rich.spansHash(spans, 0, s.len) else 0));
         if (ts.wraps.get(ts.gpa, k)) |lines| return lines;
-        const lay = if (styled) text.rich.layout(ts, s, style, spans, 0) else ts.layout(s, style);
+        const runs = if (styled) spans else &.{};
+        const lay = ts.layoutAttributed(s, style, runs, 0, false);
         var lines: std.ArrayList(Line) = .empty;
         defer lines.deinit(ts.gpa);
         breakLines(ts.gpa, &lines, s, lay, @max(1, max_width)) catch {};
         if (lines.items.len == 0) lines.append(ts.gpa, .{ .start = 0, .end = 0, .width = 0 }) catch {};
-        return ts.wraps.put(ts.gpa, k, lines.toOwnedSlice(ts.gpa) catch return &.{});
+        const rows = lines.toOwnedSlice(ts.gpa) catch return &.{};
+        // A valid row within a failed paragraph could otherwise be reshaped
+        // by DirectWrite at paint time. The wrap outlives the single-line cache.
+        if (native_windows and ts.direct != null and !ts.atlas.native.unavailable) {
+            for (rows) |*row| {
+                const part = ts.layoutAttributed(s[row.start..row.end], style, runs, row.start, false);
+                const saved = ts.gpa.create(Layout) catch continue;
+                saved.* = .{ .width = part.width, .glyphs = ts.gpa.dupe(Glyph, part.glyphs) catch {
+                    ts.gpa.destroy(saved);
+                    continue;
+                } };
+                row.shaped = saved;
+            }
+        }
+        return ts.wraps.put(ts.gpa, k, rows);
     }
 };
 

@@ -17,6 +17,7 @@ pub const Glyph = struct {
     // Byte length of a cluster drawn by the host when no font has it.
     host: u16 = 0,
     color: bool = false,
+    native: if (@import("builtin").os.tag == .windows) bool else void = if (@import("builtin").os.tag == .windows) false else {},
 };
 
 /// A backend can keep precise insertion points and the original wrapped
@@ -41,7 +42,13 @@ pub fn Data(comptime Geometry: type) type {
             shaped: if (Geometry == void) void else ?*const Layout = if (Geometry == void) {} else null,
 
             pub fn deinit(l: Line, gpa: std.mem.Allocator) void {
-                if (Geometry != void) if (l.shaped) |sh| sh.deinit(gpa);
+                if (Geometry != void) if (l.shaped) |sh| {
+                    // Native geometry embeds its layout. A fallback row owns
+                    // a standalone layout instead.
+                    const standalone = sh.geometry == null;
+                    sh.deinit(gpa);
+                    if (standalone) gpa.destroy(sh);
+                };
             }
         };
     };

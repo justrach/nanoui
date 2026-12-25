@@ -35,7 +35,7 @@ pub const Shared = struct {
             .gpa = gpa,
             .renderer = renderer,
             .text = if (portable)
-                .init(gpa, if (@import("text_system.zig").supports_pango) .{ .pango = null } else .truetype)
+                .init(gpa, if (@import("text_system.zig").supports_pango) .{ .pango = null } else if (@import("builtin").os.tag == .windows) text.TextSystem.windows_engine else .truetype)
             else
                 .init(gpa, renderer.device),
         };
