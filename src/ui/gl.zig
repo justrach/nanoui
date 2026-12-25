@@ -138,6 +138,7 @@ pub const DEPTH_TEST = 0x0B71;
 pub const FRAMEBUFFER_SRGB = 0x8DB9;
 pub const ONE = 1;
 pub const ONE_MINUS_SRC_ALPHA = 0x0303;
+pub const ONE_MINUS_SRC1_COLOR = 0x88FA;
 pub const VERTEX_SHADER = 0x8B31;
 pub const FRAGMENT_SHADER = 0x8B30;
 pub const COMPILE_STATUS = 0x8B81;

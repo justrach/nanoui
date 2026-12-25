@@ -113,6 +113,58 @@ test "the OpenGL ES renderer draws what the CPU renderer draws" {
     try scenes(true);
 }
 
+test "OpenGL and CPU use Cairo LCD only for aligned text on opaque targets" {
+    if (!@import("text_system.zig").supports_pango) return error.SkipZigTest;
+    const egl = Egl.init(false) orelse return error.SkipZigTest;
+    defer egl.deinit();
+    if (!gl.load()) return error.SkipZigTest;
+    var r = try Renderer.init();
+    defer r.deinit();
+    var mask: raster.Mask = .{ .size = 1, .pixels = &.{96}, .native_pixels = &.{ 64, 128, 192, 255 } };
+    r.sync(mask, 1, .{}, 0);
+    const glyph: gpu.Instance = .{
+        .kind = gpu.Kind.text,
+        .rect = .{ 0, 0, 1, 1 },
+        .uv = .{ 0, 0, 1, 1 },
+        .color = .{ 0, 0, 0, 1 },
+    };
+    const gray = [4]u8{ 159, 159, 159, 255 };
+    try checkLcd(&r, mask, &.{glyph}, .white, .{ 63, 127, 191, 255 });
+    try checkLcd(&r, mask, &.{glyph}, .transparent, .{ 0, 0, 0, 96 });
+    var moved = glyph;
+    moved.rect[2] = 2;
+    try checkLcd(&r, mask, &.{moved}, .white, gray);
+    moved = glyph;
+    moved.rect[0] = 0.25;
+    try checkLcd(&r, mask, &.{moved}, .white, gray);
+    moved = glyph;
+    moved.xf[0] = 0.1;
+    try checkLcd(&r, mask, &.{moved}, .white, gray);
+    var begin = glyph;
+    begin.kind = gpu.Kind.layer_begin;
+    var end = glyph;
+    end.kind = gpu.Kind.layer_end;
+    try checkLcd(&r, mask, &.{ begin, glyph, end }, .white, gray);
+    var tint = glyph;
+    tint.color = .{ 1, 0, 0, 0.5 };
+    try checkLcd(&r, mask, &.{tint}, .white, .{ 159, 191, 255, 255 });
+    mask.native_pixels = &.{};
+    r.sync(mask, 2, .{}, 0);
+    try checkLcd(&r, mask, &.{glyph}, .white, gray);
+}
+
+fn checkLcd(r: *Renderer, mask: raster.Mask, scene: []const gpu.Instance, clear: ui.Color, expected: [4]u8) !void {
+    var cpu: [4]u8 = undefined;
+    raster.draw(.{ .bytes = &cpu, .width = 1, .height = 1 }, scene, mask, .{}, 1, clear);
+    try testing.expectEqual(expected, cpu);
+    r.draw(scene, .{ .w = 1, .h = 1 }, 1, clear, 0, 0);
+    const px = try r.read(testing.allocator);
+    defer px.deinit(testing.allocator);
+    for (px.bytes, expected) |actual, want| {
+        try testing.expect(@abs(@as(i16, actual) - @as(i16, want)) <= 1);
+    }
+}
+
 /// The scenes, drawn by both renderers.
 fn scenes(es: bool) !void {
     const gpa = testing.allocator;

@@ -29,6 +29,17 @@ const Context = ctx_mod.Context;
 const Window = @import("window.zig").Window;
 
 pub const Surface = struct {
+    const font_events = [_][*:0]const u8{
+        "notify::gtk-font-name",
+        "notify::gtk-xft-dpi",
+        "notify::gtk-xft-antialias",
+        "notify::gtk-xft-rgba",
+        "notify::gtk-xft-hinting",
+        "notify::gtk-xft-hintstyle",
+        "notify::gtk-hint-font-metrics",
+        "notify::gtk-font-rendering",
+    };
+
     gpa: std.mem.Allocator,
     window: *Window,
     area: *gtk.Widget,
@@ -66,7 +77,7 @@ pub const Surface = struct {
     in_frame: bool = false,
     pending: bool = false,
     first_drawn: bool = false,
-    font_signals: [5]c_ulong = @splat(0),
+    font_signals: [font_events.len]c_ulong = @splat(0),
     fonts_changed: bool = false,
     active_signal: c_ulong = 0,
     /// A clipboard read can dispatch the close event in a nested loop.
@@ -98,8 +109,7 @@ pub const Surface = struct {
         };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
         if (g.gtk_settings_get_default()) |settings| {
-            const events = [_][*:0]const u8{ "notify::gtk-font-name", "notify::gtk-xft-dpi", "notify::gtk-xft-antialias", "notify::gtk-xft-hinting", "notify::gtk-xft-hintstyle" };
-            for (events, &self.font_signals) |event, *id| id.* = g.g_signal_connect_data(settings, event, @ptrCast(&onFontChanged), self, null, 0);
+            for (font_events, &self.font_signals) |event, *id| id.* = g.g_signal_connect_data(settings, event, @ptrCast(&onFontChanged), self, null, 0);
         }
         self.ctx = .init(gpa, &self.text);
         self.ctx.renderer = if (self.gl) "OpenGL" else "CPU";
@@ -178,6 +188,8 @@ pub const Surface = struct {
         if (self.size.w <= 0 or self.size.h <= 0) return;
         self.pending = false;
         if (self.fonts_changed) {
+            // Refresh clears the glyph atlas used by the retained quads.
+            self.ctx.retain.scroll_scene_ok = false;
             self.text.refresh() catch |err| {
                 std.log.warn("could not refresh GTK fonts ({s}), keeping the previous context", .{@errorName(err)});
             };
@@ -410,6 +422,7 @@ pub fn resized(s: *Surface, w: *gtk.Widget) void {
     const size: types.Size = .{ .w = @floatFromInt(g.gtk_widget_get_allocated_width(w)), .h = @floatFromInt(g.gtk_widget_get_allocated_height(w)) };
     const scale: f32 = @floatFromInt(@max(1, g.gtk_widget_get_scale_factor(w)));
     if (size.w == s.size.w and size.h == s.size.h and scale == s.scale) return;
+    if (scale != s.scale) s.fonts_changed = true;
     s.size = size;
     s.scale = scale;
     s.text.setScale(scale);

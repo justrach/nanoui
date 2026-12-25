@@ -56,6 +56,16 @@ directly instead of enumerating families. With Pango 1.50 or later,
 nanoui uses the per-glyph color flag to preserve color emoji when
 both the font and Cairo support them. Earlier versions use a mask.
 
+GTK windows follow the widget's font hinting, metrics, glyph rounding and
+antialiasing. When GTK requests subpixel rendering, Cairo applies the
+desktop's subpixel order. The CPU and desktop OpenGL renderers blend each
+channel separately for pixel-aligned text on an opaque window. Transparent
+windows, offscreen layers, transformed text and renderers without LCD
+support use a separate grayscale mask. Disabling antialiasing in GTK gives
+binary masks. Font settings and scale changes refresh the layout on the
+next frame. The offscreen Pango Tester keeps grayscale masks and fractional
+advances independent of desktop settings.
+
 `TextStyle.span_box` gives highlighted spans a line-based background:
 
 ```zig

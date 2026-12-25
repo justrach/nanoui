@@ -31,6 +31,7 @@ pub fn makeApp(gpa: std.mem.Allocator) !*App {
 }
 
 test {
+    _ = @import("tests_font_options.zig");
     _ = @import("tests_titlebar.zig");
 }
 

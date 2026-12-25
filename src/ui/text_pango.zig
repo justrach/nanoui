@@ -161,6 +161,8 @@ pub const Engine = struct {
     widget: Widget,
     api: *const p.Api,
     ctx: p.P,
+    lcd_options: ?p.P = null,
+    measure: ?struct { cr: p.P, scale: f64 } = null,
     system_map: p.P,
     gpa: std.mem.Allocator,
     files: fonts.Files = .{},
@@ -176,11 +178,21 @@ pub const Engine = struct {
         };
         const options = if (a.pango_cairo_context_get_font_options(ctx)) |o| a.cairo_font_options_copy(o) else a.cairo_font_options_create();
         defer a.cairo_font_options_destroy(options);
-        a.cairo_font_options_set_antialias(options, 2); // GRAY, atlas masks have one channel
-        a.cairo_font_options_set_hint_metrics(options, 1); // OFF, keep fractional advances
+        // Keep GTK's subpixel order for the separate LCD pass. The base
+        // mask must still be genuine grayscale for compositing and transforms.
+        const lcd = if (widget != null and a.cairo_font_options_get_antialias(options) == 3)
+            a.cairo_font_options_copy(options)
+        else
+            null;
+        if (widget == null or a.cairo_font_options_get_antialias(options) != 1)
+            a.cairo_font_options_set_antialias(options, 2);
+        if (widget == null) {
+            // The offscreen Tester always measures fractional advances.
+            a.cairo_font_options_set_hint_metrics(options, 1); // OFF
+            if (p.optional.pango_context_set_round_glyph_positions) |set| set(ctx, 0);
+        }
         a.pango_cairo_context_set_font_options(ctx, options);
-        if (p.optional.pango_context_set_round_glyph_positions) |set| set(ctx, 0);
-        var e: Engine = .{ .widget = widget, .api = a, .ctx = ctx, .gpa = gpa, .system_map = a.g_object_ref(a.pango_context_get_font_map(ctx)) };
+        var e: Engine = .{ .widget = widget, .api = a, .ctx = ctx, .lcd_options = lcd, .gpa = gpa, .system_map = a.g_object_ref(a.pango_context_get_font_map(ctx)) };
         e.syncFonts();
         return e;
     }
@@ -196,6 +208,7 @@ pub const Engine = struct {
         e.reset();
         e.runs.deinit(e.gpa);
         e.files.clear(e);
+        if (e.lcd_options) |options| e.api.cairo_font_options_destroy(options);
         e.api.g_object_unref(e.ctx);
         e.api.g_object_unref(e.system_map);
     }
@@ -236,10 +249,41 @@ pub const Engine = struct {
     }
 
     pub fn reset(e: *Engine) void {
+        if (e.measure) |m| e.api.cairo_destroy(m.cr);
+        e.measure = null;
         for (e.runs.items) |f| e.api.g_object_unref(f);
         e.runs.clearRetainingCapacity();
         e.generation +%= 1;
     }
+
+    // Hinting at device scale can change the ink bounds by more than a
+    // pixel. Measure with drawGlyph's transform without changing layout.
+    fn inkBounds(e: *Engine, sf: p.P, g: *const p.CairoGlyph, scale: f64) ?p.Extents {
+        const a = e.api;
+        var ext: p.Extents = undefined;
+        if (scale == 1 or e.widget == null) {
+            a.cairo_scaled_font_glyph_extents(sf, g, 1, &ext);
+            return ext;
+        }
+        if (e.measure == null or e.measure.?.scale != scale) {
+            if (e.measure) |m| a.cairo_destroy(m.cr);
+            const surf = a.cairo_image_surface_create(0, 0, 0); // ARGB32, no pixels needed
+            defer a.cairo_surface_destroy(surf);
+            const cr = a.cairo_create(surf);
+            a.cairo_scale(cr, scale, scale);
+            e.measure = .{ .cr = cr, .scale = scale };
+        }
+        const cr = e.measure.?.cr;
+        a.cairo_set_scaled_font(cr, sf);
+        a.cairo_glyph_extents(cr, g, 1, &ext);
+        if (a.cairo_status(cr) != 0) {
+            a.cairo_destroy(cr);
+            e.measure = null;
+            return null;
+        }
+        return ext;
+    }
+
     pub fn fontId(e: *Engine, f: p.P) !u16 {
         for (e.runs.items, 0..) |known, i| if (f == known) return @intCast(i);
         if (e.runs.items.len >= 0xffff) return error.TooManyFonts;
@@ -412,15 +456,16 @@ fn render(e: *Engine, ts: *System, g: text.Glyph, bin: u8, key: ?u64) ?text.Spri
     const a = e.api;
     const sf = a.pango_cairo_font_get_scaled_font(e.runs.items[g.font]) orelse return null;
     var glyph: p.CairoGlyph = .{ .id = g.glyph, .x = 0, .y = 0 };
-    var ext: p.Extents = undefined;
-    a.cairo_scaled_font_glyph_extents(sf, &glyph, 1, &ext);
-    if (ext.w <= 0 or ext.h <= 0) return null;
     const scale: f64 = ts.scale;
+    const ext = e.inkBounds(sf, &glyph, scale) orelse return null;
+    if (ext.w <= 0 or ext.h <= 0) return null;
     const phase = @as(f64, @floatFromInt(bin)) / text.subpixel_bins;
-    const x = @floor(ext.x * scale + phase) - 1;
-    const y = @floor(ext.y * scale) - 1;
-    const width = @ceil((ext.x + ext.w) * scale + phase) - x + 1;
-    const height = @ceil((ext.y + ext.h) * scale) - y + 1;
+    const lcd = key == null and e.lcd_options != null;
+    const pad: f64 = if (lcd) 2 else 1; // LCD filters reach one pixel further.
+    const x = @floor(ext.x * scale + phase) - pad;
+    const y = @floor(ext.y * scale) - pad;
+    const width = @ceil((ext.x + ext.w) * scale + phase) - x + pad;
+    const height = @ceil((ext.y + ext.h) * scale) - y + pad;
     if (!(width > 0 and width <= 4096 and height > 0 and height <= 4096)) return null;
     const w: u32 = @intFromFloat(width);
     const h: u32 = @intFromFloat(height);
@@ -432,18 +477,9 @@ fn render(e: *Engine, ts: *System, g: text.Glyph, bin: u8, key: ?u64) ?text.Spri
     const atlas = &ts.atlas;
     atlas.scratch.resize(e.gpa, 4 * w * h) catch return null;
     const bytes = atlas.scratch.items;
-    @memset(bytes, 0);
-    const surf = a.cairo_image_surface_create_for_data(bytes.ptr, 0, @intCast(w), @intCast(h), @intCast(w * 4));
-    defer a.cairo_surface_destroy(surf);
-    const cr = a.cairo_create(surf);
-    defer a.cairo_destroy(cr);
-    a.cairo_scale(cr, scale, scale);
-    a.cairo_set_scaled_font(cr, sf);
-    a.cairo_set_source_rgba(cr, 1, 1, 1, 1);
     glyph.x = (phase - x) / scale;
     glyph.y = -y / scale;
-    a.cairo_show_glyphs(cr, &glyph, 1);
-    a.cairo_surface_flush(surf);
+    if (!drawGlyph(a, sf, &glyph, scale, bytes, w, h, null)) return null;
     if (key) |k| {
         const entry = ts.images.get(k, .{ .pixels = .{ .bgra = bytes, .width = w, .height = h } }, @max(w, h)) orelse return null;
         sp.uv = entry.uv;
@@ -451,9 +487,34 @@ fn render(e: *Engine, ts: *System, g: text.Glyph, bin: u8, key: ?u64) ?text.Spri
         for (0..w * h) |i| bytes[i] = bytes[4 * i + 3];
         const at = atlas.place(w, h) orelse return null;
         atlas.blit(at, w, h, bytes[0 .. w * h]);
+        if (lcd and atlas.ensureLcd() and drawGlyph(a, sf, &glyph, scale, bytes, w, h, e.lcd_options)) {
+            // Cairo has applied the panel order. Convert BGRA to RGB + tag.
+            for (0..h) |row| {
+                const dst = ((at[1] + row) * atlas.size + at[0]) * 4;
+                for (0..w) |col| {
+                    const src = bytes[(row * w + col) * 4 ..][0..4];
+                    atlas.native_pixels[dst + col * 4 ..][0..4].* = .{ src[2], src[1], src[0], 255 };
+                }
+            }
+        }
         sp.uv = atlas.uv(at, w, h);
     }
     return sp;
+}
+
+fn drawGlyph(a: *const p.Api, sf: p.P, glyph: *const p.CairoGlyph, scale: f64, bytes: []u8, w: u32, h: u32, options: ?p.P) bool {
+    @memset(bytes, 0);
+    const surf = a.cairo_image_surface_create_for_data(bytes.ptr, 0, @intCast(w), @intCast(h), @intCast(w * 4));
+    defer a.cairo_surface_destroy(surf);
+    const cr = a.cairo_create(surf);
+    defer a.cairo_destroy(cr);
+    a.cairo_scale(cr, scale, scale);
+    a.cairo_set_scaled_font(cr, sf);
+    if (options) |o| a.cairo_set_font_options(cr, o);
+    a.cairo_set_source_rgba(cr, 1, 1, 1, 1);
+    a.cairo_show_glyphs(cr, glyph, 1);
+    a.cairo_surface_flush(surf);
+    return a.cairo_status(cr) == 0;
 }
 
 pub fn decode(s: []const u8, i: usize) u21 {

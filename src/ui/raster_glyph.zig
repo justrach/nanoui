@@ -1,6 +1,5 @@
 //! The CPU renderer's text quads (`raster.zig`): glyph coverage sampled
-//! from the atlas, as Metal's linear filter does, and native Windows glyphs
-//! blended as the Direct3D 11 shader blends them.
+//! from the atlas, with per-channel coverage for Cairo LCD and ClearType.
 const std = @import("std");
 const gpu = @import("gpu.zig");
 const raster = @import("raster.zig");
@@ -34,13 +33,26 @@ fn sample(mask: Mask, u: f32, v: f32) f32 {
     return (top + (bottom - top) * ty) / 255;
 }
 
-/// A text quad: its atlas cell's coverage, native ClearType and grayscale
-/// glyphs blended as DirectWrite blends them, by the quad's color.
+/// Keep in sync with the OpenGL shader. An LCD texel must land on
+/// exactly one display pixel with the original orientation.
+fn lcdAligned(i: *const gpu.Instance, scale: f32, size: u32) bool {
+    if (i.turn[0] != 0 or i.vel[0] != 0 or i.vel[1] != 0 or i.vel[2] == 2) return false;
+    const side: f32 = @floatFromInt(size);
+    for (0..2) |k| {
+        const origin = i.rect[k] * scale;
+        if (@abs(origin - @round(origin)) >= 0.001) return false;
+        if (@abs(i.rect[k + 2] * scale - (i.uv[k + 2] - i.uv[k]) * side) >= 0.001) return false;
+    }
+    return true;
+}
+
 pub fn glyph(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, scale: f32, b: [4]usize) void {
     if (mask.size == 0) return;
     const inv = 1 / scale;
     const c = i.color;
     const rot = i.xf[0] != 0 or i.xf[1] != 0 or i.pulse[0] > 0 or gpu.hasMatrix(i);
+    const native_mask = mask.native_pixels.len > 0 and
+        (@import("builtin").os.tag != .linux or (!rot and lcdAligned(i, scale, mask.size)));
     for (b[1]..b[3]) |y| {
         const wy = (@as(f32, @floatFromInt(y)) + 0.5) * inv;
         const row = y * out.width * 4;
@@ -56,7 +68,7 @@ pub fn glyph(out: gpu.Pixels, i: *const gpu.Instance, mask: Mask, scale: f32, b:
             // A truncated line fading out, as the shader fades it.
             if (i.border_width > 0) opacity *= std.math.clamp((i.radius - wx) / i.border_width, 0, 1);
             const at = row + x * 4;
-            if (mask.native_pixels.len > 0) {
+            if (native_mask) {
                 const side: f32 = @floatFromInt(mask.size);
                 const ax: usize = @intFromFloat(std.math.clamp(@floor(u * side), 0, side - 1));
                 const ay: usize = @intFromFloat(std.math.clamp(@floor(v * side), 0, side - 1));

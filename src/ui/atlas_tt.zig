@@ -47,7 +47,7 @@ pub const Atlas = struct {
     size: u32 = initial_size,
     scale: f32 = 2,
     pixels: []u8,
-    /// RGB coverage plus a tag: 255/254 Natural/Classic ClearType,
+    /// RGB coverage plus a tag: 255 Cairo LCD or Natural ClearType, 254 Classic,
     /// 128/127 Natural/Classic native grayscale,
     /// zero portable glyph/icon. Parallel to the existing scalar atlas.
     native_pixels: []u8,
@@ -110,9 +110,24 @@ pub const Atlas = struct {
         a.shelf_y = 0;
         a.shelf_h = 0;
         @memset(a.pixels, 0);
-        @memset(a.native_pixels, 0);
+        if (windows.enabled) {
+            @memset(a.native_pixels, 0);
+        } else {
+            // GTK may have switched back to grayscale.
+            a.gpa.free(a.native_pixels);
+            a.native_pixels = &.{};
+        }
         a.generation += 1;
         a.resets += 1;
+    }
+
+    /// Allocated on the first LCD glyph after a reset. The scalar atlas
+    /// always remains usable, including on allocation failure.
+    pub fn ensureLcd(a: *Atlas) bool {
+        if (a.native_pixels.len != 0) return true;
+        a.native_pixels = a.gpa.alloc(u8, a.pixels.len * 4) catch return false;
+        @memset(a.native_pixels, 0);
+        return true;
     }
 
     fn makeRoom(a: *Atlas) void {

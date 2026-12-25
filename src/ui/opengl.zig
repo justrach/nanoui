@@ -12,7 +12,7 @@ const glass = @import("glass.zig");
 const raster = @import("raster.zig");
 const gl = @import("gl.zig");
 
-const source = @embedFile("shader.glsl");
+const source = @embedFile("shader.glsl") ++ "\n" ++ @embedFile("glass.glsl");
 const stride = @sizeOf(gpu.Instance);
 
 /// A texture and the framebuffer that draws into it.
@@ -48,6 +48,9 @@ pub const Renderer = struct {
     /// OpenGL ES 3, not OpenGL 3.3.
     es: bool = false,
     quad: u32,
+    lcd_quad: u32 = 0,
+    lcd_failed: bool = false,
+    lcd_atlas: u32 = 0,
     pane: u32,
     down: u32,
     blur: u32,
@@ -113,11 +116,11 @@ pub const Renderer = struct {
 
     pub fn deinit(r: *Renderer) void {
         const g = &gl.api;
-        for ([_]u32{ r.quad, r.pane, r.down, r.blur }) |p| if (p != 0) g.glDeleteProgram(p);
+        for ([_]u32{ r.quad, r.lcd_quad, r.pane, r.down, r.blur }) |p| if (p != 0) g.glDeleteProgram(p);
         if (r.vao != 0) g.glDeleteVertexArrays(1, &r.vao);
         if (r.empty_vao != 0) g.glDeleteVertexArrays(1, &r.empty_vao);
         if (r.vbo != 0) g.glDeleteBuffers(1, &r.vbo);
-        for ([_]u32{ r.atlas, r.images }) |t| if (t != 0) g.glDeleteTextures(1, &t);
+        for ([_]u32{ r.atlas, r.lcd_atlas, r.images }) |t| if (t != 0) g.glDeleteTextures(1, &t);
         r.frame.deinit();
         for (r.groups.items) |*group| group.deinit();
         r.groups.deinit(std.heap.page_allocator);
@@ -130,15 +133,16 @@ pub const Renderer = struct {
         const g = &gl.api;
         g.glPixelStorei(gl.UNPACK_ALIGNMENT, 1);
         if (mask.size > 0 and (mask_generation != r.atlas_generation or mask.size != r.atlas_size)) {
-            const s: i32 = @intCast(mask.size);
-            if (mask.size != r.atlas_size) {
-                if (r.atlas != 0) g.glDeleteTextures(1, &r.atlas);
-                r.atlas = newTexture(gl.R8, s, s, gl.RED, mask.pixels.ptr, gl.LINEAR);
-                r.atlas_size = mask.size;
-            } else {
-                g.glBindTexture(gl.TEXTURE_2D, r.atlas);
-                g.glTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, s, s, gl.RED, gl.UNSIGNED_BYTE, mask.pixels.ptr);
+            const resized = mask.size != r.atlas_size;
+            const side: i32 = @intCast(mask.size);
+            syncMask(&r.atlas, resized, side, mask.pixels, false);
+            if (mask.native_pixels.len != 0 and r.ensureLcd()) {
+                syncMask(&r.lcd_atlas, resized, side, mask.native_pixels, true);
+            } else if (r.lcd_atlas != 0) {
+                g.glDeleteTextures(1, &r.lcd_atlas);
+                r.lcd_atlas = 0;
             }
+            r.atlas_size = mask.size;
             r.atlas_generation = mask_generation;
         }
         if (pictures.size > 0 and pictures_generation != r.images_generation) {
@@ -147,6 +151,28 @@ pub const Renderer = struct {
             r.images = newTexture(gl.RGBA8, s, s, r.bgra(), pictures.pixels.ptr, gl.LINEAR);
             r.images_generation = pictures_generation;
         }
+    }
+
+    fn syncMask(texture: *u32, resized: bool, side: i32, pixels: []const u8, comptime lcd: bool) void {
+        const g = &gl.api;
+        const format = if (lcd) gl.RGBA else gl.RED;
+        if (texture.* == 0 or resized) {
+            if (texture.* != 0) g.glDeleteTextures(1, texture);
+            texture.* = newTexture(if (lcd) gl.RGBA8 else gl.R8, side, side, format, pixels.ptr, if (lcd) gl.NEAREST else gl.LINEAR);
+        } else {
+            g.glBindTexture(gl.TEXTURE_2D, texture.*);
+            g.glTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, side, side, format, gl.UNSIGNED_BYTE, pixels.ptr);
+        }
+    }
+
+    fn ensureLcd(r: *Renderer) bool {
+        if (r.lcd_quad != 0) return true;
+        if (r.es or r.lcd_failed) return false;
+        r.lcd_quad = program(false, "LCD_VS", "LCD_FS") catch {
+            r.lcd_failed = true;
+            return false;
+        };
+        return true;
     }
 
     /// Draws `instances` over `clear`, `size` points at `scale`, into the
@@ -170,19 +196,20 @@ pub const Renderer = struct {
             g.glBufferData(gl.ARRAY_BUFFER, @intCast(instances.len * stride), instances.ptr, gl.STREAM_DRAW);
         }
         r.group_texture = 0;
-        r.drawSpan(instances, size, scale, 0, instances.len, 0, time, false);
+        const quad = if (clear.a == 1 and r.lcd_atlas != 0) r.lcd_quad else r.quad;
+        r.drawSpan(instances, size, scale, 0, instances.len, 0, time, false, quad);
         g.glBindFramebuffer(gl.READ_FRAMEBUFFER, r.frame.fbo);
         g.glBindFramebuffer(gl.DRAW_FRAMEBUFFER, target);
         g.glBlitFramebuffer(0, 0, @intCast(w), @intCast(h), 0, 0, @intCast(w), @intCast(h), gl.COLOR_BUFFER_BIT, gl.NEAREST);
     }
 
-    fn drawSpan(r: *Renderer, instances: []const gpu.Instance, size: types.Size, scale: f32, begin: usize, last: usize, depth: usize, time: f64, skip_glass: bool) void {
+    fn drawSpan(r: *Renderer, instances: []const gpu.Instance, size: types.Size, scale: f32, begin: usize, last: usize, depth: usize, time: f64, skip_glass: bool, quad: u32) void {
         const g = &gl.api;
         var first = begin;
         while (first < last) {
             var end = first;
             while (end < last and instances[end].kind != gpu.Kind.glass and instances[end].kind != gpu.Kind.layer_begin) end += 1;
-            r.drawRange(r.quad, size, scale, first, end - first, time);
+            r.drawRange(quad, size, scale, first, end - first, time);
             if (end == last) break;
             if (instances[end].kind == gpu.Kind.glass) {
                 if (!skip_glass) r.drawPane(instances, end, size, scale, time);
@@ -212,7 +239,7 @@ pub const Renderer = struct {
             g.glBindFramebuffer(gl.FRAMEBUFFER, group.fbo);
             g.glClearColor(0, 0, 0, 0);
             g.glClear(gl.COLOR_BUFFER_BIT);
-            r.drawSpan(instances, size, scale, end + 1, close, depth + 1, time, !masked);
+            r.drawSpan(instances, size, scale, end + 1, close, depth + 1, time, !masked, r.quad);
             r.groups.items[depth] = r.frame;
             r.frame = parent;
             g.glBindFramebuffer(gl.FRAMEBUFFER, parent.fbo);
@@ -265,8 +292,12 @@ pub const Renderer = struct {
         // four floats after them.
         for (0..12) |k| g.glVertexAttribPointer(@intCast(k), 4, gl.FLOAT, 0, stride, first * stride + k * 16);
         g.glEnable(gl.BLEND);
-        // Premultiplied alpha: one, one minus source alpha.
-        g.glBlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        if (prog == r.lcd_quad) {
+            g.glBlendFunc(gl.ONE, gl.ONE_MINUS_SRC1_COLOR);
+            bindTexture(prog, "lcd_atlas", 3, r.lcd_atlas);
+        } else {
+            g.glBlendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        }
         bindTexture(prog, "atlas", 0, r.atlas);
         bindTexture(prog, "images", 1, r.images);
         bindTexture(prog, "group_layer", 2, r.group_texture);

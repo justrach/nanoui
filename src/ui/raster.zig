@@ -29,6 +29,14 @@ pub const Mask = struct {
     /// analyses with their own gamma and contrast, not the system default's.
     classic_text_params: @import("text_blend.zig").Params = .{},
     classic_gray_params: @import("text_blend.zig").Params = .{},
+
+    /// Cairo LCD coverage is valid only on the opaque window target.
+    /// DirectWrite also uses this plane for grayscale and its gamma tags.
+    fn forTarget(mask: Mask, is_opaque: bool) Mask {
+        var result = mask;
+        if (@import("builtin").os.tag == .linux and !is_opaque) result.native_pixels = &.{};
+        return result;
+    }
 };
 
 /// The image atlas: BGRA premultiplied, `size` × `size` (empty: none).
@@ -59,9 +67,9 @@ pub fn drawRegion(out: gpu.Pixels, instances: []const gpu.Instance, mask: Mask, 
 /// masked group does not reuse its own or an ancestor's layer buffer.
 pub fn drawRegionDepth(out: gpu.Pixels, instances: []const gpu.Instance, mask: Mask, pictures: Pictures, scale: f32, clear: types.Color, region: [4]usize, depth: u16) void {
     // Opaque, but on the Mac and for a transparent window (a clear of nothing).
-    const alpha = if (mask.native_pixels.len > 0 or clear.a == 0) clear.a else 1;
+    const alpha = if ((@import("builtin").os.tag == .windows and mask.native_pixels.len > 0) or clear.a == 0) clear.a else 1;
     const px: [4]u8 = .{ unit(clear.b * alpha), unit(clear.g * alpha), unit(clear.r * alpha), unit(alpha) };
-    var job: Band = .{ .out = out, .instances = instances, .mask = mask, .pictures = pictures, .scale = scale, .clear = @bitCast(px), .region = region };
+    var job: Band = .{ .out = out, .instances = instances, .mask = mask.forTarget(clear.a == 1), .pictures = pictures, .scale = scale, .clear = @bitCast(px), .region = region };
     // Glass reads what's drawn beyond its band, and a group is drawn whole
     // before it is composited: the bands meet before each, which one thread
     // draws.
@@ -81,7 +89,7 @@ pub fn drawRegionDepth(out: gpu.Pixels, instances: []const gpu.Instance, mask: M
         const end_at = gpu.groupEnd(instances, end) orelse instances.len;
         if (end_at > end + 1 and end_at < instances.len) {
             const span = instances[end + 1 .. end_at];
-            group.draw(out, span, &instances[end], &instances[end_at], mask, pictures, scale, region, depth);
+            group.draw(out, span, &instances[end], &instances[end_at], mask.forTarget(false), pictures, scale, region, depth);
         }
         start = if (end_at < instances.len) end_at + 1 else instances.len;
     }
