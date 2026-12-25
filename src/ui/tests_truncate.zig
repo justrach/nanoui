@@ -64,6 +64,62 @@ test "a long line fades out or ends in an ellipsis, and what follows it stays wh
 const path = "/Users/someone/Library/Application Support/Somewhere/deep/down/report-final.pdf";
 const note = "Bring the charger, the blue folder and the keys to the shed; the train leaves at nine and the next one not until noon.";
 
+test "a change of zoom and truncation mode cannot reuse an end cut" {
+    const Scene = struct {
+        middle: bool = false,
+        label: u32 = 0,
+        fn view(s: *@This(), c: *ui.Context) void {
+            c.setZoom(if (s.middle) 1.5 else 1);
+            const row = ui.div(c).row().w(180);
+            defer row.end();
+            s.label = @intCast(c.nodes.items.len);
+            ui.text(c, path, .{ .size = 13, .truncate = if (s.middle) .middle else .ellipsis });
+        }
+    };
+    var scene: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&scene, Scene.view), .{});
+    defer t.deinit();
+    try testing.expect(std.mem.endsWith(u8, t.ctx.node(scene.label).content.text.str, "…"));
+    scene.middle = true;
+    t.frame();
+    const label = t.ctx.node(scene.label);
+    const tx = label.content.text;
+    try testing.expect(std.mem.endsWith(u8, tx.str, ".pdf"));
+    try testing.expect(t.text.width(tx.str, tx.style) <= label.rect.w + 0.5);
+}
+
+test "rich ellipsis splits the outer span even when a nested span ends before the cut" {
+    const Scene = struct {
+        fn view(_: *@This(), c: *ui.Context) void {
+            const col = ui.div(c).column().w(180);
+            defer col.end();
+            for ([_]ui.Truncate{ .ellipsis, .middle }) |mode| {
+                ui.richText(c, path, &.{
+                    .{ .start = 0, .end = path.len, .mono = true },
+                    .{ .start = 1, .end = 2, .underline = true },
+                }, .{ .truncate = mode });
+            }
+        }
+    };
+    var scene: Scene = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&scene, Scene.view), .{});
+    defer t.deinit();
+    for (t.ctx.nodes.items) |n| if (n.content == .text) {
+        const tx = n.content.text;
+        const dots = std.mem.indexOf(u8, tx.str, "…") orelse return error.MissingEllipsis;
+        try testing.expectEqual(@as(usize, if (tx.style.truncate == .middle) 3 else 2), tx.spans.len);
+        try testing.expectEqual(dots, tx.spans[0].end);
+        try testing.expect(tx.spans[1].underline);
+        if (tx.style.truncate == .middle) {
+            try testing.expect(tx.spans[2].mono);
+            try testing.expectEqual(dots + "…".len, tx.spans[2].start);
+            try testing.expectEqual(tx.str.len, tx.spans[2].end);
+        }
+    };
+}
+
 /// Lines cut to fit, at their end, in their middle and after two lines,
 /// and lines that fit; a box that takes clicks holding a cut line, and a
 /// box labelled by the app holding another.

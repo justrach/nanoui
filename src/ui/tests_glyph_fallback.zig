@@ -1,7 +1,7 @@
 //! Characters no font has, handed to the host whole (`glyph_fallback.zig`).
 const std = @import("std");
 const testing = std.testing;
-const tt = @import("text_tt.zig");
+const tt = @import("text_system.zig");
 const fallback = @import("glyph_fallback.zig");
 const testfont = @import("tt/testfont.zig");
 const text_mod = @import("text.zig");
@@ -35,11 +35,11 @@ test "a cluster no font has is shaped as one host glyph" {
     const gpa = testing.allocator;
     const bytes = try testfont.build(gpa, .{ .family = "Inter", .advance = 500 });
     defer gpa.free(bytes);
-    var ts = tt.TextSystem.init(gpa);
+    var ts = tt.TextSystem.init(gpa, .truetype);
     defer ts.deinit();
-    ts.db.scanned = true;
-    ts.db.bundled = @import("font_registry.zig").registered().len;
-    ts.db.addMemory(bytes);
+    ts.backend.truetype.db.scanned = true;
+    ts.backend.truetype.db.bundled = @import("font_registry.zig").registered().len;
+    ts.backend.truetype.db.addMemory(bytes);
     var host: Fake = .{};
     ts.fallback_glyphs = host.hooks();
     // a, 日, b, a thumbs up with its skin tone (8 bytes), c.
@@ -104,11 +104,11 @@ test "a host glyph after a middle ellipsis is still the host's" {
     const gpa = testing.allocator;
     const bytes = try testfont.build(gpa, .{ .family = "Inter", .advance = 500, .ranges = &.{ .{ 0x20, 0x7e }, .{ 0x2026, 0x2026 } } });
     defer gpa.free(bytes);
-    var ts = tt.TextSystem.init(gpa);
+    var ts = tt.TextSystem.init(gpa, .truetype);
     defer ts.deinit();
-    ts.db.scanned = true;
-    ts.db.bundled = @import("font_registry.zig").registered().len;
-    ts.db.addMemory(bytes);
+    ts.backend.truetype.db.scanned = true;
+    ts.backend.truetype.db.bundled = @import("font_registry.zig").registered().len;
+    ts.backend.truetype.db.addMemory(bytes);
     var host: Fake = .{};
     ts.fallback_glyphs = host.hooks();
     // "abcd日e" cut to "a…日e": the head keeps a, the tail starts at 日.
@@ -213,15 +213,15 @@ test "a system's color font is left to the host only where the host draws it" {
     try tmp.dir.writeFile(io, .{ .sub_path = "emoji.ttf", .data = emoji });
 
     for ([_]bool{ false, true }) |system_draws| {
-        var ts = tt.TextSystem.init(gpa);
+        var ts = tt.TextSystem.init(gpa, .truetype);
         defer ts.deinit();
-        try testing.expectEqual(@import("builtin").abi.isAndroid(), ts.db.system_draws_color);
-        ts.db.system_draws_color = system_draws;
-        ts.db.scanned = true;
-        ts.db.bundled = @import("font_registry.zig").registered().len;
-        ts.db.addMemory(text);
-        ts.db.scanDir(root);
-        try testing.expectEqual(@as(usize, 2), ts.db.faces.items.len);
+        try testing.expectEqual(@import("builtin").abi.isAndroid(), ts.backend.truetype.db.system_draws_color);
+        ts.backend.truetype.db.system_draws_color = system_draws;
+        ts.backend.truetype.db.scanned = true;
+        ts.backend.truetype.db.bundled = @import("font_registry.zig").registered().len;
+        ts.backend.truetype.db.addMemory(text);
+        ts.backend.truetype.db.scanDir(root);
+        try testing.expectEqual(@as(usize, 2), ts.backend.truetype.db.faces.items.len);
         var host: Fake = .{};
         ts.fallback_glyphs = host.hooks();
         const lay = ts.layout("a\u{2b50}", .{ .size = 20 });
@@ -232,12 +232,12 @@ test "a system's color font is left to the host only where the host draws it" {
     }
 
     // One the app brought is drawn from its outlines everywhere.
-    var ts = tt.TextSystem.init(gpa);
+    var ts = tt.TextSystem.init(gpa, .truetype);
     defer ts.deinit();
-    ts.db.system_draws_color = true;
-    ts.db.scanned = true;
-    ts.db.bundled = @import("font_registry.zig").registered().len;
-    ts.db.addMemory(text);
-    ts.db.addMemory(emoji);
-    try testing.expectEqual(@as(?u32, 1), ts.db.fallback(star, 400));
+    ts.backend.truetype.db.system_draws_color = true;
+    ts.backend.truetype.db.scanned = true;
+    ts.backend.truetype.db.bundled = @import("font_registry.zig").registered().len;
+    ts.backend.truetype.db.addMemory(text);
+    ts.backend.truetype.db.addMemory(emoji);
+    try testing.expectEqual(@as(?u32, 1), ts.backend.truetype.db.fallback(star, 400));
 }

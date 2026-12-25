@@ -116,6 +116,36 @@ test "the OpenGL ES renderer draws what the CPU renderer draws" {
 /// The scenes, drawn by both renderers.
 fn scenes(es: bool) !void {
     const gpa = testing.allocator;
+    if (@import("text_system.zig").supports_pango) for ([_]f32{ 1, 2 }) |scale| {
+        const Label = struct {
+            fn view(_: *@This(), c: *ui.Context) void {
+                c.transparent_root = true;
+                ui.column(c, .{ .width = .{ .px = 85 }, .height = .{ .px = 29 }, .clip = true });
+                defer ui.end(c);
+                ui.text(c, "A😀中文 clipped", .{ .size = 22 });
+            }
+        };
+        var label: Label = .{};
+        var theme = ui.Theme.light;
+        theme.background = .transparent;
+        var t: ui.Tester = undefined;
+        try t.init(gpa, .init(&label, Label.view), .{ .width = 128, .height = 42, .theme = theme, .scale = scale });
+        defer t.deinit();
+        if (t.text.backend != .pango or t.text.backend.pango.api.pango_version() < 15000 or !t.text.hasLocalFont("Noto Color Emoji")) break;
+        for (0..2) |pass| {
+            if (pass == 1) {
+                t.text.atlas.reset();
+                t.text.images.invalidateAtlas();
+                t.frame();
+            }
+            var colored = false;
+            for (t.instances.items) |item| if (item.kind == gpu.Kind.color_text) {
+                colored = true;
+            };
+            try testing.expect(colored);
+            try compare(&t, .{ .mean = 0.05, .worst = 16, .off_in = 1000 }, es);
+        }
+    };
     // A gradient picture, half transparent at one end.
     var px: [48 * 32 * 4]u8 = undefined;
     for (0..32) |y| for (0..48) |x| {

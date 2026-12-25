@@ -11,13 +11,15 @@ pub fn WrapCache(comptime Line: type) type {
 
         current: Map = .empty,
         previous: Map = .empty,
+        // A view may change fonts or zoom after building a field.
+        generation: u64 = 0,
 
         /// The lines kept for `k` this frame or the last.
         pub fn get(self: *Self, gpa: std.mem.Allocator, k: u64) ?[]const Line {
             if (self.current.get(k)) |lines| return lines;
             const kv = self.previous.fetchRemove(k) orelse return null;
             self.current.put(gpa, k, kv.value) catch {
-                gpa.free(kv.value);
+                release(gpa, kv.value);
                 return null;
             };
             return kv.value;
@@ -26,7 +28,7 @@ pub fn WrapCache(comptime Line: type) type {
         /// Keeps `lines` (owned) for `k`; empty if it can't.
         pub fn put(self: *Self, gpa: std.mem.Allocator, k: u64, lines: []Line) []const Line {
             self.current.put(gpa, k, lines) catch {
-                gpa.free(lines);
+                release(gpa, lines);
                 return &.{};
             };
             return lines;
@@ -35,6 +37,7 @@ pub fn WrapCache(comptime Line: type) type {
         /// A new frame: the one before last's wraps go.
         pub fn beginFrame(self: *Self, gpa: std.mem.Allocator) void {
             if (self.current.count() >= 2048) {
+                self.generation +%= 1;
                 free(gpa, &self.previous);
                 std.mem.swap(Map, &self.current, &self.previous);
             }
@@ -42,6 +45,7 @@ pub fn WrapCache(comptime Line: type) type {
 
         /// Drops every wrap (fonts changed).
         pub fn clear(self: *Self, gpa: std.mem.Allocator) void {
+            self.generation +%= 1;
             free(gpa, &self.current);
             free(gpa, &self.previous);
         }
@@ -52,9 +56,14 @@ pub fn WrapCache(comptime Line: type) type {
             self.previous.deinit(gpa);
         }
 
+        fn release(gpa: std.mem.Allocator, lines: []Line) void {
+            if (@hasDecl(Line, "deinit")) for (lines) |l| l.deinit(gpa);
+            gpa.free(lines);
+        }
+
         fn free(gpa: std.mem.Allocator, map: *Map) void {
             var it = map.valueIterator();
-            while (it.next()) |v| gpa.free(v.*);
+            while (it.next()) |v| release(gpa, v.*);
             map.clearRetainingCapacity();
         }
     };

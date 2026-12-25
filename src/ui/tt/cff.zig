@@ -267,9 +267,12 @@ pub const Cff = struct {
         const offset = std.mem.readInt(u32, store[entry..][0..4], .big);
         if (offset < 8 + 4 * @as(usize, count) or offset > store.len) return null;
         const record = store[offset..];
-        if (be16(record, 0) != 0 or be16(record, 2) != 0) return null;
+        if (be16(record, 0) != 0) return null;
+        // Android's Noto Sans CJK sets wordDeltaCount to 1. With no
+        // delta rows the field is unused: blend reads its deltas inline.
+        const words = be16(record, 2) orelse return null;
         const regions = be16(record, 4) orelse return null;
-        if (regions > (record.len - 6) / 2) return null;
+        if (words > regions or regions > (record.len - 6) / 2) return null;
         return regions;
     }
 
@@ -381,4 +384,22 @@ test "CFF2 variation data supports high indices within its declared length" {
     std.mem.writeInt(u16, bytes[1..][0..2], header + 6, .big);
     c.variation_store = Cff.variationStore(&bytes, 1);
     try std.testing.expectEqual(@as(?usize, null), c.regionCount(32));
+}
+
+test "CFF2 accepts Android Noto Sans CJK's unused word count without reading delta rows" {
+    var store = [_]u8{
+        0, 1, 0, 0, 0, 12, 0, 1, 0, 0, 0, 22, // One record at byte 22.
+        0, 1, 0, 1, 0, 0, 64, 0, 64, 0, // One region.
+        0, 0, 0, 1, 0, 1, 0, 0, // No rows, one word, region index 0.
+    };
+    var c: Cff = .{ .variation_store = &store };
+    try std.testing.expectEqual(@as(?usize, 1), c.regionCount(0));
+    store[25] = 2; // More words than regions.
+    try std.testing.expectEqual(@as(?usize, null), c.regionCount(0));
+    store[25] = 1;
+    store[23] = 1; // CFF2 does not store delta rows.
+    try std.testing.expectEqual(@as(?usize, null), c.regionCount(0));
+    store[23] = 0;
+    c.variation_store = store[0 .. store.len - 1];
+    try std.testing.expectEqual(@as(?usize, null), c.regionCount(0));
 }

@@ -93,6 +93,7 @@ pub const Api = struct {
     gtk_widget_queue_draw: *const fn (w: *Widget) callconv(.c) void,
     gtk_widget_get_allocated_width: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_widget_get_allocated_height: *const fn (w: *Widget) callconv(.c) c_int,
+    gtk_widget_create_pango_context: *const fn (*Widget) callconv(.c) ?*anyopaque,
     gtk_widget_get_scale_factor: *const fn (w: *Widget) callconv(.c) c_int,
     gtk_widget_grab_focus: *const fn (w: *Widget) callconv(.c) void,
     gtk_widget_is_visible: *const fn (w: *Widget) callconv(.c) c_int,
@@ -445,7 +446,7 @@ pub fn load() bool {
 }
 
 /// Each function of `T`, looked up by its field's name.
-fn table(comptime T: type, lib: *anyopaque, out: *T) bool {
+pub fn table(comptime T: type, lib: *anyopaque, out: *T) bool {
     inline for (@typeInfo(T).@"struct".field_names) |name| {
         const sym = std.c.dlsym(lib, name) orelse {
             std.log.err("nanoui: GTK lacks {s}", .{name});

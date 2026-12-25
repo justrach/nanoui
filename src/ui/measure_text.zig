@@ -20,7 +20,7 @@ pub const Laid = struct {
 /// up; or with `style.wrap`, wrapped at `width`, at most `max_lines`.
 /// Rounded to the device pixel when text snaps to pixels, else to the
 /// point. `spans` style parts of it (`ui.richText`).
-pub fn laid(c: *Context, str: []const u8, style: types.TextStyle, spans: []const types.Span, width: f32) Laid {
+pub fn laid(c: *Context, str: []const u8, style: types.TextStyle, spans: []const types.Span, width: f32, saved: ?text.Layout) Laid {
     if (!c.text_warmed) {
         text.warmCaches(c.text);
         c.text_warmed = true;
@@ -37,7 +37,7 @@ pub fn laid(c: *Context, str: []const u8, style: types.TextStyle, spans: []const
         if (snap) size = .{ .w = ceilDevice(size.w, c.scale), .h = ceilDevice(size.h, c.scale) };
         return .{ .size = size, .lines = lines, .line_height = lh };
     }
-    const w = if (rich.styled(spans)) rich.layout(c.text, str, style, spans, 0).width else c.text.width(str, style);
+    const w = if (saved) |lay| lay.width else if (rich.styled(spans)) rich.layout(c.text, str, style, spans, 0).width else c.text.width(str, style);
     return .{
         .size = .{ .w = if (snap) ceilDevice(w, c.scale) else @ceil(w), .h = if (snap) ceilDevice(lh, c.scale) else lh },
         .lines = &.{},
@@ -75,7 +75,7 @@ pub const TextSize = struct {
 /// newlines), at most `max_lines`. In a frame, as the view is built: the
 /// lines are the frame's.
 pub fn measureText(c: *Context, str: []const u8, style: types.TextStyle, max_width: ?f32) TextSize {
-    const m = laid(c, str, style, &.{}, max_width orelse std.math.inf(f32));
+    const m = laid(c, str, style, &.{}, max_width orelse std.math.inf(f32), null);
     return .{ .w = m.size.w, .h = m.size.h, .lines = if (style.wrap) m.lines.len else 1, .line_height = m.line_height };
 }
 

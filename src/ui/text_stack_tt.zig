@@ -49,9 +49,9 @@ fn installed(ts: anytype, name: []const u8, weight: u16, style: types.TextStyle)
 }
 
 /// The fonts of a family list, at a style. Null when not one of them exists.
-pub fn build(ts: anytype, list: []const u8, style: types.TextStyle) ?*Stack {
+pub fn build(ts: anytype, zoom: f32, list: []const u8, style: types.TextStyle) ?*Stack {
     const gpa = ts.gpa;
-    const size = style.size * ts.zoom;
+    const size = style.size * zoom;
     const weight = style.weightValue();
     var entries: std.ArrayList(Entry) = .empty;
     defer entries.deinit(gpa);

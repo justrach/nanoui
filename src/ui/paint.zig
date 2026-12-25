@@ -7,7 +7,6 @@ const glass = @import("glass.zig");
 const xform = @import("paint_xform.zig");
 const text_mod = @import("text.zig");
 const native_windows = @import("dwrite.zig").enabled;
-const rich = text_mod.rich;
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const none = ctx_mod.none;
@@ -360,7 +359,9 @@ fn paintText(c: *Context, out: *std.ArrayList(metal.Instance), index: u32, n: *c
     if (t.style.wrap) {
         for (t.lines, 0..) |l, i| {
             const y = inner.y + lh * @as(f32, @floatFromInt(i));
-            textRunLimit(c, out, t.*, l.start, l.end, inner.x, y, f, lh, clip4, opacity, sel, null, inner_right, moving, inner.w);
+            var row = t.*;
+            row.cut_lay = text_mod.Wrapped.init(c.text, l).ref();
+            textRunLimit(c, out, row, l.start, l.end, inner.x, y, f, lh, clip4, opacity, sel, null, inner_right, moving, inner.w);
         }
     } else if (t.style.truncate != .none) {
         truncated(c, out, t.*, inner, inner_right, f, lh, clip4, opacity, sel, moving);
@@ -393,7 +394,7 @@ const Limit = struct { end: f32, fade: f32 = 0 };
 /// A line that may be longer than its box: whole if it fits; else cut at a
 /// glyph before an ellipsis, or drawn to the box's end, fading out.
 fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Content.Text, inner: types.Rect, inner_right: f32, f: text_mod.Font, lh: f32, clip4: [4]f32, opacity: f32, sel: ?Sel, moving: bool) void {
-    const lay = t.cut_lay orelse c.text.layout(t.str, t.style);
+    const lay = t.cut_lay.get(c.text) orelse text_mod.lineLayout(c.text, t.str, t.style, t.spans, 0);
     if (lay.width <= inner.w + 0.5) return textRun(c, out, t, 0, t.str.len, inner.x, inner.y, f, lh, clip4, opacity, sel, inner_right, moving);
     if (t.style.truncate == .fade) {
         const limit: Limit = .{ .end = inner.x + inner.w, .fade = @min(t.style.fade_width, inner.w / 2) };
@@ -411,11 +412,12 @@ fn truncated(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Conten
         cut_x = g.x;
     }
     while (cut > 0 and t.str[cut - 1] == ' ') cut -= 1;
-    if (cut > 0) cut_x = c.text.layout(t.str[0..cut], t.style).width;
+    if (cut > 0) cut_x = text_mod.lineLayout(c.text, t.str[0..cut], t.style, t.spans, 0).width;
     const limit: Limit = .{ .end = inner.x + inner.w };
     if (cut > 0) textRunLimit(c, out, t, 0, cut, inner.x, inner.y, f, lh, clip4, opacity, sel, limit, inner_right, moving, null);
     var dots = t;
     dots.str = ellipsis;
+    dots.cut_lay = .{};
     dots.spans = &.{};
     textRunLimit(c, out, dots, 0, ellipsis.len, inner.x + cut_x, inner.y, f, lh, clip4, opacity, null, limit, inner_right, moving, null);
 }
@@ -443,8 +445,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
         };
         if (y > clip4[3] + skirt or y + lh < clip4[1] - skirt or origin_x > clip4[2]) return;
     }
-    const styled = t.spans.len > 0 and rich.styled(t.spans);
-    const lay = t.cut_lay orelse if (styled) rich.layout(c.text, t.str[start..end], style, t.spans, start) else c.text.layout(t.str[start..end], style);
+    const lay = t.cut_lay.get(c.text) orelse text_mod.lineLayout(c.text, t.str[start..end], style, t.spans, start);
     // The paint layout can differ from the paragraph advances used to wrap it.
     const space = if (wrap_width) |w| @max(0, w - lay.width) else 0;
     const x = origin_x + switch (style.text_align) {
@@ -480,12 +481,9 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
         var tone = t.color;
         if (t.spans.len > 0) {
             const at = start + g.index;
+            // Follow the logical index both ways, including across RTL runs.
+            while (span_i > 0 and t.spans[span_i - 1].end > at) span_i -= 1;
             while (span_i < t.spans.len and t.spans[span_i].end <= at) span_i += 1;
-            // Glyphs of a run are mostly in order; a ligature or bidi may step back.
-            if (span_i < t.spans.len and t.spans[span_i].start > at) {
-                span_i = 0;
-                while (span_i < t.spans.len and t.spans[span_i].end <= at) span_i += 1;
-            }
             if (span_i < t.spans.len and t.spans[span_i].start <= at) if (t.spans[span_i].color) |sc| {
                 color = metal.color4(sc.alpha(opacity));
                 tone = sc;
@@ -511,7 +509,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
             });
             continue;
         }
-        const colored = if (!text_mod.portable) c.text.colorGlyph(g, bin) else null;
+        const colored = c.text.colorGlyph(g, bin);
         // Lighter text is drawn with thicker strokes, as macOS draws it;
         // dark ink takes AppKit's own mask (`atlas.dark_ink`, CoreText only).
         const dark = !text_mod.portable and 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2] < 0.5;

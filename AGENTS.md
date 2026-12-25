@@ -3,16 +3,15 @@
 nanoui is a desktop application framework in Zig 0.17, after
 [mygo](https://github.com/egoist/mygo). Windows show either a web page in the
 system webview (WKWebView, WebView2, WebKitGTK) with typed Zig ↔ TypeScript
-IPC, or native UI that nanoui draws itself, in the manner of GPUI: with Metal
-and CoreText on macOS; on Linux (GTK 3, loaded with dlopen) and Windows
-(Win32) with nanoui's own TrueType text (`src/ui/tt/`) and CPU renderer
-(`src/ui/raster.zig`, tested against Metal); on Linux, OpenGL 3.3 draws
-where there is a GPU (`src/ui/opengl.zig`, tested against the CPU
-renderer); on iOS (UIKit) with Metal and CoreText as on the Mac; on
-Android (NativeActivity, no Java of nanoui's own: Java's classes through
-JNI) with nanoui's own text and OpenGL ES 3, or the CPU. Every platform
-builds from any machine (`-Dtarget=...`); iOS needs Xcode's SDK and Zig's
-lib fixed (`tools/ios/zig-lib.sh`), Android the Android SDK and NDK.
+IPC, or native UI drawn by nanoui. macOS and iOS (UIKit) use Metal and
+CoreText. Linux loads GTK 4 or 3 with dlopen and uses Pango and Cairo for
+text. The built-in TrueType engine handles Linux SDL, Windows (Win32),
+Android and the web canvas. It also takes over if GTK's Pango context
+cannot be initialized. Linux uses OpenGL or the CPU renderer. Android
+uses OpenGL ES 3 or the CPU and calls Java through JNI from NativeActivity.
+The CPU renderer is tested against Metal and OpenGL against the CPU.
+Every platform builds from any machine (`-Dtarget=...`). iOS needs Xcode's
+SDK and Zig's lib fixed (`tools/ios/zig-lib.sh`), Android the Android SDK and NDK.
 
 ## Hard rules
 
@@ -114,7 +113,12 @@ src/ui/textfield.zig  the text field: selection, composition, clipboard
 src/ui/textinput.zig  NSTextInputClient: IME, key bindings → text ops
 src/ui/undo_offer.zig the Edit menu's Undo and Redo for a view's own steps (offerUndo);
                       undo_menu_mac.zig: the Mac's items, validated as the menu opens
-src/ui/text.zig       fonts, shaping, cached layouts, wrapping
+src/ui/text.zig       shared text API, layout references, caret and range queries, truncation
+src/ui/text_mac.zig   CoreText on macOS and iOS
+src/ui/text_system.zig  shared caches and dispatch for TrueType and Pango
+src/ui/text_pango.zig   Pango layouts, visual ranges and Cairo glyphs in the existing atlases
+src/ui/pango_fonts.zig  app fonts in a private Fontconfig map and Pango font metrics
+src/ui/tests_pango.zig   offscreen layout, rasterization and font registration tests
 src/ui/shaper.zig     the exact fast path for printable ASCII
 src/ui/atlas.zig      the glyph and SF Symbol atlas, growing
 src/ui/metal.zig      the renderer: one pipeline, ring of instance buffers
@@ -128,7 +132,7 @@ src/ui/motion/        ui.motion: springs, tweens, presence, keyframes, layout,
                       drag/snap, scroll-linked values, shared elements, text
 src/ui/tester.zig     views without a window: input, time, PNG snapshots
 src/ui/tests.zig      widget tests through the Tester
-src/ui/text_tt.zig    text where nanoui shapes it itself (Linux, Windows, Android)
+src/ui/text_tt.zig    TrueType on SDL, Windows, Android, web and as a GTK fallback
 src/ui/tt/            TrueType: font files, the installed fonts, outlines to coverage;
                       web fonts back to sfnt (`sfnt.zig`, `woff2*.zig`, `brotli*.zig`)
 src/ui/font_registry.zig  fonts an app brings, by family, weight, style and range
@@ -148,7 +152,8 @@ src/ui/png_decode.zig PNG to pixels where ImageIO isn't (Linux, Windows, portabl
 src/ui/jpeg_decode.zig  JPEG likewise, baseline and progressive (jpeg_scan, jpeg_pixels); gif_decode.zig: a GIF's first frame
 src/host_contract.zig compile-time App/Options parity (`zig build new-feature`)
 src/platform.zig      what differs by OS below the UI (event loop, clipboard)
-src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
+src/linux/pango.zig   PangoCairo ABI and dynamic symbol loading
+src/linux/            GTK 3 and 4 backend, app, window, surface (GL area or CPU), dialogs, fd watches,
                       global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
                       global_shortcuts_model: tested everywhere), window_widget
                       (widget-style windows; widget_model: what each session is asked;

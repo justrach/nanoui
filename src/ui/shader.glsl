@@ -351,6 +351,15 @@ vec4 shade() {
     if (kind == 9.0) return vec4(0.0);
     if (kind == 6.0) return line_color();
     if (kind == 7.0) return triangle_color();
+    if (kind == 13.0) {
+        vec4 px = texture(images, v_uv);
+#ifdef GL_ES
+        px = px.bgra;
+#endif
+        float opacity = i_color.a;
+        if (i_misc.y > 0.0) opacity *= clamp((i_misc.x - v_world.x) / i_misc.y, 0.0, 1.0);
+        return px * opacity;
+    }
     if (kind == 1.0) {
         float a = 0.0;
         if (length(v_vel) > 0.5) {

@@ -44,3 +44,12 @@ pub fn spansHash(spans: []const types.Span, start: usize, end: usize) u64 {
     }
     return h.final();
 }
+
+/// The style of byte `at` of the paragraph.
+pub fn styleAt(base: types.TextStyle, spans: []const types.Span, at: usize) types.TextStyle {
+    var st = base;
+    for (spans) |sp| if (sp.styled() and sp.start <= at and at < sp.end) {
+        st = spanStyle(st, sp);
+    };
+    return st;
+}

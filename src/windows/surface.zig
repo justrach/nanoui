@@ -156,7 +156,7 @@ pub const Surface = struct {
     pub fn create(window: *Window, view: ui.View, theme_override: ?Theme) !*Surface {
         const gpa = window.app.gpa;
         const self = try gpa.create(Surface);
-        self.* = .{ .gpa = gpa, .window = window, .text = .init(gpa), .ctx = undefined, .view = view, .theme_override = theme_override, .start_time = clock.now() };
+        self.* = .{ .gpa = gpa, .window = window, .text = .init(gpa, .truetype), .ctx = undefined, .view = view, .theme_override = theme_override, .start_time = clock.now() };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
         // Text defaults to 2x, but the DPI update skips setScale at 96 DPI
         // because the surface is already at 1x.

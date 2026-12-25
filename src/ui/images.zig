@@ -289,6 +289,14 @@ pub const Images = struct {
         return std.hash.Wyhash.hash(0x1a9e, name);
     }
 
+    /// Look up an already packed sprite before asking Cairo for pixels.
+    pub fn lookup(im: *Images, k: u64, target_px: u32) ?Entry {
+        const ke = im.entries.getPtr(.{ .key = k, .side = im.sideFor(k, target_px) }) orelse return null;
+        ke.last_frame = im.frame;
+        ke.last_shown = im.frame;
+        return ke.entry;
+    }
+
     /// The picture `k` in the atlas at `target_px`, packing it from its source
     /// the first time. The first source at a size is kept: new content needs a
     /// new key. Packed at once: for what a paint draws, `use`.

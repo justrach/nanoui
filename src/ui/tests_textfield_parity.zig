@@ -174,3 +174,33 @@ test "field placeholder suggestion and composition retain the selected font" {
         try testing.expect(t.ctx.focused_text.?.marked == null);
     }
 }
+
+test "Pango field clicks and preedit use cluster byte offsets on single and wrapped lines" {
+    if (!@import("text_system.zig").supports_pango) return error.SkipZigTest;
+    const sample = "office e\u{301} مرحبا אבג 👨‍👩‍👦";
+    for ([_]bool{ false, true }) |multi| {
+        var s: Form = .{ .opts = .{ .size = 18, .width = .{ .px = 460 }, .multiline = multi } };
+        defer s.buf.deinit();
+        const prefix = if (multi) "标题\n" else "";
+        s.buf.set(if (multi) "标题\n" ++ sample else sample);
+        s.buf.focus();
+        var tester: ui.Tester = undefined;
+        try tester.init(testing.allocator, .init(&s, Form.view), .{ .width = 500 });
+        defer tester.deinit();
+        if (tester.text.backend != .pango) return error.SkipZigTest;
+        tester.frame();
+        const st = styleOf(s.opts);
+        const run = try expectRun(&tester, sample, st);
+        for ([_]usize{ 2, "office e\u{301}".len, "office e\u{301} مر".len, "office e\u{301} مرحبا א".len, sample.len }) |at| {
+            const x = tester.text.caretX(sample, st, at);
+            tester.click(run.x + x, run.y + run.h / 2);
+            try testing.expectEqual(prefix.len + at, s.last.caret);
+        }
+        tester.textOps(&.{.{ .set_marked = .{ .text = "中文", .sel_start = 3, .sel_len = 0 } }});
+        tester.frame();
+        try testing.expect(tester.ctx.focused_text.?.marked != null);
+        try testing.expectEqual(prefix.len + sample.len + 3, s.last.caret);
+        tester.textOps(&.{.{ .insert = "中" }});
+        try testing.expect(std.mem.endsWith(u8, s.buf.text(), sample ++ "中"));
+    }
+}

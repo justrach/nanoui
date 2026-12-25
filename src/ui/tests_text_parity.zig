@@ -6,32 +6,55 @@ const text = @import("text.zig");
 const ui = @import("ui.zig");
 const fixture = @import("tests_font_fixture.zig");
 
+pub fn runFontCount(ts: *const text.TextSystem) usize {
+    if (!text.portable) return ts.run_fonts.items.len;
+    if (@import("text_system.zig").supports_pango and ts.backend == .pango) return ts.backend.pango.runs.items.len;
+    return ts.backend.truetype.run_fonts.items.len;
+}
+
 fn nothing(_: *u8, _: *ui.Context) void {}
+
+test "the portable build uses TrueType in the offscreen Tester" {
+    if (!@import("build_options").portable) return error.SkipZigTest;
+    var page: u8 = 0;
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&page, nothing), .{});
+    defer t.deinit();
+    try testing.expect(t.text.backend == .truetype);
+}
+
+test "registerFont rejects an invalid file before changing the registry" {
+    if (!text.portable) return error.SkipZigTest;
+    const registry = @import("font_registry.zig");
+    const before = registry.registered().len;
+    try testing.expect(!ui.registerFont("invalid font"));
+    try testing.expectEqual(before, registry.registered().len);
+}
 
 test "system font shaping has a distinct cache key on every backend" {
     if (comptime !@hasField(types.TextStyle, "system_font")) return testing.expect(false);
     const normal: types.TextStyle = .{ .size = 13 };
     const system: types.TextStyle = .{ .size = 13, .system_font = true };
     try testing.expect(text.TextSystem.key("label", normal, 1) != text.TextSystem.key("label", system, 1));
-    try testing.expect(@import("text_tt.zig").TextSystem.key("label", normal, 1) != @import("text_tt.zig").TextSystem.key("label", system, 1));
+    try testing.expect(@import("text_system.zig").TextSystem.key("label", normal, 1) != @import("text_system.zig").TextSystem.key("label", system, 1));
 }
 
 test "system font bypasses the proportional theme but preserves its mono family" {
     if (comptime !@hasField(types.TextStyle, "system_font")) return testing.expect(false);
-    const tt = @import("text_tt.zig");
+    const tt = @import("text_system.zig");
     const default_bytes = fixture.make(400);
     const theme_bytes = fixture.make(900);
-    var ts = tt.TextSystem.init(testing.allocator);
+    var ts = tt.TextSystem.init(testing.allocator, .truetype);
     defer ts.deinit();
     // Only these made-up faces. Name the default Inter so the portable
     // default-family lookup finds it without scanning any font folders.
-    ts.db.scanned = true;
-    ts.db.bundled = @import("font_registry.zig").registered().len;
-    ts.db.addMemory(&default_bytes);
-    ts.db.addMemory(&theme_bytes);
-    try testing.expectEqual(@as(usize, 2), ts.db.faces.items.len);
-    @memcpy(ts.db.faces.items[0].style.family[0..5], "Inter");
-    ts.db.faces.items[0].style.family_len = 5;
+    ts.backend.truetype.db.scanned = true;
+    ts.backend.truetype.db.bundled = @import("font_registry.zig").registered().len;
+    ts.backend.truetype.db.addMemory(&default_bytes);
+    ts.backend.truetype.db.addMemory(&theme_bytes);
+    try testing.expectEqual(@as(usize, 2), ts.backend.truetype.db.faces.items.len);
+    @memcpy(ts.backend.truetype.db.faces.items[0].style.family[0..5], "Inter");
+    ts.backend.truetype.db.faces.items[0].style.family_len = 5;
     ts.setFamilies(fixture.family, fixture.family);
     const normal: types.TextStyle = .{ .size = 20 };
     const system: types.TextStyle = .{ .size = 20, .system_font = true };

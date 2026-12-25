@@ -145,6 +145,15 @@ pub fn windowEvent(s: *sdl.Surface, what: u8) void {
     _ = s.pump();
 }
 
+test "SDL draws TrueType labels without a GTK or Pango context" {
+    var state: Remote = .{};
+    const s = try openCpu(&state, .{});
+    defer s.destroy();
+    _ = s.pump();
+    try std.testing.expect(s.text.backend == .truetype);
+    try std.testing.expect(s.text.atlas.sprites.count() > 0);
+}
+
 test "the D-pad walks the buttons and OK presses the focused one" {
     var state: Remote = .{};
     const s = try openCpu(&state, .{ .dpad = true });

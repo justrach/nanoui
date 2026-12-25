@@ -66,6 +66,8 @@ pub const Surface = struct {
     in_frame: bool = false,
     pending: bool = false,
     first_drawn: bool = false,
+    font_signals: [5]c_ulong = @splat(0),
+    fonts_changed: bool = false,
     active_signal: c_ulong = 0,
     /// A clipboard read can dispatch the close event in a nested loop.
     paste_waiter: ?*bool = null,
@@ -81,19 +83,24 @@ pub const Surface = struct {
         const area = gl_area orelse g.gtk_drawing_area_new();
         // Keep the area alive through removal of its tick and IM callbacks.
         _ = g.g_object_ref_sink(area);
+        errdefer g.g_object_unref(area);
         self.* = .{
             .gpa = gpa,
             .window = window,
             .area = area,
             .gl = gl_area != null,
+            .text = .init(gpa, .{ .pango = area }),
             .im = g.gtk_im_multicontext_new(),
-            .text = .init(gpa),
             .ctx = undefined,
             .view = view,
             .theme_override = theme_override,
             .start_time = clock.now(),
         };
         if (window.app.gui and !window.app.flags.hidden) self.text.enablePersistence(window.app.options.name);
+        if (g.gtk_settings_get_default()) |settings| {
+            const events = [_][*:0]const u8{ "notify::gtk-font-name", "notify::gtk-xft-dpi", "notify::gtk-xft-antialias", "notify::gtk-xft-hinting", "notify::gtk-xft-hintstyle" };
+            for (events, &self.font_signals) |event, *id| id.* = g.g_signal_connect_data(settings, event, @ptrCast(&onFontChanged), self, null, 0);
+        }
         self.ctx = .init(gpa, &self.text);
         self.ctx.renderer = if (self.gl) "OpenGL" else "CPU";
         self.ctx.input.window_active = window.isFocused();
@@ -135,6 +142,7 @@ pub const Surface = struct {
         const g = &gtk.api;
         if (self.active_signal != 0) g.g_signal_handler_disconnect(self.window.gtkwindow.?, self.active_signal);
         self.watches.stop();
+        if (g.gtk_settings_get_default()) |settings| for (self.font_signals) |id| if (id != 0) g.g_signal_handler_disconnect(settings, id);
         if (self.tick != 0) g.gtk_widget_remove_tick_callback(self.area, self.tick);
         if (self.idle != 0) _ = g.g_source_remove(self.idle);
         if (self.close_idle != 0) _ = g.g_source_remove(self.close_idle);
@@ -151,6 +159,12 @@ pub const Surface = struct {
         self.gpa.destroy(self);
     }
 
+    fn onFontChanged(_: *anyopaque, _: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+        const self: *Surface = @ptrCast(@alignCast(data.?));
+        self.fonts_changed = true;
+        self.requestFrame();
+    }
+
     /// Builds, lays out and paints a frame; what it changed is drawn when
     /// GTK draws.
     pub fn frame(self: *Surface) void {
@@ -163,6 +177,13 @@ pub const Surface = struct {
         }
         if (self.size.w <= 0 or self.size.h <= 0) return;
         self.pending = false;
+        if (self.fonts_changed) {
+            self.text.refresh() catch |err| {
+                std.log.warn("could not refresh GTK fonts ({s}), keeping the previous context", .{@errorName(err)});
+            };
+            self.ctx.truncates.clearRetainingCapacity();
+            self.fonts_changed = false;
+        }
         const c = &self.ctx;
         const now = clock.now();
         const dt: f32 = if (self.last_frame_time > 0) @floatCast(@min(now - self.last_frame_time, 0.1)) else 1.0 / 60.0;

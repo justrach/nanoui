@@ -27,7 +27,7 @@ fn init(t: *ui.Tester, sample: *Sample, scale: f32, background: ui.Color) !void 
 fn compare(t: *ui.Tester, sample: Sample) !void {
     const layout = t.text.layout(Sample.words, sample.style);
     const f = t.text.font(sample.style);
-    const rf = t.text.run_fonts.items[f.id];
+    const rf = t.text.backend.truetype.run_fonts.items[f.id];
     const native = &t.text.atlas.native;
     try std.testing.expectEqual(@as(usize, 0), native.failures);
     const face = native.fonts.get(.{ .face = @intFromPtr(rf.font), .simulations = 0 }) orelse return error.MissingNativeFace;
@@ -85,7 +85,7 @@ test "Windows small physical ems use GDI Classic and integer positions, large em
 
     // Exactly 16 physical ems still grid-fits; positions() creates the face.
     const small = t.text.font(.{ .size = 16 });
-    const small_rf = t.text.run_fonts.items[small.id];
+    const small_rf = t.text.backend.truetype.run_fonts.items[small.id];
     try std.testing.expectEqual(@as(u8, 1), try native.positions(gpa, small_rf, t.scale));
     const small_face = native.fonts.get(.{ .face = @intFromPtr(small_rf.font), .simulations = 0 }) orelse return error.MissingNativeFace;
     try std.testing.expectEqual(@as(u32, 2), native.mode(small_face, small_rf.size, t.scale).rendering);
@@ -93,7 +93,7 @@ test "Windows small physical ems use GDI Classic and integer positions, large em
     // The cutoff must not change DirectWrite's recommended Natural mode above
     // the small-em range.
     const large = t.text.font(.{ .size = 20 });
-    const large_rf = t.text.run_fonts.items[large.id];
+    const large_rf = t.text.backend.truetype.run_fonts.items[large.id];
     _ = try native.positions(gpa, large_rf, t.scale);
     const large_face = native.fonts.get(.{ .face = @intFromPtr(large_rf.font), .simulations = 0 }) orelse return error.MissingNativeFace;
     try std.testing.expect(native.mode(large_face, large_rf.size, t.scale).rendering >= 4);
@@ -111,7 +111,7 @@ test "Windows GDI Classic text moves by the widths GDI measures, not design adva
     const words = "jumps matters internationalization";
     const style: ui.TextStyle = .{ .size = 15 };
     const f = t.text.font(style);
-    const rf = t.text.run_fonts.items[f.id];
+    const rf = t.text.backend.truetype.run_fonts.items[f.id];
     if (t.text.atlas.positions(f.id, rf) != 1) return error.SkipZigTest;
     const layout = t.text.layout(words, style);
 
@@ -185,7 +185,7 @@ test "Windows glyph cache retains phases, weights and DPI transitions" {
     const regular = try hashGlyphs(&t, .regular, 0);
     if (!t.text.atlas.native.aliased) {
         const font = t.text.font(.{ .size = 13.5 });
-        const run_font = t.text.run_fonts.items[font.id];
+        const run_font = t.text.backend.truetype.run_fonts.items[font.id];
         if (t.text.atlas.positions(font.id, run_font) > 1) {
             for ([_]u8{ 6, 12, 18 }) |bin| try std.testing.expect(regular != try hashGlyphs(&t, .regular, bin));
         } else {

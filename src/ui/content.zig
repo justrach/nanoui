@@ -56,7 +56,7 @@ pub const Content = union(enum) {
         lines: []const text.Line = &.{},
         /// Colored byte ranges, sorted; the rest is drawn in `color`.
         spans: []const types.Span = &.{},
-        cut_lay: ?text.Layout = null,
+        cut_lay: text.LayoutRef = .{},
         /// The whole string when layout cut `str` to fit its box
         /// (`TextStyle.truncate`, `max_lines`); empty when it fits.
         whole: []const u8 = "",

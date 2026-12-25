@@ -33,6 +33,7 @@ extern "c" fn CTFontGetCapHeight(font: cf.CTFontRef) f64;
 extern "c" fn CTFontGetGlyphsForCharacters(font: cf.CTFontRef, chars: [*]const u16, glyphs: [*]u16, n: cf.CFIndex) bool;
 extern "c" fn CTFontGetAdvancesForGlyphs(font: cf.CTFontRef, orientation: u32, glyphs: [*]const u16, advances: ?*anyopaque, n: cf.CFIndex) f64;
 extern "c" fn CTLineGetGlyphRuns(line: cf.CTLineRef) *anyopaque;
+extern "c" fn CTFontManagerCopyAvailableFontFamilyNames() ?*anyopaque;
 extern "c" fn CFArrayGetCount(arr: *anyopaque) cf.CFIndex;
 extern "c" fn CFArrayGetValueAtIndex(arr: *anyopaque, i: cf.CFIndex) *anyopaque;
 extern "c" fn CTRunGetGlyphCount(run: *anyopaque) cf.CFIndex;
@@ -263,6 +264,19 @@ pub const TextSystem = struct {
         const eq = std.ascii.eqlIgnoreCase;
         if (eq(name, "system-ui") or eq(name, "ui-monospace") or eq(name, "ui-serif") or eq(name, "ui-rounded")) return true;
         return self.installed.has(name);
+    }
+
+    pub fn listFamilies(_: *TextSystem, arena: std.mem.Allocator, names: *std.ArrayList([]const u8)) !void {
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const families = CTFontManagerCopyAvailableFontFamilyNames() orelse return;
+        defer cf.CFRelease(families);
+        const count = CFArrayGetCount(families);
+        var i: cf.CFIndex = 0;
+        while (i < count) : (i += 1) {
+            const name = objc.fromNSString(@ptrCast(CFArrayGetValueAtIndex(families, i)));
+            try names.append(arena, try arena.dupe(u8, name));
+        }
     }
 
     /// Whether an installed font goes by this full or PostScript name.

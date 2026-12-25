@@ -115,7 +115,7 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     if (!covered) s.lines.append(c.gpa, area) catch {};
     const m = c.input.mouse;
     if (!covered and area.contains(m)) {
-        const at = start + indexAt(lay, m.x - x, end - start);
+        const at = start + text_mod.indexAt(lay, m.x - x, end - start);
         s.hit = .{ .id = id, .at = at };
         // A word click owns the glyph cell under the pointer, not the nearest
         // insertion caret (which may jump to the preceding/following word on a
@@ -134,7 +134,7 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     if (s.ordered()) |o| {
         const rect = struct {
             fn f(l: text_mod.Layout, ox: f32, oy: f32, h: f32, at: usize) types.Rect {
-                return .{ .x = ox + xAt(l, at), .y = oy, .w = 0, .h = h };
+                return .{ .x = ox + text_mod.xAt(l, at), .y = oy, .w = 0, .h = h };
             }
         }.f;
         // At a wrap, the start goes on the next line and the end stays on this.
@@ -144,10 +144,13 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     const a = @max(r[0], start);
     const b = @min(r[1], end);
     if (b <= a and !(r[0] <= start and r[1] > end)) return;
-    const x0 = x + xAt(lay, a - start);
-    // A selection running on past the line's end takes its newline too.
-    const x1 = if (b >= end and r[1] > end) x + lay.width + 4 else x + xAt(lay, b - start);
-    if (x1 > x0) {
+    const past: f32 = if (b >= end and r[1] > end) 4 else 0;
+    var ranges = text_mod.ranges(lay, a - start, b - start, past);
+    defer ranges.deinit();
+    while (ranges.next()) |pair| {
+        const x0 = x + pair[0];
+        const x1 = x + pair[1];
+        if (x1 <= x0) continue;
         const rect: types.Rect = .{ .x = x0, .y = y, .w = x1 - x0, .h = lh };
         out.append(c.gpa, .{
             .rect = .{ rect.x, rect.y, rect.w, rect.h },
@@ -163,28 +166,6 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     if (s.text.items.len > 0 and s.last_id != 0) s.text.append(c.gpa, '\n') catch {};
     s.text.appendSlice(c.gpa, str[a..b]) catch {};
     s.last_id = id;
-}
-
-fn xAt(lay: text_mod.Layout, at: usize) f32 {
-    for (lay.glyphs) |g| if (g.index >= at) return g.x;
-    return lay.width;
-}
-
-/// The byte nearest `x` in the line.
-fn indexAt(lay: text_mod.Layout, x: f32, len: usize) usize {
-    var best: usize = 0;
-    var best_d: f32 = @abs(x);
-    for (lay.glyphs, 0..) |g, i| {
-        const next_x = if (i + 1 < lay.glyphs.len) lay.glyphs[i + 1].x else lay.width;
-        const next_at: usize = if (i + 1 < lay.glyphs.len) lay.glyphs[i + 1].index else len;
-        const d = @abs(x - next_x);
-        if (d < best_d) {
-            best_d = d;
-            best = next_at;
-        }
-        _ = g;
-    }
-    return best;
 }
 
 /// Before paint: the gathered text starts over.

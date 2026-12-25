@@ -245,7 +245,7 @@ test "password focus detaches the window IME and returns to the default context"
     const w = @import("win32.zig");
     const gpa = std.testing.allocator;
     var fs: FakeSurface = .{ .ts = undefined, .ctx = undefined, .gpa = gpa };
-    fs.ts = .init(gpa);
+    fs.ts = .init(gpa, .truetype);
     fs.ctx = .init(gpa, &fs.ts);
     defer {
         fs.ctx.deinit();
@@ -277,7 +277,7 @@ test "losing the keyboard (WM_IME_SETCONTEXT, wParam 0) ends a marked compositio
     const w = @import("win32.zig");
     const gpa = std.testing.allocator;
     var fs: FakeSurface = .{ .ts = undefined, .ctx = undefined, .gpa = gpa };
-    fs.ts = .init(gpa);
+    fs.ts = .init(gpa, .truetype);
     fs.ctx = .init(gpa, &fs.ts);
     defer {
         fs.ctx.deinit();

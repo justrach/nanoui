@@ -216,6 +216,8 @@ pub const ImageSource = @import("images.zig").Source;
 pub const decodeImage = @import("images_decode.zig").load;
 pub const DecodedImage = @import("images.zig").Decoded;
 pub const svg = widgets.svg;
+/// Installed families available to the current text engine, in name order.
+pub const fontFamilies = @import("text.zig").fontFamilies;
 /// A font the app brings, found by family name (`Theme.font`, …).
 pub const registerFont = @import("font_registry.zig").register;
 /// A face from a TrueType, OpenType, WOFF or WOFF2 file's bytes (or an installed
@@ -492,6 +494,7 @@ test {
     _ = @import("tt/brotli.zig");
     _ = @import("font_registry.zig");
     _ = @import("tests_text_family.zig");
+    if (@import("text_system.zig").supports_pango) _ = @import("tests_pango.zig");
     _ = @import("png.zig");
     _ = @import("png_decode.zig");
     _ = @import("jpeg_decode.zig");

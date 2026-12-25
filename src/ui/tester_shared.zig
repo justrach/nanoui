@@ -34,7 +34,10 @@ pub const Shared = struct {
         s.* = .{
             .gpa = gpa,
             .renderer = renderer,
-            .text = if (portable) .init(gpa) else .init(gpa, renderer.device),
+            .text = if (portable)
+                .init(gpa, if (@import("text_system.zig").supports_pango) .{ .pango = null } else .truetype)
+            else
+                .init(gpa, renderer.device),
         };
     }
 

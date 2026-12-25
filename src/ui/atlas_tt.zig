@@ -39,7 +39,7 @@ pub const RunFont = struct {
     embolden: f32 = 0,
 };
 
-const Key = struct { font: u16, glyph: u16, bin: u8 };
+pub const Key = struct { font: u16, glyph: u16, bin: u8 };
 const SymbolKey = struct { name: u64, size_bits: u32, weight: u8 };
 
 pub const Atlas = struct {
@@ -152,7 +152,7 @@ pub const Atlas = struct {
     }
 
     /// Room for a `w` × `h` bitmap, made if needed.
-    fn place(a: *Atlas, w: u32, h: u32) ?[2]u32 {
+    pub fn place(a: *Atlas, w: u32, h: u32) ?[2]u32 {
         if (w > max_size or h > max_size) return null;
         return a.allocate(w, h) orelse blk: {
             a.makeRoom();
@@ -160,7 +160,7 @@ pub const Atlas = struct {
         };
     }
 
-    fn uv(a: *const Atlas, at: [2]u32, w: u32, h: u32) [4]f32 {
+    pub fn uv(a: *const Atlas, at: [2]u32, w: u32, h: u32) [4]f32 {
         const s: f32 = @floatFromInt(a.size);
         return .{
             @as(f32, @floatFromInt(at[0])) / s,
@@ -171,7 +171,7 @@ pub const Atlas = struct {
     }
 
     /// Copies a coverage bitmap into the atlas at `at`.
-    fn blit(a: *Atlas, at: [2]u32, w: u32, h: u32, src: []const u8) void {
+    pub fn blit(a: *Atlas, at: [2]u32, w: u32, h: u32, src: []const u8) void {
         for (0..h) |y| {
             const dst = (at[1] + y) * a.size + at[0];
             @memcpy(a.pixels[dst..][0..w], src[y * w ..][0..w]);

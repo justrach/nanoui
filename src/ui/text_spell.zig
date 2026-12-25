@@ -8,6 +8,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const utf8 = @import("utf8.zig");
+const lines = @import("textfield_lines.zig");
 const text_services = @import("text_services.zig");
 const text_selection = @import("text_selection.zig");
 const ctx_mod = @import("context.zig");
@@ -247,11 +248,13 @@ pub fn nextAfter(miss: []const ByteRange, from: usize) ?ByteRange {
 
 /// Wavy underlines for misspellings on a single laid-out line of `shown`.
 pub fn underlineShown(c: *Context, shown: []const u8, style: types.TextStyle, scroll_x: f32, y: f32, miss: []const ByteRange) void {
-    for (miss) |r| {
-        const x0 = c.text.caretX(shown, style, r.start) - scroll_x;
-        const x1 = c.text.caretX(shown, style, r.end) - scroll_x;
-        wave(c, x0, x1, y);
-    }
+    for (miss) |r| underlineRange(c, shown, style, .{ .start = 0, .end = shown.len, .stop = shown.len }, r, scroll_x, y);
+}
+
+pub fn underlineRange(c: *Context, s: []const u8, style: types.TextStyle, line: lines.Line, r: ByteRange, scroll_x: f32, y: f32) void {
+    var spans = lines.ranges(c, s, style, line, r.start, @min(r.end, line.end), 0);
+    defer spans.deinit();
+    while (spans.next()) |pair| wave(c, pair[0] - scroll_x, pair[1] - scroll_x, y);
 }
 
 /// A wavy underline in `theme.danger` for each misspelling on one line.

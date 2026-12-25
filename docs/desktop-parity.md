@@ -21,8 +21,9 @@ c.text.baseline_rule = .glyph_box;
   behavior and does not move keyboard focus.
 - `wrap_rule = .glyph_positions` uses the shaped paragraph's glyph positions
   for CoreText wrapping. The default remains CoreText's native line breaker.
-  Portable text already breaks by glyph positions. Empty paragraphs, UTF-8
-  boundaries, styled spans, and tracking remain supported.
+  TrueType always breaks by glyph positions. Pango uses its native word
+  and character breaks for both settings. Empty paragraphs, UTF-8 boundaries,
+  styled spans, and tracking remain supported.
 - `baseline_rule = .glyph_box` centers ascent and descent in the requested
   line height; `.font_line` retains the normal font-leading convention.
 - `glyph_snap = .half_toward_zero` selects matching device-space baseline and
@@ -41,6 +42,19 @@ per window.
 `TextStyle.system_font` bypasses a proportional theme font for a system-style
 label. Monospaced text keeps the configured mono family. Native and portable
 font/layout caches distinguish the two requests.
+
+On Linux with Pango, `TextStyle.serif` selects `ui-serif` ahead of the
+theme's proportional family. An explicit family match or `mono` takes
+precedence. For variable fonts with a `wdth` axis, Pango 1.42 and later
+can apply the exact `TextStyle.stretch` percentage. Static fonts and
+older Pango versions use the nearest stretch class.
+
+The GTK host uses Pango 1.38 or later and falls back to TrueType if
+initialization fails. Pango 1.44 adds fractional positioning controls
+and line height metrics. From 1.46, nanoui can look up a font family
+directly instead of enumerating families. With Pango 1.50 or later,
+nanoui uses the per-glyph color flag to preserve color emoji when
+both the font and Cairo support them. Earlier versions use a mask.
 
 `TextStyle.span_box` gives highlighted spans a line-based background:
 

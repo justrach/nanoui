@@ -62,8 +62,8 @@ zig build run-hello      # the webview example
 zig build test           # unit and widget tests
 ```
 
-You need Zig 0.17.0, plus the macOS SDK on a Mac (Xcode or the Command Line
-Tools). Linux apps need GTK 3, and WebKitGTK for web pages, only at run time.
+You need Zig 0.17.0 and, on a Mac, the macOS SDK (Xcode or its Command Line Tools).
+Linux desktop apps load GTK 3 or 4 at run time, with Pango 1.38+, Cairo and Fontconfig for text and WebKitGTK for web pages.
 
 `--recursive` also fetches the apps, which live in their own repositories as
 submodules under `apps/`. To fetch them after a plain clone, run
@@ -358,7 +358,7 @@ Omit `-Dmacos-sdk` to use the SDK selected by Xcode.
 | | macOS | iOS | Android | Linux | Windows |
 |---|---|---|---|---|---|
 | windows, input, timers | AppKit | UIKit: screens over each other, touch, keyboards | NativeActivity: screens over each other, touch, keyboards, Back | GTK 4, else GTK 3 (loaded with `dlopen`); `layer_shell` windows are Wayland layer surfaces (gtk4-layer-shell) | Win32 |
-| text | CoreText | CoreText | nanoui's TrueType reader, Android's fonts | nanoui's TrueType reader (`src/ui/tt/`) | the same |
+| text | CoreText | CoreText | nanoui's TrueType reader, Android's fonts | Pango + Cairo on GTK, built-in TrueType on SDL and if Pango initialization fails | nanoui's TrueType reader (`src/ui/tt/`) |
 | rendering | Metal | Metal | OpenGL ES 3; CPU without it | OpenGL in a GtkGLArea: desktop GL 3.3 or OpenGL ES 3, whichever GTK gives; CPU only with `NANOUI_RENDERER=cpu` | Direct3D 11 (`src/ui/d3d11.zig`) in a DXGI flip swap chain; the CPU for translucent windows and while the GPU starts, shown by GDI without Direct3D |
 | icons | SF Symbols, and the app's (`ui.registerIcons`) | the same | line icons drawn by nanoui (`src/ui/icons.zig`), and the app's | the same | the same |
 | SVG (`ui.svg`) | drawn by nanoui (`src/ui/svg.zig`) | the same | the same | the same | the same |
@@ -376,8 +376,8 @@ and with OpenGL ES 3, in a context without a window. On Linux, [OpenGL](docs/des
 required for native UI: when GTK cannot create a context, the window closes
 instead of falling back to the CPU. `NANOUI_RENDERER=cpu` asks for the CPU
 renderer explicitly (a shaped window uses it too, to read its shape).
-`zig build test -Dportable=true` runs the Linux and Windows text and
-renderer on a Mac. Linux is also tested in a container
+`zig build test -Dportable=true` tests the built-in TrueType engine and
+CPU renderer on macOS and Linux. Linux is also tested in a container
 (`tools/linux.Dockerfile`: GTK 3 and 4, WebKitGTK, fonts, a virtual display).
 
 On Linux nanoui loads GTK 4 when it's installed and GTK 3 otherwise;
@@ -461,7 +461,7 @@ beside each other ([docs/ios.md](docs/ios.md#ipad-windows)).
 
 <p align="center"><img src="docs/images/android-gallery.png" width="720" alt="The gallery example on an Android phone in the emulator: its pages as a list, the task list typed into with the software keyboard up, and the list in dark mode"></p>
 
-Native UI runs on Android with Linux's text and renderer, nanoui's TrueType
+Native UI runs on Android with nanoui's TrueType
 reader on Android's fonts and OpenGL ES 3 (or the CPU), on the NDK's
 NativeActivity (`src/android/`). There's no Java of nanoui's own: the app's
 `main` runs on a thread of its own with a looper, and Java's classes are

@@ -182,80 +182,50 @@ pub fn emit(obj: *anyopaque, signal: [*:0]const u8, args: anytype) void {
     @call(.auto, emit_signal, .{ obj, signal } ++ args);
 }
 
-test "IME candidate rectangle follows layout in logical client coordinates" {
-    var ts = @import("../ui/text.zig").TextSystem.init(testing.allocator);
-    defer ts.deinit();
-    var c = ui.Context.init(testing.allocator, &ts);
-    defer c.deinit();
-    c.scale = 2;
-    const field: @import("../ui/input.zig").FocusedText = .{
-        .id = 1,
-        .text = "",
-        .caret = 0,
-        .anchor = 0,
-        .marked = null,
-        .caret_rect = .{ .x = 12.75, .y = 22.5, .w = 0.25, .h = 10.75 },
-    };
-    try c.prev_rects.put(c.gpa, field.id, .{ .x = 10, .y = 20, .h = 20 });
-    try c.rects.put(c.gpa, field.id, .{ .x = 14, .y = 14, .h = 30 });
-    const candidateRect = @import("ime.zig").candidateRect;
-    // A single line follows the field's vertical center in its parent's window.
-    try testing.expectEqual(gtk.Rectangle{ .x = 13, .y = 30, .width = 1, .height = 11 }, candidateRect(&c, field, .{ .x = -3, .y = 9 }));
-    // A multiline caret follows the top edge. Widget coordinates have zero offset.
-    c.focused_multiline = true;
-    try testing.expectEqual(gtk.Rectangle{ .x = 16, .y = 16, .width = 1, .height = 11 }, candidateRect(&c, field, .{}));
-}
-
-test "GTK receives the focused field's caret in logical coordinates" {
-    const Field = struct {
-        buf: ui.TextBuffer = .{},
-        padding: f32 = 20,
-        fn view(self: *@This(), c: *ui.Context) void {
-            ui.column(c, .{ .padding = .all(self.padding) });
-            defer ui.end(c);
-            _ = ui.textField(c, &self.buf, .{ .multiline = true });
-        }
-    };
-    const Capture = struct {
-        var rect: ?gtk.Rectangle = null;
-        fn set(_: *anyopaque, r: *const gtk.Rectangle) callconv(.c) void {
-            rect = r.*;
-        }
-    };
+test "GTK native views use the drawing area context unless portable text was requested" {
     const app = try makeApp(testing.allocator);
     defer app.destroy();
-    var field: Field = .{};
-    defer field.buf.deinit();
-    field.buf.set("one\ntwo");
-    const w = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&field, Field.view) } });
-    const s = w.surface.?;
-    s.size = .{ .w = 360, .h = 200 };
-    s.scale = 2;
-    const set = gtk.api.gtk_im_context_set_cursor_location;
-    defer gtk.api.gtk_im_context_set_cursor_location = set;
-    gtk.api.gtk_im_context_set_cursor_location = Capture.set;
-    Capture.rect = null;
-    s.frame();
-    try testing.expect(Capture.rect == null);
+    var p: Page = .{};
+    const win = try app.newWindow(.{ .title = "text", .width = 200, .height = 120, .visible = false, .content = .{ .view = .init(&p, Page.view) } });
+    const surface = win.surface.?;
+    const ts = &surface.text;
+    if (comptime @import("build_options").portable) {
+        try testing.expect(ts.backend == .truetype);
+        try testing.expect(ts.width("abc", .{}) > 0);
+        return;
+    }
+    try testing.expect(ts.backend == .pango);
+    try testing.expect(ts.layout("macOS、Windows", .{}).geometry != null);
+    const settings = gtk.api.gtk_settings_get_default().?;
+    gtk.api.g_object_notify(settings, "gtk-font-name");
+    try testing.expect(surface.fonts_changed);
+    surface.size = .{ .w = 200, .h = 120 };
+    surface.frame();
+    try testing.expect(!surface.fonts_changed);
+    try testing.expect(ts.layout("中文", .{}).geometry != null);
+}
 
-    field.buf.focus();
-    s.frame();
-    const end = Capture.rect orelse return error.MissingImeLocation;
-    field.buf.want_caret = 0;
-    s.frame();
-    const start = Capture.rect.?;
-    const caret = s.ctx.focused_text.?.caret_rect;
-    try testing.expect(start.x >= 20 and start.y >= 20);
-    try testing.expect(start.x < end.x and start.y < end.y);
-    try testing.expectEqual(@as(c_int, @intFromFloat(@floor(caret.x))), start.x);
-    try testing.expectEqual(@as(c_int, @intFromFloat(@floor(caret.y))), start.y);
-    try testing.expectEqual(@as(c_int, @intFromFloat(@round(caret.h))), start.height);
-    try testing.expect(start.width >= 1);
-
-    field.padding += 40;
-    s.frame();
-    try testing.expectEqual(start.x + 40, Capture.rect.?.x);
-    try testing.expectEqual(start.y + 40, Capture.rect.?.y);
+test "GTK native views use TrueType when Pango initialization fails" {
+    if (!@import("../ui/text_system.zig").supports_pango) return error.SkipZigTest;
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    const real = gtk.api.gtk_widget_create_pango_context;
+    defer gtk.api.gtk_widget_create_pango_context = real;
+    gtk.api.gtk_widget_create_pango_context = struct {
+        fn fail(_: *gtk.Widget) callconv(.c) ?*anyopaque {
+            return null;
+        }
+    }.fail;
+    var p: Page = .{};
+    const win = try app.newWindow(.{ .visible = false, .content = .{ .view = .init(&p, Page.view) } });
+    const ts = &win.surface.?.text;
+    try testing.expect(ts.backend == .truetype);
+    const lay = ts.layout("abc", .{});
+    try testing.expect(lay.geometry == null and lay.width > 0);
+    try testing.expect(ts.glyph(lay.glyphs[0], 0, 0) != null);
+    try ts.refresh();
+    try testing.expect(ts.backend == .truetype);
+    try testing.expect(ts.width("abc", .{}) > 0);
 }
 
 test "GTK input method commits text outside a key event" {

@@ -290,7 +290,7 @@ pub fn mount(view: ui.View, options: Options) !*Surface {
     s.* = .{
         .gpa = options.allocator,
         .ctx = undefined,
-        .text = .init(options.allocator),
+        .text = .init(options.allocator, .truetype),
         .view = view,
         .renderer = if (cpu_backend()) null else try webgpu.Renderer.init(),
         .size = .{ .w = options.width, .h = options.height },

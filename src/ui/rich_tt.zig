@@ -4,21 +4,14 @@
 const std = @import("std");
 const types = @import("types.zig");
 const spans_mod = @import("spans.zig");
-const text = @import("text_tt.zig");
+const text = @import("text_system.zig");
 
 pub const mono_scale = spans_mod.mono_scale;
 pub const styled = spans_mod.styled;
 pub const spanStyle = spans_mod.spanStyle;
 pub const spansHash = spans_mod.spansHash;
 
-/// The style of byte `at` of the paragraph.
-fn styleAt(base: types.TextStyle, spans: []const types.Span, at: usize) types.TextStyle {
-    var st = base;
-    for (spans) |sp| if (sp.styled() and sp.start <= at and at < sp.end) {
-        st = spanStyle(st, sp);
-    };
-    return st;
-}
+const styleAt = spans_mod.styleAt;
 
 fn sameFont(a: types.TextStyle, b: types.TextStyle) bool {
     if ((a.family == null) != (b.family == null)) return false;
@@ -28,10 +21,7 @@ fn sameFont(a: types.TextStyle, b: types.TextStyle) bool {
 
 /// `s` shaped on one line, with the spans of the paragraph it starts at
 /// byte `offset` of.
-pub fn layout(ts: *text.TextSystem, s: []const u8, base: types.TextStyle, spans: []const types.Span, offset: usize) text.Layout {
-    if (s.len == 0) return .{ .width = 0, .glyphs = &.{} };
-    const k = text.TextSystem.key(s, base, 3 ^ spansHash(spans, offset, offset + s.len));
-    if (ts.cached(k)) |l| return l;
+pub fn layout(engine: *@import("text_tt.zig").Engine, ts: *text.TextSystem, k: u64, s: []const u8, base: types.TextStyle, spans: []const types.Span, offset: usize) text.Layout {
     var glyphs: std.ArrayList(text.Glyph) = .empty;
     var x: f32 = 0;
     var start: usize = 0;
@@ -39,7 +29,7 @@ pub fn layout(ts: *text.TextSystem, s: []const u8, base: types.TextStyle, spans:
         const st = styleAt(base, spans, offset + start);
         var end = start + 1;
         while (end < s.len and sameFont(styleAt(base, spans, offset + end), st)) end += 1;
-        x = ts.shapeInto(&glyphs, s[start..end], st, x, start) catch break;
+        x = engine.shapeInto(ts, &glyphs, s[start..end], st, x, start) catch break;
         start = end;
     }
     const owned = glyphs.toOwnedSlice(ts.gpa) catch {

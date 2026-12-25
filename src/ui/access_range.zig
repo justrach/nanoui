@@ -1,6 +1,6 @@
 //! Where a range of an element's text is drawn, for the platforms'
 //! accessibility text ranges (UI Automation's GetBoundingRectangles): one
-//! rectangle per visual line the range covers. Built-in fields answer from
+//! rectangle per contiguous visual range the range covers. Built-in fields answer from
 //! the lines they laid out (`FocusedText.lines` and `style`), a custom
 //! editor from its `services.rect_for_range`. Only the focused text keeps
 //! its layout between frames; for another element the caller has its bounds.
@@ -16,8 +16,7 @@ const Context = @import("context.zig").Context;
 pub const ByteRange = text_services.ByteRange;
 
 /// The rectangles of `range` (UTF-8 bytes) in element `element_id`'s text,
-/// in view points: one per visual line, from where the range starts on it
-/// to where it ends. An empty range is the caret's place at it. Writes the
+/// in view points: several on a line for disjoint bidi runs. An empty range is the caret's place at it. Writes the
 /// first `out.len` and returns how many there are: more than `out.len`
 /// when it is too short (call again with room). 0 when the element is not
 /// the focused text.
@@ -85,9 +84,11 @@ fn fromLines(c: *Context, f: input.FocusedText, l: input.TextLines, style: types
         // An empty line counts when the range takes its newline.
         const empty = line.start == line.stop and r.start <= line.start and r.end > line.start;
         if (lo >= hi and !empty) continue;
-        const x0 = lines_mod.caretX(c, f.text, style, line, lo);
-        const x1 = lines_mod.caretX(c, f.text, style, line, @max(lo, hi));
-        n = put(out, n, .{ .x = l.origin.x + x0, .y = lineY(l, k), .w = x1 - x0, .h = l.line_height });
+        var spans = lines_mod.ranges(c, f.text, style, line, lo, @max(lo, hi), 0);
+        defer spans.deinit();
+        while (spans.next()) |pair| {
+            n = put(out, n, .{ .x = l.origin.x + pair[0], .y = lineY(l, k), .w = pair[1] - pair[0], .h = l.line_height });
+        }
     }
     // Only a newline (or what a wrap dropped): where its line ends, not
     // nothing, which a caller reads as a text with no lines.

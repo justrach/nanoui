@@ -1,7 +1,7 @@
 //! Views tested without a window: the same frames a window runs, input
 //! simulated in process, time advanced by hand, and frames rendered
-//! offscreen to PNG files (by Metal on macOS, by the CPU renderer where
-//! text is nanoui's own). Nothing reaches the screen, the mouse or the
+//! offscreen to PNG files (by Metal on macOS, by the CPU renderer elsewhere).
+//! Nothing reaches the screen, the mouse or the
 //! keyboard.
 //!
 //!     var t: ui.Tester = undefined;

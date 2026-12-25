@@ -97,6 +97,71 @@ test "a null family is the theme's font as it was" {
     try testing.expectEqual(t.text.font(style).ascent, t.text.font(with).ascent);
 }
 
+test "Pango serif selects the system serif without overriding named or mono text" {
+    if (!@import("text_system.zig").supports_pango) return error.SkipZigTest;
+    const family = "test-serif-theme";
+    try add(family, 900, .{ .family = "" });
+    defer ui.unregisterFontFamilies(family);
+    var ts = text_mod.TextSystem.init(testing.allocator, .{ .pango = null });
+    defer ts.deinit();
+    ts.setFamilies(family, family);
+
+    const sample = "Welcome";
+    const serif: ui.TextStyle = .{ .serif = true };
+    const named: ui.TextStyle = .{ .family = "ui-serif" };
+    const plain = ts.font(.{}).id;
+    _ = ts.layout(sample, .{});
+    _ = ts.wrap(sample, .{}, 500);
+    try testing.expect(plain != ts.font(named).id);
+    try testing.expectEqual(ts.font(named).id, ts.font(serif).id);
+    try testing.expectEqual(ts.layout(sample, named).glyphs[0].font, ts.layout(sample, serif).glyphs[0].font);
+    try testing.expectEqual(ts.wrap(sample, named, 500)[0].width, ts.wrap(sample, serif, 500)[0].width);
+    try testing.expectEqual(plain, ts.font(.{ .serif = true, .family = family }).id);
+    try testing.expectEqual(plain, ts.font(.{ .serif = true, .mono = true }).id);
+}
+
+test "Pango local prefers a face's full name when it is also a family name" {
+    if (!@import("text_system.zig").supports_pango) return error.SkipZigTest;
+    var ts = text_mod.TextSystem.init(testing.allocator, .{ .pango = null });
+    defer ts.deinit();
+    const family = "Noto Sans CJK SC";
+    if (!ts.hasFamily(family)) return error.SkipZigTest;
+    // Both names refer to the same regular face, even when the app uses it for bold.
+    const full = "test-local-full";
+    const ps = "test-local-ps";
+    try registry.registerFace(testing.allocator, .{ .family = full, .local = family, .weight = .{ 700, 700 } });
+    defer registry.unregisterFamilies(full);
+    try registry.registerFace(testing.allocator, .{ .family = ps, .local = "NotoSansCJKsc-Regular", .weight = .{ 700, 700 } });
+    defer registry.unregisterFamilies(ps);
+    ts.syncFonts();
+    try testing.expect(ts.familyHasChar(full, '界'));
+    try testing.expect(ts.familyHasChar(ps, '界'));
+    const sample = "Welcome iii WWW";
+    const regular = ts.width(sample, .{ .family = ps, .weight = .bold, .size = 20 });
+    try testing.expectApproxEqAbs(regular, ts.width(sample, .{ .family = full, .weight = .bold, .size = 20 }), 0.01);
+}
+
+test "Pango passes exact font stretch when variations are available" {
+    if (!@import("text_system.zig").supports_pango) return error.SkipZigTest;
+    const p = @import("../linux/pango.zig");
+    var ts = text_mod.TextSystem.init(testing.allocator, .{ .pango = null });
+    defer ts.deinit();
+    // Check the requested axis even on machines without a variable font.
+    const Probe = struct {
+        var exact = false;
+        fn set(_: p.P, axes: p.Str) callconv(.c) void {
+            exact = std.mem.eql(u8, std.mem.span(axes), "wdth=87");
+        }
+    };
+    const original = p.optional.pango_font_description_set_variations;
+    defer p.optional.pango_font_description_set_variations = original;
+    p.optional.pango_font_description_set_variations = Probe.set;
+    _ = ts.layout("Width", .{ .stretch = 87 });
+    try testing.expect(Probe.exact);
+    p.optional.pango_font_description_set_variations = null;
+    try testing.expect(ts.width("Width", .{ .stretch = 88 }) > 0);
+}
+
 test "metrics of a family come from the font that draws it" {
     var s: Blank = .{};
     var t = try tester(&s);
@@ -285,10 +350,10 @@ test "a font made bold and italic where it has no such face still draws, and its
 }
 
 test "an icon font's ligature turns a word into its glyph, and spaced letters don't" {
-    if (text_mod.portable) return error.SkipZigTest;
     var s: Blank = .{};
     var t = try tester(&s);
     defer t.deinit();
+    if (text_mod.portable and t.text.backend == .truetype) return error.SkipZigTest;
     defer ui.unregisterFontFamilies("family-icons");
     const gpa = testing.allocator;
     const bytes = try testfont.build(gpa, .{ .family = "Icons", .ligature = "home", .ligature_advance = 1400 });
@@ -374,6 +439,72 @@ test "wrapped text aligns each line within its assigned width" {
         try testing.expectApproxEqAbs((end[line] - start[line]) / 2, center[line] - start[line], 1.0);
     }
     try testing.expect(end[1] - start[1] > end[0] - start[0]);
+}
+
+test "rich ellipsis fits the displayed fonts and moves suffix spans on cached cuts" {
+    const narrow = "cut-narrow";
+    const wide = "cut-wide";
+    try add(narrow, 300, .{ .family = "" });
+    defer ui.unregisterFontFamilies(narrow);
+    try add(wide, 800, .{ .family = "" });
+    defer ui.unregisterFontFamilies(wide);
+    var scene: Blank = .{};
+    var t = try tester(&scene);
+    defer t.deinit();
+    const c = &t.ctx;
+    const s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const spans = [_]ui.Span{
+        .{ .start = 0, .end = 2, .family = wide },
+        .{ .start = s.len - 1, .end = s.len, .family = wide, .underline = true },
+    };
+    for ([_]ui.Truncate{ .ellipsis, .middle }) |mode| {
+        const st: ui.TextStyle = .{ .size = 20, .family = narrow, .truncate = mode };
+        const room = t.text.width("aaaaaaaaaaaa…", st) + 0.25;
+        for ([_][]const ui.Span{ &.{}, &spans, &spans }) |runs| {
+            c.begin();
+            const i = c.leaf(.{}, .{ .text = .{ .str = s, .style = st, .spans = runs, .color = c.theme.text } }, null);
+            text_mod.fit(c, i, room);
+            const line = c.node(i).content.text;
+            try testing.expectEqualStrings(s, line.says());
+            try testing.expect(std.mem.indexOf(u8, line.str, "…") != null);
+            if (runs.len == 0) continue;
+            const lay = text_mod.rich.layout(t.text, line.str, st, line.spans, 0);
+            try testing.expect(lay.width <= room);
+            try testing.expect(line.spans[0].end == 2);
+            if (mode == .middle) {
+                try testing.expectEqual(2, line.spans.len);
+                try testing.expect(line.spans[1].underline);
+                try testing.expectEqual(line.str.len - 1, line.spans[1].start);
+                try testing.expectEqual(line.str.len, line.spans[1].end);
+            }
+        }
+    }
+}
+
+test "rich max_lines measures the last visible row at its paragraph offset" {
+    const family = "cut-last-row";
+    try add(family, 1000, .{ .family = "" });
+    defer ui.unregisterFontFamilies(family);
+    var scene: Blank = .{};
+    var t = try tester(&scene);
+    defer t.deinit();
+    const c = &t.ctx;
+    const s = "ab\niiiiii\nhidden";
+    const spans = [_]ui.Span{.{ .start = 3, .end = 9, .family = family }};
+    const st: ui.TextStyle = .{ .size = 20, .wrap = true, .max_lines = 2 };
+    const room = t.text.width("iiiiii", .{ .family = family, .size = 20 }) + 0.25;
+    const rows = t.text.wrapAttributed(s, st, &spans, room);
+    for (0..2) |_| {
+        c.begin();
+        const i = c.leaf(.{}, .{ .text = .{ .str = s, .style = st, .spans = &spans, .lines = rows[0..2], .color = c.theme.text } }, null);
+        text_mod.fitLines(c, i, room);
+        const tx = c.node(i).content.text;
+        const last = tx.lines[1];
+        const lay = text_mod.rich.layout(t.text, tx.str[last.start..last.end], st, tx.spans, last.start);
+        try testing.expect(std.mem.endsWith(u8, tx.str, "…"));
+        try testing.expect(lay.width <= room);
+        try testing.expectApproxEqAbs(lay.width, last.width, 0.01);
+    }
 }
 
 test "the painted width aligns a rich ellipsized line" {

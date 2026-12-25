@@ -4,6 +4,7 @@
 //! them up to its most lines, then scrolling inside.
 const std = @import("std");
 const types = @import("types.zig");
+const text_mod = @import("text.zig");
 const utf8 = @import("utf8.zig");
 const Context = @import("context.zig").Context;
 const EditState = @import("context.zig").EditState;
@@ -19,7 +20,12 @@ pub const Caret = struct {
 
 /// One line as drawn: bytes [start, end) shown, and the caret positions up
 /// to `stop` (the next line's start, or the newline) belonging to it.
-pub const Line = struct { start: usize, end: usize, stop: usize };
+pub const Line = struct {
+    start: usize,
+    end: usize,
+    stop: usize,
+    layout: text_mod.Wrapped = .{},
+};
 
 /// A byte index in the displayed text (one three-byte bullet per codepoint).
 pub fn shownIndex(s: []const u8, password: bool, index: usize) usize {
@@ -36,13 +42,20 @@ pub fn layout(c: *Context, s: []const u8, style: types.TextStyle, width: f32) []
         const wrapped = c.text.wrap(s[p..nl], style, width);
         for (wrapped, 0..) |l, k| {
             const stop = if (k + 1 < wrapped.len) p + wrapped[k + 1].start else nl;
-            out.append(c.alloc(), .{ .start = p + l.start, .end = p + l.end, .stop = stop }) catch break;
+            out.append(c.alloc(), .{ .start = p + l.start, .end = p + l.end, .stop = stop, .layout = .init(c.text, l) }) catch break;
         }
         if (wrapped.len == 0) out.append(c.alloc(), .{ .start = p, .end = p, .stop = nl }) catch {};
         if (nl == s.len) break;
         p = nl + 1;
     }
     return out.items;
+}
+
+/// The same visual rectangles drive field selection, IME underlines and dragging.
+pub fn ranges(c: *Context, s: []const u8, style: types.TextStyle, l: Line, lo: usize, hi: usize, past: f32) text_mod.Ranges {
+    const a = std.math.clamp(lo, l.start, l.stop) - l.start;
+    const b = std.math.clamp(hi, l.start, l.stop) - l.start;
+    return text_mod.fieldRanges(c.text, l.layout.ref(), s[l.start..l.stop], style, a, b, past);
 }
 
 /// A one-line field's text as its only line, from `origin`, for range
@@ -73,11 +86,13 @@ pub fn lineOf(lines: []const Line, at: usize) usize {
 /// Every field and `access_range` place carets and range ends with this.
 pub fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, at: usize) f32 {
     const to = @min(@max(at, l.start), l.stop);
+    if (l.layout.ref().get(c.text)) |lay| return text_mod.xAt(lay, utf8.floorBoundary(s[l.start..l.end], to - l.start));
     return c.text.caretX(s[l.start..l.stop], style, to - l.start);
 }
 
 /// The byte nearest to `x` on line `l`.
 pub fn indexAt(c: *Context, s: []const u8, style: types.TextStyle, l: Line, x: f32) usize {
+    if (l.layout.ref().get(c.text)) |lay| return l.start + text_mod.indexAt(lay, x, l.end - l.start);
     return l.start + c.text.indexAt(s[l.start..l.end], style, x);
 }
 
@@ -94,6 +109,7 @@ pub fn vertical(c: *Context, s: []const u8, style: types.TextStyle, lines: []con
 pub fn indexAtPoint(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, x: f32, y: f32, lh: f32, word: bool) usize {
     const row: usize = @intFromFloat(@max(0, @min(@as(f32, @floatFromInt(lines.len - 1)), @floor(y / lh))));
     const line = lines[row];
+    if (!word) return indexAt(c, s, style, line, x);
     return line.start + @import("textedit.zig").pointerIndex(c, s[line.start..line.end], style, x, word);
 }
 
@@ -149,23 +165,25 @@ pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.Tex
         const y = @as(f32, @floatFromInt(row)) * lh;
         if (y + lh < e.scroll_y or y > e.scroll_y + view_h) continue;
         if (focused and hi > lo and hi >= l.start and lo <= l.stop) {
-            const x0 = caretX(c, s, style, l, @max(lo, l.start));
             // A selection across the line's end covers a space's width past it.
             const past: f32 = if (hi > l.stop or (hi == l.stop and l.stop < s.len)) 4 else 0;
-            const x1 = caretX(c, s, style, l, @min(hi, l.end)) + past;
-            if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.accent.alpha(0.3), .offset = .{ .x = x0, .y = y } }, .none, null);
+            var spans = ranges(c, s, style, l, lo, hi, past);
+            defer spans.deinit();
+            while (spans.next()) |pair| {
+                const x0 = pair[0];
+                const x1 = pair[1];
+                if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = th.accent.alpha(0.3), .offset = .{ .x = x0, .y = y } }, .none, null);
+            }
         }
-        if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = th.text } }, null);
+        if (l.end > l.start) _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .cut_lay = l.layout.ref(), .style = style, .color = th.text } }, null);
         if (focused) for (misspellings) |r| {
             if (r.end <= l.start or r.start >= l.stop) continue;
-            const x0 = caretX(c, s, style, l, @max(r.start, l.start));
-            const x1 = caretX(c, s, style, l, @min(r.end, l.end));
-            @import("text_spell.zig").wave(c, x0, x1, y + lh - 2);
+            @import("text_spell.zig").underlineRange(c, s, style, l, r, 0, y + lh - 2);
         };
         if (focused) if (e.marked) |m| if (m[1] > l.start and m[0] < l.stop) {
-            const x0 = caretX(c, s, style, l, @max(m[0], l.start));
-            const x1 = caretX(c, s, style, l, @min(m[1], l.end));
-            _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = 1.5 }, .background = th.text, .offset = .{ .x = x0, .y = y + lh - 1 } }, .none, null);
+            var spans = ranges(c, s, style, l, m[0], m[1], 0);
+            defer spans.deinit();
+            while (spans.next()) |pair| _ = c.leaf(.{ .absolute = true, .width = .{ .px = pair[1] - pair[0] }, .height = .{ .px = 1.5 }, .background = th.text, .offset = .{ .x = pair[0], .y = y + lh - 1 } }, .none, null);
         };
     }
     // Only an empty field shows the placeholder. A second visual line is

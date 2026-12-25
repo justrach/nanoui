@@ -37,11 +37,17 @@ const state = @import("../rt_state.zig").Shared(State, "fonts", .{}).get;
 pub fn register(bytes: []const u8) bool {
     const s = state();
     if (s.count == s.fonts.len) return false;
-    if (!portable and !@import("fonts.zig").registerData(bytes)) return false;
+    if (portable) {
+        sfnt.validate(bytes) catch return false;
+    } else if (!@import("fonts.zig").registerData(bytes)) return false;
     s.fonts[s.count] = bytes;
     s.count += 1;
     s.unscoped_generation += 1;
     return true;
+}
+
+pub fn registeredFaces() []const *Face {
+    return state().faces.items;
 }
 
 pub fn registered() []const []const u8 {

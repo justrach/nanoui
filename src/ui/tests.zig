@@ -396,7 +396,7 @@ test "zoom scales text, key caps show the platform's keys" {
     t.frame();
     try testing.expect(t.ctx.text.layouts.count() == count_before and t.ctx.text.previous.count() == 0);
     t.ctx.text.setZoom(1.5);
-    try testing.expectEqual(@as(usize, 0), t.ctx.text.run_fonts.items.len);
+    try testing.expectEqual(@as(usize, 0), @import("tests_text_parity.zig").runFontCount(t.ctx.text));
     s.zoom = 2;
     t.frame();
     t.frame();

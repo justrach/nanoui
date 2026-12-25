@@ -53,7 +53,7 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
         const wrapped = c.text.wrap(s[start..nl], style, w);
         for (wrapped, 0..) |l, i| {
             const end = if (i + 1 < wrapped.len) start + wrapped[i + 1].start else nl;
-            out.append(c.alloc(), .{ .start = start + l.start, .end = end, .stop = end }) catch break;
+            out.append(c.alloc(), .{ .start = start + l.start, .end = end, .stop = end, .layout = .init(c.text, l) }) catch break;
         }
         if (wrapped.len == 0) out.append(c.alloc(), .{ .start = start, .end = nl, .stop = nl }) catch {};
         if (nl == s.len) break;
@@ -64,13 +64,14 @@ fn linesOf(c: *Context, s: []const u8, style: types.TextStyle, w: f32) []const L
 
 fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32, word: bool) usize {
     const l = lines[@min(i, lines.len - 1)];
+    if (!word) return lines_mod.indexAt(c, s, style, l, x);
     return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
 }
 
 /// The byte under `x` on line `i`.
 fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32) usize {
     const l = lines[@min(i, lines.len - 1)];
-    return l.start + c.text.indexAt(s[l.start..l.end], style, x);
+    return lines_mod.indexAt(c, s, style, l, x);
 }
 
 fn caretLine(lines: []const Line, e: *const EditState) usize {
@@ -175,9 +176,10 @@ fn pointInSelection(c: *Context, s: []const u8, style: types.TextStyle, lines: [
     if (row >= lines.len) return false;
     const l = lines[row];
     if (hi <= l.start or lo > l.end or (lo == l.end and hi > lo and row + 1 < lines.len and lines[row + 1].start == l.end)) return false;
-    const x0 = caretX(c, s, style, l, @max(lo, l.start));
-    const x1 = caretX(c, s, style, l, hi) + @as(f32, if (hi > l.end and row + 1 < lines.len) 4 else 0);
-    return x >= x0 and x <= x1;
+    var spans = lines_mod.ranges(c, s, style, l, lo, hi, if (hi > l.end and row + 1 < lines.len) 4 else 0);
+    defer spans.deinit();
+    while (spans.next()) |pair| if (x >= pair[0] and x <= pair[1]) return true;
+    return false;
 }
 
 /// Fills bytes [lo, hi) line by line inside the scrolling box (`layout.zig` applies `-scroll_y`).
@@ -186,10 +188,13 @@ fn spanRects(c: *Context, s: []const u8, style: types.TextStyle, lines: []const 
         const y = @as(f32, @floatFromInt(i)) * lh;
         if (y + lh < scroll or y > scroll + view_h) continue;
         if (hi <= l.start or lo > l.end or (lo == l.end and hi > lo and i + 1 < lines.len and lines[i + 1].start == l.end)) continue;
-        const x0 = caretX(c, s, style, l, @max(lo, l.start));
-        // Past the end of the line: its newline is selected too.
-        const x1 = caretX(c, s, style, l, hi) + @as(f32, if (hi > l.end and !under) 4 else 0);
-        _ = c.leaf(.{ .absolute = true, .width = .{ .px = @max(0, x1 - x0) }, .height = .{ .px = if (under) 1.5 else lh }, .radius = if (under) 0 else 2, .background = color, .offset = .{ .x = x0, .y = if (under) y + lh - 1 else y } }, .none, null);
+        var spans = lines_mod.ranges(c, s, style, l, lo, hi, if (hi > l.end and !under) 4 else 0);
+        defer spans.deinit();
+        while (spans.next()) |pair| {
+            const x0 = pair[0];
+            const x1 = pair[1];
+            _ = c.leaf(.{ .absolute = true, .width = .{ .px = @max(0, x1 - x0) }, .height = .{ .px = if (under) 1.5 else lh }, .radius = if (under) 0 else 2, .background = color, .offset = .{ .x = x0, .y = if (under) y + lh - 1 else y } }, .none, null);
+        }
     }
 }
 
@@ -424,10 +429,10 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     } else for (lines, 0..) |l, n| {
         const y = @as(f32, @floatFromInt(n)) * lh;
         if (y + lh < e.scroll_y or y > e.scroll_y + view_h or l.end == l.start) continue;
-        _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = opts.color orelse th.text } }, null);
+        _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .cut_lay = l.layout.ref(), .style = style, .color = opts.color orelse th.text } }, null);
         if (focused) for (miss) |r| {
             if (r.end <= l.start or r.start >= l.end) continue;
-            @import("text_spell.zig").wave(c, caretX(c, s, style, l, @max(r.start, l.start)), caretX(c, s, style, l, @min(r.end, l.end)), y + lh - 2);
+            @import("text_spell.zig").underlineRange(c, s, style, l, r, 0, y + lh - 2);
         };
     }
     if (focused) if (e.marked) |m| spanRects(c, s, style, lines, m[0], m[1], lh, e.scroll_y, view_h, opts.color orelse th.text, true);

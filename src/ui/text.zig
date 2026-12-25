@@ -1,18 +1,20 @@
 //! Text, whichever system shapes it: CoreText on macOS and iOS (`text_mac.zig`),
-//! nanoui's own TrueType reader elsewhere (`text_tt.zig`), or there too
-//! when built with `-Dportable=true` (to test that path on a Mac). Both
+//! Pango on GTK, nanoui's TrueType reader elsewhere (`text_tt.zig`), or there too
+//! when built with `-Dportable=true` (to test that path on a Mac). All
 //! give the same interface: fonts, shaped and wrapped layouts, carets, and
 //! the glyph atlas.
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("build_options");
 const types = @import("types.zig");
+const selection = @import("text_selection.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
+const Text = @import("content.zig").Content.Text;
 
-/// nanoui's own text and CPU renderer, not CoreText and Metal.
+/// Hosts using the CPU-accessible atlas and renderer.
 pub const portable = options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
-const impl = if (portable) @import("text_tt.zig") else @import("text_mac.zig");
+const impl = if (portable) @import("text_system.zig") else @import("text_mac.zig");
 
 pub const TextSystem = impl.TextSystem;
 pub const Font = impl.Font;
@@ -23,6 +25,116 @@ pub const Atlas = impl.Atlas;
 pub const Sprite = impl.Sprite;
 pub const subpixel_bins = impl.subpixel_bins;
 pub const rich = impl.rich;
+
+const has_geometry = portable and impl.supports_pango;
+
+/// A snapshot for a font chooser. The list and its strings live in `arena`.
+/// Enumerate on demand, since this can scan the host's font directories.
+pub fn fontFamilies(c: *Context, arena: std.mem.Allocator) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    try c.text.listFamilies(arena, &names);
+    std.mem.sortUnstable([]const u8, names.items, {}, familyLessThan);
+    // A file-backed database can have many weights and styles per family.
+    var n: usize = 0;
+    for (names.items) |name| {
+        if (name.len == 0 or (n > 0 and std.ascii.eqlIgnoreCase(names.items[n - 1], name))) continue;
+        names.items[n] = name;
+        n += 1;
+    }
+    return names.items[0..n];
+}
+
+fn familyLessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.ascii.orderIgnoreCase(a, b) == .lt;
+}
+
+/// Nodes borrow wrapped lines during build. A later change of zoom or
+/// fonts invalidates that borrow before measurement, paint or accessibility.
+pub const LayoutRef = struct {
+    ptr: ?*const Layout = null,
+    generation: u64 = 0,
+
+    pub fn get(ref: LayoutRef, ts: *const TextSystem) ?Layout {
+        if (ref.generation != ts.wraps.generation) return null;
+        return (ref.ptr orelse return null).*;
+    }
+};
+
+/// No storage in field lines on hosts that reshape each row for drawing.
+pub const Wrapped = struct {
+    saved: if (has_geometry) LayoutRef else void = if (has_geometry) .{} else {},
+
+    pub fn init(ts: *const TextSystem, line: Line) Wrapped {
+        if (!has_geometry) return .{};
+        return .{ .saved = .{ .ptr = line.shaped, .generation = ts.wraps.generation } };
+    }
+
+    pub fn ref(w: Wrapped) LayoutRef {
+        return if (has_geometry) w.saved else .{};
+    }
+};
+
+/// The nearest byte offset in a shaped line.
+pub fn indexAt(lay: Layout, x: f32, len: usize) usize {
+    if (has_geometry) if (lay.geometry) |n| return n.hit(x);
+    var best = len;
+    var distance = @abs(lay.width - x);
+    for (lay.glyphs) |g| {
+        const d = @abs(g.x - x);
+        if (d < distance) {
+            best = g.index;
+            distance = d;
+        }
+    }
+    return best;
+}
+
+/// A logical byte range can cover several separate rectangles in visual order.
+pub const Ranges = struct {
+    native: ?(if (has_geometry) impl.GeometryRanges else void) = null,
+    index: usize = 0,
+    single: ?[2]f32 = null,
+
+    pub fn next(r: *Ranges) ?[2]f32 {
+        if (has_geometry) if (r.native) |n| {
+            if (r.index < n.count) {
+                defer r.index += 1;
+                return n.get(r.index);
+            }
+        };
+        defer r.single = null;
+        return r.single;
+    }
+
+    pub fn deinit(r: Ranges) void {
+        if (has_geometry) if (r.native) |v| v.deinit();
+    }
+
+    fn between(a: f32, b: f32, past: f32) Ranges {
+        return .{ .single = .{ @min(a, b), @max(a, b) + past } };
+    }
+};
+
+pub fn ranges(lay: Layout, lo: usize, hi: usize, past: f32) Ranges {
+    if (has_geometry) if (lay.geometry) |n| {
+        if (hi > lo) {
+            var r: Ranges = .{ .native = n.ranges(lo, hi) };
+            if (past > 0) {
+                const x = n.caret(hi);
+                r.single = if (x == 0 and lay.width > 0) .{ -past, 0 } else .{ x, x + past };
+            }
+            return r;
+        }
+    };
+    return .between(xAt(lay, lo), xAt(lay, hi), past);
+}
+
+/// CoreText has insertion points inside ligatures that cannot be recovered
+/// from the glyph array. Preserve the same positions as the field caret.
+pub fn fieldRanges(ts: *TextSystem, saved: LayoutRef, s: []const u8, style: types.TextStyle, lo: usize, hi: usize, past: f32) Ranges {
+    if (!portable) return .between(ts.caretX(s, style, lo), ts.caretX(s, style, hi), past);
+    return ranges(saved.get(ts) orelse ts.layout(s, style), lo, hi, past);
+}
 
 pub const ellipsis = "…";
 const fits_head = std.math.maxInt(u32);
@@ -60,10 +172,15 @@ pub fn restoreDefaults(ts: *TextSystem) void {
 /// scrolling and search filtering do not re-allocate glyph slices on steady frames.
 pub fn retainLayouts(_: *TextSystem) void {}
 
-fn cutKey(s: []const u8, style: types.TextStyle, zoom: f32, room: f32, mode: u2) u64 {
-    const q_room: u64 = @intFromFloat(@round(@max(0, @min(room, 1e6)) * 2.0));
-    const extra: u64 = (q_room << 2) | @as(u64, mode) | (@as(u64, @as(u32, @bitCast(zoom))) << 32) ^ 0x5452_554e_4341_5445;
-    return TextSystem.key(s, style, extra);
+fn cutKey(ts: *const TextSystem, t: *const Text, s: []const u8, start: usize, room: f32, mode: u2) u64 {
+    // A change of fonts, zoom, span styles or even a fraction of a point
+    // can make a previously fitting cut too wide.
+    const width: u32 = @bitCast(@max(0, room));
+    // Keep generation and mode separate so changing both cannot cancel out.
+    const params = [_]u64{ ts.wraps.generation, width, mode };
+    var extra = std.hash.Wyhash.hash(0, std.mem.asBytes(&params));
+    if (rich.styled(t.spans)) extra = types.mixId(extra, rich.spansHash(t.spans, start, start + s.len));
+    return TextSystem.key(s, t.style, extra);
 }
 
 // ponytail: 4096-entry flat truncation cache cleared on overflow; upgrade to segmented LRU if >4k distinct cuts/frame.
@@ -73,7 +190,12 @@ fn putCut(c: *Context, k: u64, cut: Cut) void {
     c.truncates.put(c.gpa, k, cut) catch {};
 }
 
-fn xAt(lay: anytype, at: usize) f32 {
+pub fn xAt(lay: Layout, at: usize) f32 {
+    if (has_geometry) if (lay.geometry) |n| return n.caret(at);
+    return glyphX(lay, at);
+}
+
+fn glyphX(lay: anytype, at: usize) f32 {
     for (lay.glyphs) |g| if (g.index >= at) return g.x;
     return lay.width;
 }
@@ -92,11 +214,71 @@ fn prefixFromLayout(lay: Layout, s: []const u8, avail: f32) u32 {
     return best;
 }
 
-fn computeCut(lay: Layout, el_w: f32, s: []const u8, middle: bool, room: f32) Cut {
+pub fn lineLayout(ts: *TextSystem, s: []const u8, style: types.TextStyle, spans: []const types.Span, start: usize) Layout {
+    if (rich.styled(spans)) return rich.layout(ts, s, style, spans, start);
+    return ts.layout(s, style);
+}
+
+fn displayed(c: *Context, t: *const Text, s: []const u8, start: usize, cut: Cut) Layout {
+    const spans = if (rich.styled(t.spans)) cutSpans(c, t.spans, start, s.len, cut) else &.{};
+    return lineLayout(c.text, splice(c, s, cut), t.style, spans, start);
+}
+
+fn computeCut(c: *Context, t: *const Text, s: []const u8, start: usize, original: Layout, el_w: f32, middle: bool, room: f32) Cut {
+    const len: u32 = @intCast(s.len);
+    var cut: Cut = .{ .head = len, .tail = len };
+    if (has_geometry and original.geometry != null) {
+        if (original.geometry.?.quickCut(s, room, el_w, middle)) |quick| {
+            cut = quick;
+            cut.head = ceilGrapheme(s, cut.head);
+        } else {
+            // A clamped last row may fit by itself. Include the required dots
+            // before asking which bytes to omit, even after invisible runs.
+            const lay = if (original.width <= room) displayed(c, t, s, start, cut) else original;
+            if (lay.width <= room) return cut;
+            if (lay.geometry) |n| if (n.ellipsize(room, middle)) |omitted| {
+                cut.head = ceilGrapheme(s, @min(omitted.head, len));
+                cut.tail = ceilGrapheme(s, @min(omitted.tail, len));
+            };
+        }
+    } else {
+        cut = logicalCut(original, el_w, s, middle, room);
+        if (!rich.styled(t.spans)) return cut;
+    }
+    if (displayed(c, t, s, start, cut).width <= room) return cut;
+
+    // A broken Arabic join or a different font for the dots can widen the
+    // result. Try one fewer cluster, then bisect instead of shaping every
+    // prefix. Give the suffix of a middle cut priority.
+    const suffix = len - cut.tail;
+    var high = cut.head + suffix;
+    var low: u32 = 0;
+    var best: Cut = .{ .head = 0, .tail = len };
+    var keep = high -| 1;
+    while (keep > low) : (keep = low + (high - low) / 2) {
+        const next: Cut = if (keep >= suffix)
+            .{ .head = @intCast(selection.graphemeRange(s, keep - suffix)[0]), .tail = cut.tail }
+        else
+            .{ .head = 0, .tail = ceilGrapheme(s, len - keep) };
+        if (displayed(c, t, s, start, next).width <= room) {
+            best = next;
+            low = keep;
+        } else high = keep;
+    }
+    return best;
+}
+
+fn ceilGrapheme(s: []const u8, at: u32) u32 {
+    if (at == 0 or at == s.len) return at;
+    if (std.ascii.isPrint(s[at - 1]) and std.ascii.isPrint(s[at])) return at;
+    return @intCast(selection.graphemeRange(s, at - 1)[1]);
+}
+
+fn logicalCut(lay: Layout, el_w: f32, s: []const u8, middle: bool, room: f32) Cut {
     const avail = room - el_w - 0.5;
     if (!middle) return .{ .head = prefixFromLayout(lay, s, avail), .tail = @intCast(s.len) };
     const head = prefixFromLayout(lay, s, avail * 0.5);
-    const left = avail - xAt(lay, head);
+    const left = avail - glyphX(lay, head);
     var tail: u32 = @intCast(s.len);
     if (left > 0) {
         for (lay.glyphs) |g| {
@@ -120,13 +302,46 @@ fn splice(c: *Context, s: []const u8, cut: Cut) []const u8 {
     return out;
 }
 
-fn sliceLayout(c: *Context, lay: Layout, el: Layout, cut: Cut) ?Layout {
-    return sliceGlyphs(c.alloc(), lay, el, cut);
+/// Keep paragraph offsets before the cut. The suffix moves behind a
+/// base-style ellipsis, even if a single span crossed both cut edges.
+fn cutSpans(c: *Context, spans: []const types.Span, start: usize, len: usize, cut: Cut) []const types.Span {
+    if (spans.len == 0) return &.{};
+    const head: u32 = @intCast(start + cut.head);
+    // A nested span may end before the one containing it.
+    for (spans) |sp| {
+        if (sp.end > head) break;
+    } else return spans;
+    const tail: u32 = @intCast(start + cut.tail);
+    const end: u32 = @intCast(start + len);
+    var kept: std.ArrayList(types.Span) = .empty;
+    for (spans) |sp| {
+        if (sp.start >= head) continue;
+        var left = sp;
+        left.end = @min(sp.end, head);
+        kept.append(c.alloc(), left) catch return &.{};
+    }
+    if (tail < end) for (spans) |sp| {
+        if (sp.end <= tail or sp.start >= end) continue;
+        var right = sp;
+        const after = head + @as(u32, @intCast(ellipsis.len));
+        right.start = after + (sp.start -| tail);
+        right.end = after + (@min(sp.end, end) - tail);
+        kept.append(c.alloc(), right) catch return &.{};
+    };
+    return kept.items;
+}
+
+fn sliceLayout(c: *Context, lay: Layout, el: Layout, cut: Cut) LayoutRef {
+    // Splicing visual runs would leave their clusters in the old paragraph.
+    if (has_geometry and lay.geometry != null) return .{};
+    const saved = c.alloc().create(Layout) catch return .{};
+    saved.* = sliceGlyphs(c.alloc(), lay, el, cut) orelse return .{};
+    return .{ .ptr = saved, .generation = c.text.wraps.generation };
 }
 
 /// `lay` with the bytes `cut` removes replaced by the ellipsis's glyphs `el`.
 /// Glyphs are copied whole, so what a text system adds to them (a
-/// host-drawn cluster's length, `text_tt.Glyph.host`) survives the cut.
+/// host-drawn cluster's length, `Glyph.host`) survives the cut.
 pub fn sliceGlyphs(gpa: std.mem.Allocator, lay: anytype, el: @TypeOf(lay), cut: Cut) ?@TypeOf(lay) {
     const G = @typeInfo(@TypeOf(lay.glyphs)).pointer.child;
     var head_n: usize = 0;
@@ -143,7 +358,7 @@ pub fn sliceGlyphs(gpa: std.mem.Allocator, lay: anytype, el: @TypeOf(lay), cut: 
     const tail_n = lay.glyphs.len - tail_start;
     const out = gpa.alloc(G, head_n + el.glyphs.len + tail_n) catch return null;
     @memcpy(out[0..head_n], lay.glyphs[0..head_n]);
-    const head_x = xAt(lay, cut.head);
+    const head_x = glyphX(lay, cut.head);
     for (el.glyphs, 0..) |g, i| {
         var o = g;
         o.x = head_x + g.x;
@@ -168,26 +383,20 @@ pub fn fit(c: *Context, index: u32, w: f32) void {
     const t = &n.content.text;
     if (t.str.len == 0) return;
     const room = w - n.style.padding.horizontal();
-    const k = cutKey(t.str, t.style, c.text.zoom, room, if (t.style.truncate == .middle) 1 else 0);
-    if (c.truncates.get(k)) |cut| {
-        if (cut.head == fits_head) return;
-        if (!rich.styled(t.spans)) {
-            const lay = c.text.layout(t.str, t.style);
-            const el = c.text.layout(ellipsis, t.style);
-            t.cut_lay = sliceLayout(c, lay, el, cut);
-        }
-        cutTo(t, splice(c, t.str, cut));
-        return;
-    }
-    const lay = c.text.layout(t.str, t.style);
-    if (lay.width <= room + 0.5) {
+    const middle = t.style.truncate == .middle;
+    const k = cutKey(c.text, t, t.str, 0, room, if (middle) 1 else 0);
+    const cached = c.truncates.get(k);
+    if (cached) |cut| if (cut.head == fits_head) return;
+    const lay = lineLayout(c.text, t.str, t.style, t.spans, 0);
+    if (cached == null and lay.width <= room + 0.5) {
         putCut(c, k, .{ .head = fits_head, .tail = 0 });
         return;
     }
     const el = c.text.layout(ellipsis, t.style);
-    const cut = computeCut(lay, el.width, t.str, t.style.truncate == .middle, room);
-    putCut(c, k, cut);
+    const cut = cached orelse computeCut(c, t, t.str, 0, lay, el.width, middle, room);
+    if (cached == null) putCut(c, k, cut);
     if (!rich.styled(t.spans)) t.cut_lay = sliceLayout(c, lay, el, cut);
+    t.spans = cutSpans(c, t.spans, 0, t.str.len, cut);
     cutTo(t, splice(c, t.str, cut));
 }
 
@@ -200,11 +409,13 @@ pub fn fitLines(c: *Context, index: u32, w: f32) void {
     if (std.mem.trim(u8, t.str[last.end..], " \t\r\n").len == 0) return;
     const sub = t.str[last.start..last.end];
     const room = w - n.style.padding.horizontal();
-    const k = cutKey(sub, t.style, c.text.zoom, room, 2);
+    const k = cutKey(c.text, t, sub, last.start, room, 2);
     const cut = c.truncates.get(k) orelse blk: {
-        const lay = c.text.layout(sub, t.style);
+        // A soft wrap suppresses the last space and can add a hyphen.
+        // Measure this new line with neither adjustment before adding "…".
+        const lay = lineLayout(c.text, sub, t.style, t.spans, last.start);
         const el = c.text.layout(ellipsis, t.style);
-        const computed = computeCut(lay, el.width, sub, false, room);
+        const computed = computeCut(c, t, sub, last.start, lay, el.width, false, room);
         putCut(c, k, computed);
         break :blk computed;
     };
@@ -214,14 +425,16 @@ pub fn fitLines(c: *Context, index: u32, w: f32) void {
     const lines = a.dupe(Line, t.lines) catch return;
     @memcpy(str[0..last.start], t.str[0..last.start]);
     @memcpy(str[last.start..], tail);
-    lines[lines.len - 1] = .{ .start = last.start, .end = str.len, .width = c.text.width(tail, t.style) };
+    t.spans = cutSpans(c, t.spans, last.start, sub.len, cut);
+    const width = lineLayout(c.text, tail, t.style, t.spans, last.start).width;
+    lines[lines.len - 1] = .{ .start = last.start, .end = str.len, .width = width };
     cutTo(t, str);
     t.lines = lines;
 }
 
 /// Puts `cut` in place of text `t`'s string, keeping the string it replaces
 /// for screen readers (`whole`): the first, if the text is cut again.
-fn cutTo(t: *@import("content.zig").Content.Text, cut: []const u8) void {
+fn cutTo(t: *Text, cut: []const u8) void {
     if (t.whole.len == 0) t.whole = t.str;
     t.str = cut;
 }
