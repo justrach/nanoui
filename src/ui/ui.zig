@@ -489,6 +489,7 @@ test {
     _ = @import("tt/tests.zig");
     _ = @import("tt/tests_collection.zig");
     _ = @import("tt/tests_decode.zig");
+    _ = @import("tt/tests_width.zig");
     _ = @import("tt/brotli.zig");
     _ = @import("font_registry.zig");
     _ = @import("tests_text_family.zig");
