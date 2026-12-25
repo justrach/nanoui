@@ -66,6 +66,27 @@ test "DirectWrite keeps one native paragraph across styled rows, whitespace and 
     try t.expectEqual(@as(usize, 0), ts.atlas.native.failures);
 }
 
+test "DirectWrite wrap measures visible text but keeps trailing spaces editable" {
+    var ts = text.TextSystem.init(t.allocator, .directwrite);
+    defer ts.deinit();
+    const word = ts.width("AB", style);
+    const rows = ts.wrap("AB  AB", style, word + 0.25);
+    try t.expectEqual(2, rows.len);
+    try t.expectEqual(4, rows[0].end);
+    const lay = rows[0].shaped orelse return error.MissingRow;
+    const n = lay.geometry orelse return error.NotNative;
+    try t.expectApproxEqAbs(word, rows[0].width, 0.01);
+    try t.expectApproxEqAbs(word, lay.width, 0.01);
+    try t.expect(n.caret(4) > n.caret(3) and n.caret(3) > word);
+    try t.expectEqual(3, n.hit(n.caret(3)));
+    try t.expectApproxEqAbs(ts.width("AB  ", style), n.caret(4), 0.01);
+
+    // Line metrics count UTF-16 units, including the CRLF.
+    const hard = ts.wrap("A😀  \r\nB", style, 300);
+    try t.expectApproxEqAbs(ts.width("A😀", style), hard[0].width, 0.01);
+    try t.expectEqual("A😀  ".len, hard[0].end);
+}
+
 test "DirectWrite CPU and D3D11 draw the same layout at fractional scales" {
     const Scene = struct {
         fn view(_: *@This(), c: *ui.Context) void {

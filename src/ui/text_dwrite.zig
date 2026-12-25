@@ -178,11 +178,21 @@ pub const Engine = struct {
         if (draw(l, &context, &renderer, 0, 0) < 0 or context.failed) return error.DrawLayout;
         const out = try gpa.alloc(text.Line, count);
         errdefer gpa.free(out);
-        for (rows, out) |*row, *line| {
+        for (rows, lines, out) |*row, m, *line| {
             const n = row.geometry;
             try row.tabs(wide);
             const gs = try row.glyphs.toOwnedSlice(gpa);
             n.layout.glyphs = gs;
+            // DirectWrite can place trailing spaces past the wrap width.
+            // Exclude them from measurement and alignment, but keep their
+            // glyphs and native positions for selection and hit testing.
+            if (width != null and m.trailing > m.newline) {
+                const end = p.bytes[n.start + m.length - m.trailing] - p.bytes[n.start];
+                n.layout.width = 0;
+                for (gs) |g| {
+                    if (g.index < end) n.layout.width += g.advance;
+                }
+            }
             line.* = .{ .start = p.bytes[n.start], .end = p.bytes[n.end], .width = n.layout.width, .shaped = &n.layout };
         }
         return out;
