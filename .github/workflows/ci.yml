@@ -112,6 +112,7 @@ jobs:
       # GTK 4 with WebKitGTK 6.0; the page's test then runs under GTK 3 with 4.1.
       - run: GDK_BACKEND=x11 NANOUI_TEST_PRIVATE_CLIPBOARD=1 NANOUI_TEST_NATIVE_FILE_CHOOSER=1 xvfb-run -a dbus-run-session -- zig-out/linux/bin/nanoui-tests
       - run: GDK_BACKEND=x11 NANOUI_TEST_PRIVATE_CLIPBOARD=1 NANOUI_TEST_NATIVE_FILE_CHOOSER=1 NANOUI_GTK=3 xvfb-run -a dbus-run-session -- zig-out/linux/bin/nanoui-tests
+      - run: zig build test-gallery
       # A live window under each GTK and renderer mode: default (auto CPU on
       # llvmpipe/Xvfb) and explicit NANOUI_RENDERER=gl under both GTK 4 and GTK 3.
       - name: The counter under GTK 4 and GTK 3

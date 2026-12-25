@@ -113,6 +113,7 @@ pub const Gallery = struct {
         g.filter.deinit();
         g.palette.deinit();
         g.studio.deinit();
+        g.typography.deinit();
         g.foundations.deinit();
         g.components.deinit();
     }
@@ -141,7 +142,9 @@ pub const Gallery = struct {
             .dark => ui.Theme.dark_theme,
             .system => null,
         };
-        g.palette.handleShortcuts(g, c);
+        // The modal takes Escape before the phone's Back shortcut.
+        if (g.page == catalog.typography) g.typography.fontPicker(c);
+        if (!g.typography.fonts.session.open) g.palette.handleShortcuts(g, c);
         if (phone.compact(c)) {
             phone.view(g, c);
         } else {

@@ -518,3 +518,60 @@ test "Tasks: Edit ▸ Undo Remove Task brings a removed task back, and Redo remo
     try testing.expectEqual(@as(usize, 2), g.count);
     try testing.expectEqualStrings("Draw it with Metal", g.items[0].title[0..g.items[0].len]);
 }
+
+test "Typography previews the edited sample and resets its font controls" {
+    var g: Gallery = .{ .page = catalog.typography, .open = true };
+    defer g.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&g, Gallery.view), .{ .width = 1040, .height = 760 });
+    defer t.deinit();
+    t.settle(2);
+    try testing.expect(t.hasText("Font rendering") and t.containsText("pt unwrapped"));
+    const mixed = "World · 世界 · せかい · 세계 🌏";
+    try testing.expect(t.hasText(mixed));
+    try testing.expectEqual(@as(f32, 32), g.typography.size);
+    try t.clickText("Emoji");
+    try testing.expect(t.hasText("👋🏽 👩‍✈️ ✈️ 🌈 🐼 🚀"));
+    try t.clickText("CJK");
+    try testing.expectEqualStrings("中文 · 日本語 · 한국어", g.typography.sample.text());
+    try testing.expect(!t.hasText(mixed));
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var tree: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena.allocator(), &tree);
+    const field = for (tree.items) |el| {
+        if (el.role == .text_field and std.mem.eql(u8, el.label, "Edit the sample text")) break el.rect;
+    } else return error.MissingSampleField;
+    const size = for (tree.items) |el| {
+        if (el.role == .slider and std.mem.eql(u8, el.label, "Size")) break el.rect;
+    } else return error.MissingSizeSlider;
+    t.click(size.x + size.w / 2, size.y + size.h / 2);
+    t.click(field.x + 8, field.y + field.h / 2);
+    t.textOps(&.{.{ .select = .{ .anchor = 0, .caret = g.typography.sample.text().len } }});
+    const sample = "office · שלום · 123";
+    t.typeText(sample);
+    try testing.expectEqualStrings(sample, g.typography.sample.text());
+    try t.clickText("Mono");
+    try t.clickText("Bold");
+    try t.clickText("Ligatures");
+    t.settle(1);
+    const preview = for (t.ctx.nodes.items) |n| {
+        if (n.content != .text) continue;
+        const tx = n.content.text;
+        if (tx.style.wrap and std.mem.eql(u8, tx.str, sample)) break tx;
+    } else return error.MissingPreview;
+    try testing.expectEqual(@as(f32, 42), preview.style.size);
+    try testing.expect(preview.style.mono and preview.style.weight == .bold and !preview.style.ligatures);
+    try t.clickText("Reset");
+    try testing.expectEqual(@as(f32, 32), g.typography.size);
+    try testing.expectEqual(@as(usize, 0), g.typography.family);
+    try testing.expect(g.typography.ligatures and t.hasText(mixed));
+
+    t.resize(390, 844);
+    t.moveTo(0, 0);
+    t.settle(2);
+    const slider = t.findText("Tracking") orelse return error.MissingSlider;
+    try testing.expect(slider.x >= 0 and slider.x + slider.w <= t.size.w);
+    try testing.expect(!t.ctx.animating and t.ctx.frame_in == null);
+}

@@ -29,7 +29,7 @@ const tiles = [pages.len]u24{ 0x0a84ff, 0x30d158, 0xff9f0a, 0x5e5ce6, 0x64d2ff, 
 pub const blurbs = [pages.len][]const u8{
     "Buttons, toggles, sliders, fields",
     "A to-do list with checkboxes",
-    "System text, weights, wrapping",
+    "Font rendering, weights, wrapping",
     "100 000 rows, filtered live",
     "Liquid Glass bars, tabs, toasts",
     "Springs, staggers, shared elements",

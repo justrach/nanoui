@@ -202,6 +202,8 @@ pub fn build(b: *std.Build) void {
             b.step("backdrop", "Build the desktop backdrop example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "counter"))
             b.step("counter", "Build the native counter example").dependOn(&b.addInstallArtifact(exe, .{}).step);
+        if (std.mem.eql(u8, name, "gallery"))
+            b.step("gallery", "Build the native Gallery example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "clipboard"))
             b.step("clipboard", "Build the desktop clipboard example").dependOn(&b.addInstallArtifact(exe, .{}).step);
         if (std.mem.eql(u8, name, "page-drop"))
