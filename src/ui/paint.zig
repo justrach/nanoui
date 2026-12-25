@@ -468,9 +468,10 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
     out.ensureUnusedCapacity(c.gpa, lay.glyphs.len) catch {};
     var span_i: usize = 0;
     for (lay.glyphs) |g| {
+        if (g.font == text_mod.Glyph.no_font) continue;
         const pen = (x + g.x) * scale;
-        if (pen / scale > clip4[2]) break;
-        if (limit) |l| if (pen / scale >= l.end) break;
+        if (pen / scale > clip4[2]) continue;
+        if (limit) |l| if (pen / scale >= l.end) continue;
         const positions: f32 = if (native_windows) @floatFromInt(c.text.positions(g)) else text_mod.subpixel_bins;
         // DirectWrite keeps its per-face phase count (including grid fitting).
         const quantized = if (gpui_snap) halfTowardZero(pen * positions) / positions else if (native_windows) @round(pen * positions) / positions else pen;
@@ -493,7 +494,7 @@ fn textRunLimit(c: *Context, out: *std.ArrayList(metal.Instance), t: ctx_mod.Con
             color[3] *= std.math.clamp((inner_right - fd.clear - (x + g.x)) / @max(fd.ramp, 0.001), 0, 1);
             if (color[3] <= 0) continue;
         }
-        if (@hasField(text_mod.Glyph, "host") and g.host != 0) {
+        if (text_mod.portable and g.host != 0) {
             // A character no font has, drawn by the host and tinted.
             const h = c.text.fallback_glyphs orelse continue;
             const shown = t.str[start..end];

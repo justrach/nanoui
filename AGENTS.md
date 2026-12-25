@@ -115,6 +115,7 @@ src/ui/undo_offer.zig the Edit menu's Undo and Redo for a view's own steps (offe
                       undo_menu_mac.zig: the Mac's items, validated as the menu opens
 src/ui/text.zig       shared text API, layout references, caret and range queries, truncation
 src/ui/text_mac.zig   CoreText on macOS and iOS
+src/ui/text_layout.zig  line, layout and glyph data shared by all engines
 src/ui/text_system.zig  shared caches and dispatch for TrueType and Pango
 src/ui/text_pango.zig   Pango layouts, visual ranges and Cairo glyphs in the existing atlases
 src/ui/pango_fonts.zig  app fonts in a private Fontconfig map and Pango font metrics

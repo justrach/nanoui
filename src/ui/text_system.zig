@@ -31,7 +31,9 @@ pub const Sprite = atlas_mod.Sprite;
 pub const subpixel_bins = atlas_mod.subpixel_bins;
 
 pub const SpriteKey = atlas_mod.Key;
-pub const GeometryRanges = pango.Geometry.Ranges;
+pub const has_geometry = supports_pango;
+const Geometry = if (supports_pango) pango.Geometry else void;
+pub const GeometryRanges = if (has_geometry) Geometry.Ranges else void;
 
 pub const Font = struct {
     ascent: f32,
@@ -50,36 +52,11 @@ pub const Font = struct {
     }
 };
 
-/// A shaped glyph, as `text_mac.zig` has it. `host`: the byte length of a
-/// grapheme cluster no font has, at `index`, drawn by
-/// `TextSystem.fallback_glyphs` (0 for an ordinary glyph).
-pub const Glyph = struct {
-    font: u16,
-    glyph: u16,
-    x: f32,
-    y: f32,
-    index: u32 = 0,
-    host: u16 = 0,
-    color: bool = false,
-};
-pub const Layout = struct {
-    width: f32,
-    glyphs: []const Glyph,
-    geometry: if (supports_pango) ?*const pango.Geometry else void = if (supports_pango) null else {},
-    pub fn deinit(l: Layout, gpa: std.mem.Allocator) void {
-        gpa.free(l.glyphs);
-        if (supports_pango) if (l.geometry) |n| n.release(gpa);
-    }
-};
-pub const Line = struct {
-    start: usize,
-    end: usize,
-    width: f32,
-    shaped: if (supports_pango) ?*const Layout else void = if (supports_pango) null else {},
-    pub fn deinit(l: Line, gpa: std.mem.Allocator) void {
-        if (supports_pango) if (l.shaped) |sh| sh.deinit(gpa);
-    }
-};
+const shared = @import("text_layout.zig");
+const data = shared.Data(Geometry);
+pub const Glyph = shared.Glyph;
+pub const Layout = data.Layout;
+pub const Line = data.Line;
 
 pub const FontKey = struct { size_bits: u32, weight: types.Weight, mono: bool, italic: bool, system: bool, serif: bool, family: u64, css_weight: u16, stretch: u16 };
 
@@ -399,6 +376,6 @@ pub const TextSystem = struct {
     }
 
     pub fn indexAt(self: *TextSystem, s: []const u8, style: types.TextStyle, x: f32) usize {
-        return text.indexAt(self.layout(s, style), x, s.len);
+        return text.hit(self.layout(s, style), x, s);
     }
 };

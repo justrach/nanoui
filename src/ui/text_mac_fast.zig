@@ -118,12 +118,13 @@ pub fn fastTable(self: *TextSystem, style: types.TextStyle) ?*shaper.Table {
 pub fn shapeFast(self: *TextSystem, s: []const u8, style: types.TextStyle) !?Layout {
     const t = tableOf(self, style) orelse return null;
     var gs: [256]u16 = undefined;
+    var advances: [256]f32 = undefined;
     var xs: [256]f32 = undefined;
     var w: f32 = 0;
-    if (!t.layout(self.gpa, s, gs[0..s.len], xs[0..s.len], &w)) return null;
+    if (!t.layout(self.gpa, s, gs[0..s.len], xs[0..s.len], &advances, &w)) return null;
     const fid = self.fontId(@ptrCast(t.run_font orelse return null));
     const glyphs = try self.gpa.alloc(Glyph, s.len);
-    for (glyphs, gs[0..s.len], xs[0..s.len], 0..) |*g, id, x, i| g.* = .{ .font = fid, .glyph = id, .x = x, .y = 0, .index = @intCast(i) };
+    for (glyphs, gs[0..s.len], xs[0..s.len], 0..) |*g, id, x, i| g.* = .{ .font = fid, .glyph = id, .x = x, .y = 0, .index = @intCast(i), .cluster_end = @intCast(i + 1), .advance = advances[i] };
     return .{ .width = w, .glyphs = glyphs };
 }
 

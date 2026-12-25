@@ -68,50 +68,12 @@ fn pointerIndexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []c
     return l.start + textedit.pointerIndex(c, s[l.start..l.end], style, x, word);
 }
 
-/// The byte under `x` on line `i`.
-fn indexOn(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, i: usize, x: f32) usize {
-    const l = lines[@min(i, lines.len - 1)];
-    return lines_mod.indexAt(c, s, style, l, x);
-}
+const caretLine = lines_mod.caretLine;
+const keepOnRow = lines_mod.keepOnRow;
+const resetNavigation = lines_mod.resetNavigation;
 
-fn caretLine(lines: []const Line, e: *const EditState) usize {
-    const row = lineAt(lines, e.caret);
-    if (e.wrap_end == e.caret and row > 0 and lines[row].start == e.caret and lines[row - 1].end == e.caret) return row - 1;
-    return row;
-}
-
-/// A caret placed on row `row` stays on that row: at the end of a
-/// soft-wrapped row it is that row's end, not the next row's start.
-fn keepOnRow(lines: []const Line, row: usize, e: *EditState) void {
-    const i = @min(row, lines.len - 1);
-    if (e.caret == lines[i].end and i + 1 < lines.len and lines[i + 1].start == e.caret) e.wrap_end = e.caret;
-}
-
-fn resetNavigation(e: *EditState) void {
-    e.vertical_goal = null;
-    e.wrap_end = null;
-}
-
-/// ↑ or ↓: the caret to the line above or below, at about the same x.
 fn vertical(c: *Context, s: []const u8, style: types.TextStyle, w: f32, e: *EditState, down: bool, extend: bool) void {
-    const lines = linesOf(c, s, style, w);
-    if (lines.len == 0) return;
-    const i = caretLine(lines, e);
-    const x = e.vertical_goal orelse caretX(c, s, style, lines[i], e.caret);
-    e.vertical_goal = x;
-    const delta: i64 = if (down) 1 else -1;
-    const target = @as(i64, @intCast(i)) + delta;
-    e.wrap_end = null;
-    if (target < 0) {
-        e.caret = 0;
-    } else if (target >= lines.len) {
-        e.caret = s.len;
-    } else {
-        const row: usize = @intCast(target);
-        e.caret = indexOn(c, s, style, lines, row, x);
-        keepOnRow(lines, row, e);
-    }
-    if (!extend) e.anchor = e.caret;
+    lines_mod.vertical(c, s, style, linesOf(c, s, style, w), e, down, extend);
 }
 
 const Command = @import("input.zig").Command;
@@ -154,6 +116,7 @@ fn lineCommand(c: *Context, buffer: *tf.TextBuffer, e: *EditState, style: types.
 /// Apply an editing command whose target depends on the visual rows.
 pub fn visualCommand(c: *Context, buffer: *tf.TextBuffer, e: *EditState, style: types.TextStyle, width: f32, cmd: Command, result: *tf.Result) bool {
     switch (cmd) {
+        .move_left, .move_right, .select_left, .select_right => return lines_mod.horizontal(c, buffer.text(), style, e, width, cmd),
         .move_up, .move_down, .select_up, .select_down => {
             vertical(c, buffer.text(), style, width, e, cmd == .move_down or cmd == .select_down, cmd == .select_up or cmd == .select_down);
         },
@@ -284,6 +247,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                 const in_sel = pointInSelection(c, buffer.text(), style, lines, lo, hi, x, y_content, lh);
                 drag.armOrSelect(c, e, buffer.text(), press_at, in_sel);
                 keepOnRow(lines, row, e);
+                lines_mod.place(c, buffer.text(), style, lines[@min(row, lines.len - 1)], e, x);
             } else if (secondary) {
                 drag.cancel(e);
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, true);
@@ -299,6 +263,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
                 const at = pointerIndexOn(c, buffer.text(), style, lines, row, x, c.select_granularity == .word);
                 textedit.pointerDrag(c, e, buffer.text(), at, true);
                 keepOnRow(lines, row, e);
+                lines_mod.place(c, buffer.text(), style, lines[@min(row, lines.len - 1)], e, x);
             }
             if (!c.input.down or c.input.pointer_cancelled) e.selecting = false;
         }
@@ -345,11 +310,14 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             tf.apply(buffer, e, .{ .insert = c.input.chars }, field, c.clipboard, &result);
         }
         if (!took_undo) if (c.input.key) |k| {
-            if (k != .up and k != .down and k != .home and k != .end) resetNavigation(e);
+            if (k != .up and k != .down and k != .home and k != .end and k != .left and k != .right) resetNavigation(e);
             // Control (Option, as on the Mac) with ←, →, Delete and
             // Backspace works a word at a time (`tf.commandOf`).
             if (tf.commandOf(k, c.input.shift, c.input.ctrl or c.input.alt)) |cmd| {
-                tf.apply(buffer, e, .{ .command = cmd }, field, c.clipboard, &result);
+                if (!lines_mod.horizontal(c, buffer.text(), style, e, w, cmd)) {
+                    resetNavigation(e);
+                    tf.apply(buffer, e, .{ .command = cmd }, field, c.clipboard, &result);
+                }
             } else switch (k) {
                 .up, .down => vertical(c, buffer.text(), style, w, e, k == .down, c.input.shift),
                 .home, .end => if (c.input.ctrl) {
@@ -407,7 +375,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     c.node(i).style.scroll = scrollable;
     if (scrollable) _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = total } }, .none, null);
     const cl = caretLine(lines, e);
-    const caret_x = caretX(c, s, style, lines[cl], e.caret);
+    const caret_x = lines_mod.activeX(c, s, style, lines[cl], e);
     const caret_y = @as(f32, @floatFromInt(cl)) * lh;
     const follow = result.changed or e.caret != prev_caret_all or e.anchor != prev_anchor_all or s.len != prev_len_all or repositioned or (!was_focused and focused);
     // Keep the caret in view when it moved or text changed, leaving wheel and edge-drag scroll intact.

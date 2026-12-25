@@ -343,13 +343,9 @@ pub const Engine = struct {
         defer a.pango_attr_list_unref(list);
         var i: usize = 0;
         while (i < s.len) {
-            const st = @import("spans.zig").styleAt(base, spans, offset + i);
-            var end = s.len;
-            for (spans) |sp| {
-                if (!sp.styled()) continue;
-                if (sp.start > i + offset) end = @min(end, sp.start - offset);
-                if (sp.end > i + offset) end = @min(end, sp.end - offset);
-            }
+            const span = @import("spans.zig").runAt(base, spans, offset, i, s.len);
+            const st = span.style;
+            var end = span.end;
             while (end < s.len and s[end] & 0xc0 == 0x80) end += 1;
             if (styled or fonts.ranged(ts, st)) {
                 var run = s[i..end];
@@ -380,12 +376,14 @@ pub const Engine = struct {
             const item = run.item;
             const id = try e.fontId(item.font);
             const offsets = run.offsets(modern);
+            const start = glyphs.items.len;
             pen += offsets.start;
             for (run.glyphs.info[0..@intCast(run.glyphs.n)], 0..) |g, i| {
                 // PANGO_GLYPH_EMPTY has an advance but no ink. Unknown
                 // characters carry a codepoint in their ID, draw .notdef.
-                if (g.id != 0x0fffffff) try glyphs.append(e.gpa, .{
-                    .font = id,
+                try glyphs.append(e.gpa, .{
+                    .font = if (g.id == 0x0fffffff) text.Glyph.no_font else id,
+                    .advance = points(g.width),
                     .glyph = if (g.id > 0xffff) 0 else @intCast(g.id),
                     .index = @intCast(item.start + run.glyphs.clusters[i] - line.start),
                     .x = points(pen + g.dx),
@@ -394,11 +392,18 @@ pub const Engine = struct {
                 });
                 pen += g.width;
             }
+            const part = glyphs.items[start..];
+            @import("text_layout.zig").finishRun(part, @intCast(item.start + item.len - line.start), item.level & 1 != 0);
+            if (part.len > 0) {
+                part[0].advance += points(offsets.start);
+                part[part.len - 1].advance += points(offsets.end);
+            }
             pen += offsets.end;
         }
         // Pango spaces between clusters. nanoui also gives the last
         // character its trailing spacing.
         const extra = if (line.len == 0) 0 else tracking;
+        if (glyphs.items.len > 0) glyphs.items[glyphs.items.len - 1].advance += extra;
         const owned = try glyphs.toOwnedSlice(e.gpa);
         errdefer e.gpa.free(owned);
         const width = points(pen) + extra;

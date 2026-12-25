@@ -280,13 +280,14 @@ pub fn wordRange(s: []const u8, at: usize) [2]usize {
 /// A word click uses the glyph cell under the pointer, not its nearest
 /// insertion caret (the latter jumps across half a glyph/emoji). Shared by
 /// native and reference shaping; their glyph indices remain source bytes.
-pub fn glyphClusterAt(glyphs: anytype, width: f32, x: f32) usize {
+pub fn glyphClusterAt(glyphs: anytype, x: f32) usize {
     var best: usize = 0;
-    var distance = std.math.inf(f32);
-    for (glyphs, 0..) |g, i| {
-        const edge = if (i + 1 < glyphs.len) glyphs[i + 1].x else width;
-        const left = @min(g.x, edge);
-        const right = @max(g.x, edge);
+    var distance = std.math.inf(f64);
+    var pen: f64 = 0;
+    for (glyphs) |g| {
+        const left = pen;
+        pen += g.advance;
+        const right = pen;
         if (right <= left) continue; // Zero-advance glyphs do not own cells.
         if (x >= left and x < right) return g.index;
         const d = if (x < left) left - x else x - right;
@@ -379,12 +380,18 @@ test "word clicks and navigation agree on internal joiners" {
 }
 
 test "selection pointer cell chooses its cluster on both sides of caret midpoint" {
-    const Glyph = struct { x: f32, index: usize };
-    const glyphs = [_]Glyph{ .{ .x = 0, .index = 0 }, .{ .x = 10, .index = 1 }, .{ .x = 30, .index = 9 }, .{ .x = 30, .index = 10 }, .{ .x = 40, .index = 11 } };
-    for ([_]f32{ 10, 10.001, 19, 20, 29.999 }) |x| try std.testing.expectEqual(@as(usize, 1), glyphClusterAt(&glyphs, 50, x));
-    try std.testing.expectEqual(@as(usize, 10), glyphClusterAt(&glyphs, 50, 30));
-    try std.testing.expectEqual(@as(usize, 0), glyphClusterAt(&glyphs, 50, -5));
-    try std.testing.expectEqual(@as(usize, 11), glyphClusterAt(&glyphs, 50, 55));
+    const Glyph = struct { advance: f32, index: usize };
+    const glyphs = [_]Glyph{
+        .{ .advance = 10, .index = 0 },
+        .{ .advance = 20, .index = 1 },
+        .{ .advance = 0, .index = 9 },
+        .{ .advance = 10, .index = 10 },
+        .{ .advance = 10, .index = 11 },
+    };
+    for ([_]f32{ 10, 10.001, 19, 20, 29.999 }) |x| try std.testing.expectEqual(@as(usize, 1), glyphClusterAt(&glyphs, x));
+    try std.testing.expectEqual(@as(usize, 10), glyphClusterAt(&glyphs, 30));
+    try std.testing.expectEqual(@as(usize, 0), glyphClusterAt(&glyphs, -5));
+    try std.testing.expectEqual(@as(usize, 11), glyphClusterAt(&glyphs, 55));
 }
 
 test "word boundaries agree for a numeral with a prepended character" {

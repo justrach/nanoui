@@ -115,14 +115,14 @@ pub fn line(c: anytype, out: *std.ArrayList(gpu.Instance), id: u64, index: u32, 
     if (!covered) s.lines.append(c.gpa, area) catch {};
     const m = c.input.mouse;
     if (!covered and area.contains(m)) {
-        const at = start + text_mod.indexAt(lay, m.x - x, end - start);
+        const at = start + text_mod.hit(lay, m.x - x, str[start..end]);
         s.hit = .{ .id = id, .at = at };
         // A word click owns the glyph cell under the pointer, not the nearest
         // insertion caret (which may jump to the preceding/following word on a
         // wide emoji or combining cluster). Only double-click needs Unicode word
         // bounds; ordinary hovering/dragging avoids scanning long paragraphs.
         if (c.input.click_count == 2) {
-            const word_at = start + text_selection.glyphClusterAt(lay.glyphs, lay.width, m.x - x);
+            const word_at = start + text_selection.glyphClusterAt(lay.glyphs, m.x - x);
             s.hit_word = text_selection.wordRange(str, word_at);
         }
         s.hit_line = .{ start, end };

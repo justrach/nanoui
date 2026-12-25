@@ -45,11 +45,19 @@ pub fn spansHash(spans: []const types.Span, start: usize, end: usize) u64 {
     return h.final();
 }
 
-/// The style of byte `at` of the paragraph.
-pub fn styleAt(base: types.TextStyle, spans: []const types.Span, at: usize) types.TextStyle {
+/// End is relative to this slice. Span indices are paragraph offsets.
+pub fn runAt(base: types.TextStyle, spans: []const types.Span, offset: usize, start: usize, len: usize) struct { style: types.TextStyle, end: usize } {
     var st = base;
-    for (spans) |sp| if (sp.styled() and sp.start <= at and at < sp.end) {
-        st = spanStyle(st, sp);
-    };
-    return st;
+    var end = len;
+    const at = offset + start;
+    for (spans) |sp| {
+        if (!sp.styled() or sp.end <= at) continue;
+        if (sp.start > at) {
+            end = @min(end, sp.start - offset);
+        } else {
+            st = spanStyle(st, sp);
+            end = @min(end, sp.end - offset);
+        }
+    }
+    return .{ .style = st, .end = end };
 }

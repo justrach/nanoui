@@ -44,7 +44,7 @@ pub fn paragraphForward(s: []const u8, pos: usize) usize {
 pub fn pointerIndex(c: *Context, s: []const u8, style: @import("types.zig").TextStyle, x: f32, word: bool) usize {
     if (!word) return c.text.indexAt(s, style, x);
     const layout = c.text.layout(s, style);
-    return @import("text_selection.zig").glyphClusterAt(layout.glyphs, layout.width, x);
+    return @import("text_selection.zig").glyphClusterAt(layout.glyphs, x);
 }
 
 pub fn pointerSelect(c: *Context, e: *EditState, s: []const u8, at: usize, multiline: bool) void {

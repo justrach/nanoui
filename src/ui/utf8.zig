@@ -25,7 +25,11 @@ pub fn seqLen(b: u8) usize {
 /// it; the width that adds.
 // ponytail: counts from the start per glyph (O(n²)); tracked text is a short label.
 pub fn track(glyphs: anytype, s: []const u8, t: f32) f32 {
-    for (glyphs) |*g| g.x += t * @as(f32, @floatFromInt(chars(s[0..@min(g.index, s.len)])));
+    for (glyphs, 0..) |*g, i| {
+        g.x += t * @as(f32, @floatFromInt(chars(s[0..@min(g.index, s.len)])));
+        if (i + 1 == glyphs.len or glyphs[i + 1].index != g.index)
+            g.advance += t * @as(f32, @floatFromInt(chars(s[g.index..g.cluster_end])));
+    }
     return t * @as(f32, @floatFromInt(chars(s)));
 }
 

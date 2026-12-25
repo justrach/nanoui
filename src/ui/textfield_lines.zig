@@ -92,17 +92,51 @@ pub fn caretX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, at: u
 
 /// The byte nearest to `x` on line `l`.
 pub fn indexAt(c: *Context, s: []const u8, style: types.TextStyle, l: Line, x: f32) usize {
-    if (l.layout.ref().get(c.text)) |lay| return l.start + text_mod.indexAt(lay, x, l.end - l.start);
-    return l.start + c.text.indexAt(s[l.start..l.end], style, x);
+    const bytes = s[l.start..l.end];
+    if (l.layout.ref().get(c.text)) |lay| return l.start + text_mod.hit(lay, x, bytes);
+    return l.start + c.text.indexAt(bytes, style, x);
 }
 
-/// Where the caret goes a line up (`dir` -1) or down (1), keeping its x;
-/// before the first line, the text's start; past the last, its end.
-pub fn vertical(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, at: usize, dir: i2) usize {
-    const k = lineOf(lines, at);
-    const x = caretX(c, s, style, lines[k], at);
-    if (dir < 0) return if (k == 0) 0 else indexAt(c, s, style, lines[k - 1], x);
-    return if (k + 1 >= lines.len) s.len else indexAt(c, s, style, lines[k + 1], x);
+pub fn caretLine(lines: []const Line, e: *const EditState) usize {
+    const row = lineOf(lines, e.caret);
+    if (e.wrap_end == e.caret and row > 0 and lines[row].start == e.caret and lines[row - 1].stop == e.caret) return row - 1;
+    return row;
+}
+
+/// A caret placed on row `row` stays on that row: at the end of a
+/// soft-wrapped row it is that row's end, not the next row's start.
+pub fn keepOnRow(lines: []const Line, row: usize, e: *EditState) void {
+    const i = @min(row, lines.len - 1);
+    if (e.caret == lines[i].stop and i + 1 < lines.len and lines[i + 1].start == e.caret) e.wrap_end = e.caret;
+}
+
+pub fn resetNavigation(e: *EditState) void {
+    e.vertical_goal = null;
+    e.wrap_end = null;
+    e.upstream = null;
+}
+
+/// ↑ or ↓: the caret to the line above or below, at about the same x.
+pub fn vertical(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, e: *EditState, down: bool, extend: bool) void {
+    if (lines.len == 0) return;
+    const i = caretLine(lines, e);
+    const x = e.vertical_goal orelse activeX(c, s, style, lines[i], e);
+    e.vertical_goal = x;
+    const delta: i64 = if (down) 1 else -1;
+    const target = @as(i64, @intCast(i)) + delta;
+    e.wrap_end = null;
+    e.upstream = null;
+    if (target < 0) {
+        e.caret = 0;
+    } else if (target >= lines.len) {
+        e.caret = s.len;
+    } else {
+        const row: usize = @intCast(target);
+        e.caret = indexAt(c, s, style, lines[row], x);
+        keepOnRow(lines, row, e);
+        place(c, s, style, lines[row], e, x);
+    }
+    if (!extend) e.anchor = e.caret;
 }
 
 /// The byte under a point of the field's content (scroll included).
@@ -148,8 +182,8 @@ pub const Drawn = struct {
 pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, misspellings: []const @import("text_services.zig").ByteRange) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
-    const k = lineOf(lines, e.caret);
-    const cx = caretX(c, s, style, lines[k], e.caret);
+    const k = caretLine(lines, e);
+    const cx = activeX(c, s, style, lines[k], e);
     const cy = @as(f32, @floatFromInt(k)) * lh;
     if (focused and follow) {
         if (cy - e.scroll_y < 0) e.scroll_y = cy;
@@ -199,4 +233,93 @@ pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.Tex
         _ = c.leaf(.{ .absolute = true, .width = .{ .px = w }, .height = .{ .px = @max(1, lh - 2 * inset) }, .radius = if (block) 0 else caret.radius, .background = if (block) th.accent.alpha(0.45) else caret_color, .offset = .{ .x = cx, .y = cy + inset } }, .none, null);
     }
     return .{ .caret = .{ .x = cx, .y = cy - e.scroll_y }, .line = k, .lines = lines.len };
+}
+
+const visual = @import("text_visual.zig");
+
+fn asciiOnly(s: []const u8) bool {
+    for (s) |ch| if (ch >= 128) return false;
+    return true;
+}
+
+const BidiLine = struct {
+    ts: *text_mod.TextSystem,
+    bytes: []const u8,
+    style: types.TextStyle,
+    lay: text_mod.Layout,
+
+    fn get(c: *Context, s: []const u8, style: types.TextStyle, l: Line) ?BidiLine {
+        const bytes = s[l.start..l.stop];
+        if (asciiOnly(bytes)) return null;
+        const lay = l.layout.ref().get(c.text) orelse c.text.layout(bytes, style);
+        if (!visual.hasRtl(lay.glyphs)) return null;
+        return .{ .ts = c.text, .bytes = bytes, .style = style, .lay = lay };
+    }
+
+    pub fn caret(b: BidiLine, at: usize) f32 {
+        return if (text_mod.portable) text_mod.xAt(b.lay, at) else b.ts.caretX(b.bytes, b.style, at);
+    }
+
+    fn position(b: BidiLine, at: usize, upstream: bool) f32 {
+        return visual.edges(b.lay.glyphs, at).x(upstream) orelse b.caret(at);
+    }
+};
+
+pub fn singleLine(s: []const u8) Line {
+    return .{ .start = 0, .end = s.len, .stop = s.len };
+}
+
+pub fn activeX(c: *Context, s: []const u8, style: types.TextStyle, l: Line, e: *const EditState) f32 {
+    if (BidiLine.get(c, s, style, l)) |b| return b.position(e.caret -| l.start, e.upstream == e.caret);
+    return caretX(c, s, style, l, e.caret);
+}
+
+pub fn place(c: *Context, s: []const u8, style: types.TextStyle, l: Line, e: *EditState, x: f32) void {
+    e.upstream = null;
+    if (e.caret < l.start or e.caret > l.stop) return;
+    const b = BidiLine.get(c, s, style, l) orelse return;
+    const pair = visual.edges(b.lay.glyphs, e.caret - l.start);
+    if (pair.previous) |a| if (pair.following) |z| {
+        if (@abs(a - x) < @abs(z - x)) e.upstream = e.caret;
+    };
+}
+
+/// Move within the visual row first. At its edges, follow the row's
+/// reading direction across the break, including a shared soft-wrap byte.
+pub fn horizontal(c: *Context, s: []const u8, style: types.TextStyle, e: *EditState, width: ?f32, cmd: @import("input.zig").Command) bool {
+    const right = switch (cmd) {
+        .move_right, .select_right => true,
+        .move_left, .select_left => false,
+        else => return false,
+    };
+    if (asciiOnly(s) or e.marked != null) return false;
+    const extend = cmd == .select_right or cmd == .select_left;
+    const l = if (width) |w| blk: {
+        const rows = layout(c, s, style, w);
+        if (rows.len == 0) return false;
+        break :blk rows[caretLine(rows, e)];
+    } else singleLine(s);
+    const b = BidiLine.get(c, s, style, l) orelse return false;
+    const x = b.position(e.caret - l.start, e.upstream == e.caret);
+    if (!extend and e.anchor != e.caret) {
+        if (e.anchor < l.start or e.anchor > l.stop) return false;
+        if ((b.position(e.anchor - l.start, false) > x) == right) {
+            e.caret = e.anchor;
+            e.upstream = null;
+        }
+    } else if (visual.move(b, x, right)) |stop| {
+        e.caret = l.start + stop.at;
+        e.upstream = if (stop.upstream) e.caret else null;
+    } else {
+        const rtl = b.position(0, false) > b.position(b.bytes.len, true);
+        const forward = right != rtl;
+        if (if (forward) l.stop == s.len else l.start == 0) return true;
+        const tf = @import("textfield.zig");
+        e.caret = if (forward) tf.nextBoundary(s, l.stop) else tf.prevBoundary(s, l.start);
+        e.upstream = null;
+    }
+    if (!extend) e.anchor = e.caret;
+    e.wrap_end = if (e.caret == l.stop and l.stop < s.len and s[l.stop] != '\n') e.caret else null;
+    e.vertical_goal = null;
+    return true;
 }

@@ -7,6 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("build_options");
 const types = @import("types.zig");
+const visual = @import("text_visual.zig");
 const selection = @import("text_selection.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
@@ -26,7 +27,7 @@ pub const Sprite = impl.Sprite;
 pub const subpixel_bins = impl.subpixel_bins;
 pub const rich = impl.rich;
 
-const has_geometry = portable and impl.supports_pango;
+const has_geometry = portable and impl.has_geometry;
 
 /// A snapshot for a font chooser. The list and its strings live in `arena`.
 /// Enumerate on demand, since this can scan the host's font directories.
@@ -77,16 +78,16 @@ pub const Wrapped = struct {
 /// The nearest byte offset in a shaped line.
 pub fn indexAt(lay: Layout, x: f32, len: usize) usize {
     if (has_geometry) if (lay.geometry) |n| return n.hit(x);
-    var best = len;
-    var distance = @abs(lay.width - x);
-    for (lay.glyphs) |g| {
-        const d = @abs(g.x - x);
-        if (d < distance) {
-            best = g.index;
-            distance = d;
-        }
-    }
-    return best;
+    if (lay.glyphs.len == 0) return len;
+    return @min(len, visual.nearest(lay.glyphs, x));
+}
+
+/// Native hit tests can return a scalar inside an extended grapheme.
+pub fn hit(lay: Layout, x: f32, s: []const u8) usize {
+    const at = indexAt(lay, x, s.len);
+    const pair = selection.graphemeRange(s, at);
+    if (at == pair[0]) return at;
+    return if (@abs(xAt(lay, pair[0]) - x) <= @abs(xAt(lay, pair[1]) - x)) pair[0] else pair[1];
 }
 
 /// A logical byte range can cover several separate rectangles in visual order.
@@ -94,6 +95,7 @@ pub const Ranges = struct {
     native: ?(if (has_geometry) impl.GeometryRanges else void) = null,
     index: usize = 0,
     single: ?[2]f32 = null,
+    segments: ?visual.Segments = null,
 
     pub fn next(r: *Ranges) ?[2]f32 {
         if (has_geometry) if (r.native) |n| {
@@ -102,6 +104,7 @@ pub const Ranges = struct {
                 return n.get(r.index);
             }
         };
+        if (r.segments) |*it| if (it.next()) |span| return span;
         defer r.single = null;
         return r.single;
     }
@@ -126,14 +129,30 @@ pub fn ranges(lay: Layout, lo: usize, hi: usize, past: f32) Ranges {
             return r;
         }
     };
+    if (hi > lo and visual.hasRtl(lay.glyphs)) {
+        const x = xAt(lay, hi);
+        return .{
+            .segments = .init(lay.glyphs, lo, hi),
+            .single = if (past == 0) null else if (x == 0) .{ -past, 0 } else .{ x, x + past },
+        };
+    }
     return .between(xAt(lay, lo), xAt(lay, hi), past);
 }
 
 /// CoreText has insertion points inside ligatures that cannot be recovered
 /// from the glyph array. Preserve the same positions as the field caret.
 pub fn fieldRanges(ts: *TextSystem, saved: LayoutRef, s: []const u8, style: types.TextStyle, lo: usize, hi: usize, past: f32) Ranges {
-    if (!portable) return .between(ts.caretX(s, style, lo), ts.caretX(s, style, hi), past);
-    return ranges(saved.get(ts) orelse ts.layout(s, style), lo, hi, past);
+    const lay = saved.get(ts) orelse ts.layout(s, style);
+    if (!portable) {
+        const a = ts.caretX(s, style, lo);
+        const b = ts.caretX(s, style, hi);
+        if (hi <= lo or !visual.hasRtl(lay.glyphs)) return .between(a, b, past);
+        var r = ranges(lay, lo, hi, past);
+        r.segments.?.from = a;
+        r.segments.?.to = b;
+        return r;
+    }
+    return ranges(lay, lo, hi, past);
 }
 
 pub const ellipsis = "…";
@@ -196,19 +215,18 @@ pub fn xAt(lay: Layout, at: usize) f32 {
 }
 
 fn glyphX(lay: anytype, at: usize) f32 {
-    for (lay.glyphs) |g| if (g.index >= at) return g.x;
-    return lay.width;
+    return visual.edges(lay.glyphs, at).x(false) orelse lay.width;
 }
 
 fn prefixFromLayout(lay: Layout, s: []const u8, avail: f32) u32 {
     if (avail <= 0 or lay.glyphs.len == 0) return 0;
     var best: u32 = 0;
+    var pen: f64 = 0;
     for (lay.glyphs, 0..) |g, i| {
-        const next_x = if (i + 1 < lay.glyphs.len) lay.glyphs[i + 1].x else lay.width;
-        const next_idx: u32 = if (i + 1 < lay.glyphs.len) lay.glyphs[i + 1].index else @intCast(s.len);
-        if (next_x <= avail) {
-            if (next_idx > g.index) best = next_idx;
-        } else break;
+        pen += g.advance;
+        if (pen > avail) break;
+        if (i + 1 == lay.glyphs.len or lay.glyphs[i + 1].index != g.index)
+            best = @min(g.cluster_end, @as(u32, @intCast(s.len)));
     }
     while (best > 0 and best < s.len and s[best] & 0xC0 == 0x80) best -= 1;
     return best;
@@ -227,7 +245,9 @@ fn displayed(c: *Context, t: *const Text, s: []const u8, start: usize, cut: Cut)
 fn computeCut(c: *Context, t: *const Text, s: []const u8, start: usize, original: Layout, el_w: f32, middle: bool, room: f32) Cut {
     const len: u32 = @intCast(s.len);
     var cut: Cut = .{ .head = len, .tail = len };
-    if (has_geometry and original.geometry != null) {
+    const pango = portable and impl.supports_pango and original.geometry != null;
+    const reshape = !pango and ((has_geometry and original.geometry != null) or visual.hasRtl(original.glyphs));
+    if (portable and impl.supports_pango and pango) {
         if (original.geometry.?.quickCut(s, room, el_w, middle)) |quick| {
             cut = quick;
             cut.head = ceilGrapheme(s, cut.head);
@@ -241,8 +261,17 @@ fn computeCut(c: *Context, t: *const Text, s: []const u8, start: usize, original
                 cut.tail = ceilGrapheme(s, @min(omitted.tail, len));
             };
         }
+    } else if (reshape) {
+        // A logical prefix can span disjoint visual ranges. Measure the
+        // reshaped result, keeping both ends for middle truncation.
+        if (middle) {
+            const mid = ceilGrapheme(s, len / 2);
+            cut = .{ .head = mid, .tail = mid };
+        }
     } else {
         cut = logicalCut(original, el_w, s, middle, room);
+        cut.head = @intCast(selection.graphemeRange(s, cut.head)[0]);
+        cut.tail = ceilGrapheme(s, cut.tail);
         if (!rich.styled(t.spans)) return cut;
     }
     if (displayed(c, t, s, start, cut).width <= room) return cut;
@@ -256,7 +285,9 @@ fn computeCut(c: *Context, t: *const Text, s: []const u8, start: usize, original
     var best: Cut = .{ .head = 0, .tail = len };
     var keep = high -| 1;
     while (keep > low) : (keep = low + (high - low) / 2) {
-        const next: Cut = if (keep >= suffix)
+        const next: Cut = if (middle and reshape)
+            .{ .head = @intCast(selection.graphemeRange(s, keep / 2)[0]), .tail = ceilGrapheme(s, len - (keep - keep / 2)) }
+        else if (keep >= suffix)
             .{ .head = @intCast(selection.graphemeRange(s, keep - suffix)[0]), .tail = cut.tail }
         else
             .{ .head = 0, .tail = ceilGrapheme(s, len - keep) };
@@ -281,11 +312,13 @@ fn logicalCut(lay: Layout, el_w: f32, s: []const u8, middle: bool, room: f32) Cu
     const left = avail - glyphX(lay, head);
     var tail: u32 = @intCast(s.len);
     if (left > 0) {
-        for (lay.glyphs) |g| {
-            if (g.index >= head and lay.width - g.x <= left) {
+        var pen: f64 = 0;
+        for (lay.glyphs, 0..) |g, i| {
+            if (g.index >= head and lay.width - pen <= left and (i == 0 or lay.glyphs[i - 1].index != g.index)) {
                 tail = g.index;
                 break;
             }
+            pen += g.advance;
         }
         while (tail < s.len and s[tail] & 0xC0 == 0x80) tail += 1;
     }
@@ -344,6 +377,10 @@ fn sliceLayout(c: *Context, lay: Layout, el: Layout, cut: Cut) LayoutRef {
 /// host-drawn cluster's length, `Glyph.host`) survives the cut.
 pub fn sliceGlyphs(gpa: std.mem.Allocator, lay: anytype, el: @TypeOf(lay), cut: Cut) ?@TypeOf(lay) {
     const G = @typeInfo(@TypeOf(lay.glyphs)).pointer.child;
+    if (@hasField(G, "cluster_end")) for (lay.glyphs) |g| {
+        if (g.rtl or (g.index < cut.head and g.cluster_end > cut.head) or
+            (g.index < cut.tail and g.cluster_end > cut.tail)) return null;
+    };
     var head_n: usize = 0;
     for (lay.glyphs) |g| {
         if (g.index < cut.head) head_n += 1 else break;
@@ -363,15 +400,17 @@ pub fn sliceGlyphs(gpa: std.mem.Allocator, lay: anytype, el: @TypeOf(lay), cut: 
         var o = g;
         o.x = head_x + g.x;
         o.index = cut.head;
+        if (@hasField(G, "cluster_end")) o.cluster_end = cut.head + @as(u32, ellipsis.len);
         out[head_n + i] = o;
     }
-    const tail_x = if (tail_start < lay.glyphs.len) lay.glyphs[tail_start].x else lay.width;
+    const tail_x = glyphX(lay, cut.tail);
     const dx = head_x + el.width - tail_x;
     const di: u32 = cut.head + @as(u32, @intCast(ellipsis.len));
     for (lay.glyphs[tail_start..], 0..) |g, i| {
         var o = g;
         o.x = g.x + dx;
         o.index = g.index - cut.tail + di;
+        if (@hasField(G, "cluster_end")) o.cluster_end = g.cluster_end - cut.tail + di;
         out[head_n + el.glyphs.len + i] = o;
     }
     return .{ .width = head_x + el.width + (lay.width - tail_x), .glyphs = out };

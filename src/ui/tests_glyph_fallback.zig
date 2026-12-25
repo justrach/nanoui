@@ -111,16 +111,18 @@ test "a host glyph after a middle ellipsis is still the host's" {
     ts.backend.truetype.db.addMemory(bytes);
     var host: Fake = .{};
     ts.fallback_glyphs = host.hooks();
-    // "abcd日e" cut to "a…日e": the head keeps a, the tail starts at 日.
-    const lay = ts.layout("abcd\u{65e5}e", .{ .size = 20 });
+    // "abc日e" cut to "a…日e": the head keeps a, the tail starts at 日.
+    const lay = ts.layout("abc\u{65e5}e", .{ .size = 20 });
     const el = ts.layout(text_mod.ellipsis, .{ .size = 20 });
     try testing.expectEqual(@as(u16, 0), el.glyphs[0].host);
-    const cut: text_mod.Cut = .{ .head = 1, .tail = 4 };
+    const cut: text_mod.Cut = .{ .head = 1, .tail = 3 };
     const sliced = text_mod.sliceGlyphs(gpa, lay, el, cut).?;
     defer gpa.free(sliced.glyphs);
     try testing.expectEqual(@as(usize, 4), sliced.glyphs.len);
     const shown = "a" ++ text_mod.ellipsis ++ "\u{65e5}e";
     const g = sliced.glyphs[2];
+    try testing.expectEqualStrings("日", shown[g.index..g.cluster_end]);
+    try testing.expectEqualStrings("…", shown[sliced.glyphs[1].index..sliced.glyphs[1].cluster_end]);
     try testing.expectEqual(@as(u16, 3), g.host);
     try testing.expectEqualStrings("\u{65e5}", shown[g.index..][0..g.host]);
     // The ellipsis sits where b was; 日 right after it.

@@ -229,7 +229,7 @@ pub const Engine = struct {
                     const w = if (chars.len <= std.math.maxInt(u16)) h.measure(h.ctx, chars, size) else 0;
                     if (w > 0) {
                         out.shrinkRetainingCapacity(cluster.glyphs);
-                        try out.append(self.gpa, .{ .font = id, .glyph = 0, .x = cluster.pen, .y = 0, .index = @intCast(offset + cluster.start), .host = @intCast(chars.len) });
+                        try out.append(self.gpa, .{ .font = id, .glyph = 0, .x = cluster.pen, .y = 0, .index = @intCast(offset + cluster.start), .cluster_end = @intCast(offset + cluster.end), .advance = w, .host = @intCast(chars.len) });
                         x = cluster.pen + w;
                         prev = null;
                         i = cluster.end;
@@ -244,15 +244,26 @@ pub const Engine = struct {
             if (prev) |p| if (p.id == id and !digit and !p.digit) {
                 const kern = rf.font.kerning(p.g, g) * k;
                 // Grid-fitted glyphs keep to whole pixels, kerned too.
-                x += if (grid) @round(kern * ts.scale) / ts.scale else kern;
+                const delta = if (grid) @round(kern * ts.scale) / ts.scale else kern;
+                x += delta;
+                if (out.items.len > 0) out.items[out.items.len - 1].advance += delta;
             };
             const adv = self.advanceOf(ts, rf, g, k, grid);
             var cell = adv;
             if (digit) for ("0123456789") |d| {
                 cell = @max(cell, self.advanceOf(ts, rf, rf.font.glyphIndex(d), k, grid));
             };
-            if (cp >= 0x20 or cp == '\t') try out.append(self.gpa, .{ .font = id, .glyph = g, .x = x + (cell - adv) / 2, .y = 0, .index = @intCast(offset + i) });
-            x += (cell + rf.embolden * size) * @as(f32, if (cp == '\t') 4 else 1);
+            const advance = (cell + rf.embolden * size) * @as(f32, if (cp == '\t') 4 else 1);
+            if (cp >= 0x20 or cp == '\t') try out.append(self.gpa, .{
+                .font = id,
+                .glyph = g,
+                .x = x + (cell - adv) / 2,
+                .y = 0,
+                .index = @intCast(offset + i),
+                .cluster_end = @intCast(offset + i + n),
+                .advance = advance,
+            });
+            x += advance;
             prev = .{ .id = id, .g = g, .digit = digit };
             i += n;
         }

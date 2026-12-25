@@ -116,6 +116,7 @@ pub fn filtered(filter: *const fn (u21) ?u21, t: []const u8, out: []u8) []const 
 
 /// Applies one text input operation to the buffer and its editing state.
 pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Options, clip: ctx_mod.Clipboard, result: *Result) void {
+    if (op != .unmark and !(op == .command and op.command == .copy)) lines_mod.resetNavigation(e);
     const password = opts.password;
     const s = buffer.text();
     // → or End at the end of the text takes the suggestion.
@@ -348,6 +349,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         e.marked = null;
     };
     if (given_focus) e.unfocus();
+    if (requested or opts.password) lines_mod.resetNavigation(e);
     const wrap_w: f32 = if (it.rect) |r| @max(1, r.w - 2 * pad_x) else 1e6;
     const lh_ = c.text.lineHeight(style);
     if (multi) if (c.scroll.get(it.id)) |v| {
@@ -376,13 +378,20 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             const pressed = c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered;
             if (pressed or (e.selecting and c.input.down)) {
                 const word = if (pressed) c.input.click_count == 2 else c.select_granularity == .word;
-                const at = if (multi)
-                    lines_mod.indexAtPoint(c, buffer.text(), style, lines_mod.layout(c, buffer.text(), style, wrap_w), local_x, local_y, lh_, word)
+                const rows = if (multi) lines_mod.layout(c, buffer.text(), style, wrap_w) else &.{lines_mod.singleLine(buffer.text())};
+                const row = if (multi) @as(usize, @intFromFloat(std.math.clamp(@floor(local_y / lh_), 0, @as(f32, @floatFromInt(rows.len - 1))))) else 0;
+                const at = if (!opts.password and !word)
+                    lines_mod.indexAt(c, buffer.text(), style, rows[row], local_x)
+                else if (multi)
+                    lines_mod.indexAtPoint(c, buffer.text(), style, rows, local_x, local_y, lh_, word)
                 else blk: {
                     const idx = textedit.pointerIndex(c, shownOf(buffer.text(), opts.password, bullets), style, local_x, word);
                     break :blk if (opts.password) lines_mod.byteOfCodepoint(buffer.text(), idx / 3) else idx;
                 };
                 if (pressed) textedit.pointerSelect(c, e, buffer.text(), at, multi) else textedit.pointerDrag(c, e, buffer.text(), at, multi);
+                lines_mod.resetNavigation(e);
+                if (multi) lines_mod.keepOnRow(rows, row, e);
+                if (!opts.password) lines_mod.place(c, buffer.text(), style, rows[row], e, local_x);
             }
             if (!c.input.down) e.selecting = false;
         }
@@ -400,9 +409,8 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
                 },
                 .move_up, .move_down, .select_up, .select_down => {
                     const cmd = op.command;
-                    const at = lines_mod.vertical(c, buffer.text(), style, lines_mod.layout(c, buffer.text(), style, wrap_w), e.caret, if (cmd == .move_up or cmd == .select_up) -1 else 1);
-                    e.caret = at;
-                    if (cmd == .move_up or cmd == .move_down) e.anchor = at;
+                    const rows = lines_mod.layout(c, buffer.text(), style, wrap_w);
+                    lines_mod.vertical(c, buffer.text(), style, rows, e, cmd == .move_down or cmd == .select_down, cmd == .select_up or cmd == .select_down);
                     e.marked = null;
                     continue;
                 },
@@ -415,6 +423,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
             }
             // Copy with a selection here is the field's; else the page's.
             if (op == .command and (op.command == .copy or op.command == .cut) and e.caret != e.anchor) c.copy_done = true;
+            if (op == .command and keys.horizontal(c, buffer, e, opts, style, if (multi) wrap_w else null, op.command)) continue;
             apply(buffer, e, op, opts, c.clipboard, &result);
         }
         // Without an input method (tests, synthetic input): keys and chars,
@@ -484,7 +493,7 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     }
     const shown = shownOf(s, opts.password, bullets);
     const lh = c.text.lineHeight(style);
-    const caret_x = c.text.caretX(shown, style, shownIndex(s, opts.password, e.caret));
+    const caret_x = if (opts.password) c.text.caretX(shown, style, shownIndex(s, true, e.caret)) else lines_mod.activeX(c, shown, style, lines_mod.singleLine(shown), e);
     // Keep the caret in view.
     const view_w = if (it.rect) |r| @max(0, r.w - 2 * pad_x) else 0;
     if (focused and view_w > 0) {

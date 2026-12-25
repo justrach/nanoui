@@ -278,6 +278,8 @@ pub const EditState = struct {
     vertical_goal: ?f32 = null,
     /// The cursor is at the previous row's end when two rows share this byte.
     wrap_end: ?usize = null,
+    /// At a bidi junction, use the preceding logical cluster’s edge.
+    upstream: ?usize = null,
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
@@ -292,6 +294,7 @@ pub const EditState = struct {
         e.drag_text = .{};
         e.vertical_goal = null;
         e.wrap_end = null;
+        e.upstream = null;
     }
 };
 

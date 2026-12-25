@@ -9,6 +9,7 @@ const objc = @import("../objc.zig");
 const cf = @import("cf.zig");
 
 extern "c" fn CTLineGetGlyphRuns(line: cf.CTLineRef) *anyopaque;
+extern "c" fn CTLineGetGlyphCount(line: cf.CTLineRef) cf.CFIndex;
 extern "c" fn CFArrayGetCount(arr: *anyopaque) cf.CFIndex;
 extern "c" fn CFArrayGetValueAtIndex(arr: *anyopaque, i: cf.CFIndex) *anyopaque;
 extern "c" fn CTRunGetGlyphCount(run: *anyopaque) cf.CFIndex;
@@ -170,12 +171,17 @@ pub const Table = struct {
     // Not `?f32`: zorg's self-hosted aarch64 backend read that answer's null
     // flag in `TextSystem.shapeFast` from a stack slot it never wrote, so
     // every declined run (any non-ASCII text) drew as nothing.
-    pub fn layout(t: *Table, gpa: std.mem.Allocator, s: []const u8, glyphs: []u16, xs: []f32, out_width: *f32) bool {
+    pub fn layout(t: *Table, gpa: std.mem.Allocator, s: []const u8, glyphs: []u16, xs: []f32, advances: ?[]f32, out_width: *f32) bool {
         var x: f32 = 0;
         for (s, 0..) |c, i| {
             if (c < first or c >= 0x7f) return false;
             const ci = t.char(c) orelse return false;
-            if (i > 0) x += t.pair(gpa, s[i - 1], c) orelse return false;
+            if (i > 0) {
+                const kern = t.pair(gpa, s[i - 1], c) orelse return false;
+                x += kern;
+                if (advances) |a| a[i - 1] += kern;
+            }
+            if (advances) |a| a[i] = t.advance[ci];
             glyphs[i] = t.glyph[ci];
             xs[i] = x;
             x += t.advance[ci];
@@ -197,7 +203,7 @@ test "the fast path places glyphs as CoreText does" {
         var g: [64]u16 = undefined;
         var xs: [64]f32 = undefined;
         var w: f32 = 0;
-        if (!t.layout(gpa, s, &g, &xs, &w)) continue; // a ligature: CoreText's own
+        if (!t.layout(gpa, s, &g, &xs, null, &w)) continue; // a ligature: CoreText's own
         var w_only: f32 = 0;
         try std.testing.expect(t.width(gpa, s, &w_only));
         try std.testing.expectEqual(w, w_only);
@@ -238,7 +244,7 @@ test "a run with a non-ASCII character is shaped by CoreText, not the fast path"
     defer objc.release(device);
     var ts = text.TextSystem.init(gpa, device);
     defer ts.deinit();
-    const samples = [_][]const u8{ "Coastline \u{2014} Rough Cut", "Ready \u{b7} 13 clips", " \u{b7} ", "caf\u{e9}" };
+    const samples = [_][]const u8{ "Coastline \u{2014} Rough Cut", "Ready \u{b7} 13 clips", " \u{b7} ", "caf\u{e9}", "A中B" };
     for (samples) |s| {
         _ = ts.layout("Rough Cut", .{}); // the table learns ASCII first
         scrubStack();
@@ -249,8 +255,8 @@ test "a run with a non-ASCII character is shaped by CoreText, not the fast path"
         defer cf.CFRelease(line);
         const ref_w: f32 = @floatCast(cf.CTLineGetTypographicBounds(line, null, null, null));
         try std.testing.expectApproxEqAbs(ref_w, l.width, 0.01);
-        const run = CFArrayGetValueAtIndex(CTLineGetGlyphRuns(line), 0);
-        try std.testing.expectEqual(@as(usize, @intCast(CTRunGetGlyphCount(run))), l.glyphs.len);
+        // Font fallback can put even the middle dot in a separate run.
+        try std.testing.expectEqual(@as(usize, @intCast(CTLineGetGlyphCount(line))), l.glyphs.len);
         for (l.glyphs) |g| try std.testing.expect(g.glyph != 0xAAAA);
     }
 }

@@ -11,8 +11,6 @@ pub const styled = spans_mod.styled;
 pub const spanStyle = spans_mod.spanStyle;
 pub const spansHash = spans_mod.spansHash;
 
-const styleAt = spans_mod.styleAt;
-
 fn sameFont(a: types.TextStyle, b: types.TextStyle) bool {
     if ((a.family == null) != (b.family == null)) return false;
     if (a.family) |f| if (!std.mem.eql(u8, f, b.family.?)) return false;
@@ -26,9 +24,14 @@ pub fn layout(engine: *@import("text_tt.zig").Engine, ts: *text.TextSystem, k: u
     var x: f32 = 0;
     var start: usize = 0;
     while (start < s.len) {
-        const st = styleAt(base, spans, offset + start);
-        var end = start + 1;
-        while (end < s.len and sameFont(styleAt(base, spans, offset + end), st)) end += 1;
+        const run = spans_mod.runAt(base, spans, offset, start, s.len);
+        const st = run.style;
+        var end = run.end;
+        while (end < s.len) {
+            const next = spans_mod.runAt(base, spans, offset, end, s.len);
+            if (!sameFont(next.style, st)) break;
+            end = next.end;
+        }
         x = engine.shapeInto(ts, &glyphs, s[start..end], st, x, start) catch break;
         start = end;
     }

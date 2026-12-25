@@ -95,3 +95,129 @@ test "text area click past a soft-wrapped row's end puts the caret at that row's
         try testing.expectApproxEqAbs(top.y, caretRect(&t).y, 0.01);
     }
 }
+
+const Mixed = struct {
+    buf: ui.TextBuffer = .{},
+    area: bool,
+    multiline: bool = false,
+
+    fn view(s: *@This(), c: *ui.Context) void {
+        if (s.area) {
+            _ = ui.textArea(c, &s.buf, .{ .width = .{ .px = 240 } });
+        } else {
+            _ = ui.textField(c, &s.buf, .{ .width = .{ .px = 240 }, .multiline = s.multiline });
+        }
+    }
+};
+
+test "RTL arrows cross hard and soft breaks without reversing or bouncing" {
+    if (@import("build_options").portable or @import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const letters = "אבגדהוזחטיכלמנסעפצקרשת";
+    for ([_]bool{ false, true }) |area| {
+        var s: Mixed = .{ .area = area, .multiline = true };
+        defer s.buf.deinit();
+        s.buf.set("אבג\n" ++ letters ++ letters ++ letters ++ letters);
+        s.buf.focus();
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Mixed.view), .{});
+        defer t.deinit();
+        t.settle(0.1);
+        if (!@import("text_visual.zig").hasRtl(t.text.layout(letters, .{}).glyphs)) return error.NoRtlRun;
+        const rows = t.ctx.focused_text.?.lines.?.lines;
+        try testing.expect(rows.len >= 3);
+        const wrap = rows[2].start;
+        s.buf.want_caret = 0;
+        t.settle(0.1);
+        t.key(.right);
+        try testing.expectEqual(0, caret(&t));
+        for ([_]usize{ 2, 4, 6, 7, 9 }) |at| {
+            t.key(.left);
+            try testing.expectEqual(at, caret(&t));
+        }
+        t.textOps(&.{ .{ .command = .select_right }, .{ .command = .select_right } });
+        try testing.expectEqual(9, t.ctx.focused_text.?.anchor);
+        try testing.expectEqual(6, caret(&t));
+
+        s.buf.want_caret = wrap - 2;
+        t.settle(0.1);
+        t.key(.left);
+        try testing.expectEqual(wrap, caret(&t));
+        try testing.expectEqual(1, t.ctx.focused_text.?.lines.?.caret_line);
+        t.key(.left);
+        try testing.expectEqual(wrap + 2, caret(&t));
+        try testing.expectEqual(2, t.ctx.focused_text.?.lines.?.caret_line);
+        t.key(.right);
+        try testing.expectEqual(wrap, caret(&t));
+        try testing.expectEqual(2, t.ctx.focused_text.?.lines.?.caret_line);
+        t.key(.right);
+        try testing.expectEqual(wrap - 2, caret(&t));
+    }
+}
+
+test "visual bidi arrows preserve byte order, split selection and pointer affinity" {
+    for ([_]bool{ false, true }) |area| {
+        var s: Mixed = .{ .area = area };
+        defer s.buf.deinit();
+        const sample = "abc אבג def";
+        s.buf.set(sample);
+        s.buf.focus();
+        var t: ui.Tester = undefined;
+        try t.init(testing.allocator, .init(&s, Mixed.view), .{});
+        defer t.deinit();
+        t.settle(0.1);
+        if (!@import("text_visual.zig").hasRtl(t.text.layout(sample, .{}).glyphs)) {
+            if (!@import("text.zig").portable) return error.NoRtlRun;
+            return error.SkipZigTest;
+        }
+        s.buf.want_caret = 3;
+        t.settle(0.1);
+        var x = caretRect(&t).x;
+        var left: f32 = 0;
+        for ([_]usize{ 4, 8, 6, 4, 11 }) |at| {
+            t.key(.right);
+            try testing.expectEqual(at, caret(&t));
+            try testing.expect(caretRect(&t).x > x);
+            x = caretRect(&t).x;
+            if (at == 4 and left == 0) left = x;
+        }
+        for ([_]usize{ 10, 6, 8, 10, 3 }) |at| {
+            t.key(.left);
+            try testing.expectEqual(at, caret(&t));
+            try testing.expect(caretRect(&t).x < x);
+            x = caretRect(&t).x;
+        }
+        t.click(left - 0.6, caretRect(&t).y + caretRect(&t).h / 2);
+        t.settle(0.1);
+        try testing.expectApproxEqAbs(left, caretRect(&t).x, 0.8);
+        t.textOps(&.{ .{ .select = .{ .anchor = 3, .caret = 3 } }, .{ .command = .select_right }, .{ .command = .select_right } });
+        const f = t.ctx.focused_text.?;
+        try testing.expectEqual(@as(usize, 3), f.anchor);
+        try testing.expectEqual(@as(usize, 8), f.caret);
+        var rects: [8]ui.Rect = undefined;
+        const access = @import("access_range.zig");
+        const n = access.rangeRects(&t.ctx, f.id, .{ .start = f.anchor, .end = f.caret }, &rects);
+        try testing.expect(n >= 2 and rects[0].x + rects[0].w < rects[1].x);
+        t.textOps(&.{.{ .command = .copy }});
+        try testing.expectEqualStrings(" אב", t.clipboard.items);
+    }
+}
+
+test "bidi fallback separates selected clusters and preserves a font's ligature caret" {
+    const visual = @import("text_visual.zig");
+    const Glyph = @import("text_layout.zig").Glyph;
+    // fiאב. The mark's drawing offset is unrelated to its zero advance.
+    const glyphs = [_]Glyph{
+        .{ .font = 0, .glyph = 1, .index = 0, .cluster_end = 2, .x = 0, .y = 0, .advance = 13 },
+        .{ .font = 1, .glyph = 2, .index = 4, .cluster_end = 6, .x = 13, .y = 0, .advance = 7, .rtl = true },
+        .{ .font = 1, .glyph = 3, .index = 4, .cluster_end = 6, .x = 12, .y = 3, .advance = 0, .rtl = true },
+        .{ .font = 1, .glyph = 4, .index = 2, .cluster_end = 4, .x = 20, .y = 0, .advance = 9, .rtl = true },
+    };
+    const seam = visual.edges(&glyphs, 2);
+    try testing.expectEqual(@as(f32, 13), seam.x(true).?);
+    try testing.expectEqual(@as(f32, 29), seam.x(false).?);
+    var segments = visual.Segments.init(&glyphs, 1, 4);
+    segments.from = 7;
+    try testing.expectEqual([2]f32{ 7, 13 }, segments.next().?);
+    try testing.expectEqual([2]f32{ 20, 29 }, segments.next().?);
+    try testing.expect(segments.next() == null);
+}

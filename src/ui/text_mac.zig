@@ -36,6 +36,9 @@ extern "c" fn CTLineGetGlyphRuns(line: cf.CTLineRef) *anyopaque;
 extern "c" fn CTFontManagerCopyAvailableFontFamilyNames() ?*anyopaque;
 extern "c" fn CFArrayGetCount(arr: *anyopaque) cf.CFIndex;
 extern "c" fn CFArrayGetValueAtIndex(arr: *anyopaque, i: cf.CFIndex) *anyopaque;
+extern "c" fn CTRunGetAdvances(run: *anyopaque, range: cf.CFRange, out: [*]objc.CGSize) void;
+extern "c" fn CTRunGetStatus(run: *anyopaque) u32;
+extern "c" fn CTRunGetStringRange(run: *anyopaque) cf.CFRange;
 extern "c" fn CTRunGetGlyphCount(run: *anyopaque) cf.CFIndex;
 extern "c" fn CTRunGetGlyphs(run: *anyopaque, range: cf.CFRange, out: [*]u16) void;
 extern "c" fn CTRunGetPositions(run: *anyopaque, range: cf.CFRange, out: [*]objc.CGPoint) void;
@@ -58,15 +61,11 @@ pub const Font = struct {
     }
 };
 
-/// A shaped glyph: `font` indexes the text system's fonts; `x` and `y`
-/// are its pen position from the run's origin on the baseline (y up).
-/// `index` is the byte offset in the run of the text the glyph draws.
-pub const Glyph = struct { font: u16, glyph: u16, x: f32, y: f32, index: u32 = 0 };
-
-pub const Layout = struct { width: f32, glyphs: []const Glyph };
-
-/// A line of wrapped text: a byte range and its width.
-pub const Line = struct { start: usize, end: usize, width: f32 };
+const shared = @import("text_layout.zig");
+const data = shared.Data(void);
+pub const Glyph = shared.Glyph;
+pub const Layout = data.Layout;
+pub const Line = data.Line;
 
 const FontKey = ascii.FontKey;
 const fontKey = ascii.fontKey;
@@ -100,6 +99,7 @@ pub const TextSystem = struct {
     previous: types.IdMap(Layout) = .empty,
     wraps: @import("wrap_cache.zig").WrapCache(Line) = .{},
     scratch_glyphs: std.ArrayList(u16) = .empty,
+    scratch_advances: std.ArrayList(objc.CGSize) = .empty,
     scratch_points: std.ArrayList(objc.CGPoint) = .empty,
     scratch_bytes_of: std.ArrayList(u32) = .empty,
     scratch_indices: std.ArrayList(cf.CFIndex) = .empty,
@@ -149,6 +149,7 @@ pub const TextSystem = struct {
         self.previous.deinit(self.gpa);
         self.wraps.deinit(self.gpa);
         self.scratch_glyphs.deinit(self.gpa);
+        self.scratch_advances.deinit(self.gpa);
         self.scratch_points.deinit(self.gpa);
         self.scratch_bytes_of.deinit(self.gpa);
         self.scratch_indices.deinit(self.gpa);
@@ -492,11 +493,17 @@ pub const TextSystem = struct {
             CTRunGetPositions(run, all, self.scratch_points.items.ptr);
             try indices.resize(self.gpa, count);
             CTRunGetStringIndices(run, all, indices.items.ptr);
-            for (self.scratch_glyphs.items, self.scratch_points.items, indices.items) |g, p, u| {
+            try self.scratch_advances.resize(self.gpa, count);
+            CTRunGetAdvances(run, all, self.scratch_advances.items.ptr);
+            const start = glyphs.items.len;
+            for (self.scratch_glyphs.items, self.scratch_points.items, indices.items, self.scratch_advances.items) |g, p, u, advance| {
                 const u16i: usize = @intCast(@max(0, u));
                 const at = if (u16i < bytes_of.items.len) bytes_of.items[u16i] else @as(u32, @intCast(s.len));
-                try glyphs.append(self.gpa, .{ .font = fid, .glyph = g, .x = @floatCast(p.x), .y = @floatCast(p.y), .index = at });
+                try glyphs.append(self.gpa, .{ .font = fid, .glyph = g, .x = @floatCast(p.x), .y = @floatCast(p.y), .index = at, .advance = @floatCast(advance.width) });
             }
+            const range = CTRunGetStringRange(run);
+            const end: usize = @intCast(range.location + range.length);
+            shared.finishRun(glyphs.items[start..], if (end < bytes_of.items.len) bytes_of.items[end] else @intCast(s.len), CTRunGetStatus(run) & 1 != 0);
         }
         return .{ .width = w, .glyphs = try glyphs.toOwnedSlice(self.gpa) };
     }
@@ -549,8 +556,8 @@ pub const TextSystem = struct {
     /// The x offset of the caret before byte `index` of `s`.
     pub fn caretX(self: *TextSystem, s: []const u8, style: types.TextStyle, index: usize) f32 {
         const to = @min(index, s.len);
-        if (to == 0) return 0;
-        if (shaper.isSimpleAscii(s[0..to]) and style.family == null) return self.layout(s[0..to], style).width;
+        if (s.len == 0) return 0;
+        if (shaper.isSimpleAscii(s) and style.family == null) return self.layout(s[0..to], style).width;
         const l = self.line(s, style);
         defer cf.CFRelease(l);
         return @floatCast(cf.CTLineGetOffsetForStringIndex(l, cf.utf16Offset(s, to), null));
@@ -562,6 +569,12 @@ pub const TextSystem = struct {
         const l = self.line(s, style);
         defer cf.CFRelease(l);
         const i = cf.CTLineGetStringIndexForPosition(l, .{ .x = x, .y = 0 });
-        return if (i < 0) s.len else cf.byteOffset(s, i);
+        if (i < 0) return s.len;
+        const at = cf.byteOffset(s, i);
+        const pair = @import("text_selection.zig").graphemeRange(s, at);
+        if (at == pair[0]) return at;
+        const a = cf.CTLineGetOffsetForStringIndex(l, cf.utf16Offset(s, pair[0]), null);
+        const b = cf.CTLineGetOffsetForStringIndex(l, cf.utf16Offset(s, pair[1]), null);
+        return if (@abs(a - x) <= @abs(b - x)) pair[0] else pair[1];
     }
 };

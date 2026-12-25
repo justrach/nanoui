@@ -41,6 +41,11 @@ pub const Field = struct {
     key_taken: bool = false,
 };
 
+pub fn horizontal(c: *Context, buffer: *tf.TextBuffer, e: *ctx_mod.EditState, opts: tf.Options, style: types.TextStyle, width: ?f32, cmd: ctx_mod.Command) bool {
+    if (opts.password or (cmd == .move_right and e.caret == buffer.text().len and opts.suggestion.len > 0)) return false;
+    return lines_mod.horizontal(c, buffer.text(), style, e, width, cmd);
+}
+
 /// Applies the event's typed text and key to the field.
 pub fn handle(c: *Context, f: Field) void {
     const e = f.edit;
@@ -48,13 +53,14 @@ pub fn handle(c: *Context, f: Field) void {
     if (f.key_taken) return;
     const k = c.input.key orelse return;
     if (commandOf(k, c.input.shift, c.input.ctrl or c.input.alt)) |cmd| {
+        if (horizontal(c, f.buffer, e, f.opts, f.style, if (f.multi) f.wrap_w else null, cmd)) return;
         tf.apply(f.buffer, e, .{ .command = cmd }, f.opts, c.clipboard, f.result);
         return;
     }
     switch (k) {
         .up, .down => if (f.multi) {
-            e.caret = lines_mod.vertical(c, f.buffer.text(), f.style, lines_mod.layout(c, f.buffer.text(), f.style, f.wrap_w), e.caret, if (k == .up) -1 else 1);
-            if (!c.input.shift) e.anchor = e.caret;
+            const rows = lines_mod.layout(c, f.buffer.text(), f.style, f.wrap_w);
+            lines_mod.vertical(c, f.buffer.text(), f.style, rows, e, k == .down, c.input.shift);
         } else tf.apply(f.buffer, e, .{ .command = if (k == .up) .move_line_start else .move_line_end }, f.opts, c.clipboard, f.result),
         .home => tf.apply(f.buffer, e, .{ .command = .move_line_start }, f.opts, c.clipboard, f.result),
         .end => tf.apply(f.buffer, e, .{ .command = .move_line_end }, f.opts, c.clipboard, f.result),
