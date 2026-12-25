@@ -99,19 +99,50 @@ const options = @import("textfield_options.zig");
 pub const Options = options.Options;
 pub const Result = options.Result;
 
-/// `t` through `filter`, into `out` (truncated to it).
-pub fn filtered(filter: *const fn (u21) ?u21, t: []const u8, out: []u8) []const u8 {
+/// Filter once, spilling to a growable buffer only when the mapped UTF-8
+/// outgrows the scratch space. Never commit a prefix on allocation failure.
+fn filtered(filter: *const fn (u21) ?u21, t: []const u8, scratch: []u8, spill: *std.ArrayList(u8)) ![]const u8 {
     var n: usize = 0;
     var it = (std.unicode.Utf8View.init(t) catch return "").iterator();
     while (it.nextCodepoint()) |cp| {
         const kept = filter(cp) orelse continue;
         var enc: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(kept, &enc) catch continue;
-        if (n + len > out.len) break;
-        @memcpy(out[n .. n + len], enc[0..len]);
-        n += len;
+        if (spill.items.len == 0) {
+            if (n + len <= scratch.len) {
+                @memcpy(scratch[n..][0..len], enc[0..len]);
+                n += len;
+                continue;
+            }
+            try spill.appendSlice(TextBuffer.gpa, scratch[0..n]);
+        }
+        try spill.appendSlice(TextBuffer.gpa, enc[0..len]);
     }
-    return out[0..n];
+    return if (spill.items.len == 0) scratch[0..n] else spill.items;
+}
+
+/// A rejected insertion leaves the selection alone, except when committing
+/// a composition, whose draft must come out even if nothing was accepted.
+pub fn replaceInput(
+    buffer: *TextBuffer,
+    e: *EditState,
+    range: [2]usize,
+    text: []const u8,
+    filter: ?*const fn (u21) ?u21,
+    rejected: enum { keep, remove_draft },
+    result: *Result,
+) void {
+    var scratch: [1024]u8 = undefined;
+    var spill: std.ArrayList(u8) = .empty;
+    defer spill.deinit(TextBuffer.gpa);
+    const t = if (filter) |f| filtered(f, text, &scratch, &spill) catch return else text;
+    if (t.len == 0 and text.len > 0 and rejected == .keep) return;
+    const n = buffer.replace(range[0], range[1], t);
+    if (t.len > 0 and n == 0) return;
+    e.caret = range[0] + n;
+    e.anchor = e.caret;
+    e.marked = null;
+    result.changed = true;
 }
 
 /// Applies one text input operation to the buffer and its editing state.
@@ -136,17 +167,7 @@ pub fn apply(buffer: *TextBuffer, e: *EditState, op: ctx_mod.TextOp, opts: Optio
     const line_start = if (opts.multiline) keymap.lineStart(s, e.caret) else 0;
     const line_end = if (opts.multiline) keymap.lineEnd(s, e.caret) else s.len;
     switch (op) {
-        .insert => |t_in| {
-            var fbuf: [1024]u8 = undefined;
-            const t = if (opts.filter) |f| filtered(f, t_in, &fbuf) else t_in;
-            if (t.len == 0 and t_in.len > 0 and e.marked == null) return;
-            const range = e.marked orelse .{ lo, hi };
-            const n = buffer.replace(range[0], range[1], t);
-            e.caret = range[0] + n;
-            e.anchor = e.caret;
-            e.marked = null;
-            result.changed = true;
-        },
+        .insert => |t| replaceInput(buffer, e, e.marked orelse .{ lo, hi }, t, opts.filter, if (e.marked != null) .remove_draft else .keep, result),
         .set_marked => |m| {
             if (password) return;
             const range = e.marked orelse .{ lo, hi };

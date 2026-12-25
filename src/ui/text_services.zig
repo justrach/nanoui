@@ -163,15 +163,7 @@ pub fn applyReplacement(
     const br: ByteRange = .{ .start = rep.start, .end = rep.end };
     if (!br.validIn(s)) return;
     if (rep.expected_text) |exp| if (!std.mem.eql(u8, s[br.start..br.end], exp)) return;
-    var fbuf: [1024]u8 = undefined;
-    const t = if (filter) |f| textfield.filtered(f, rep.text, &fbuf) else rep.text;
-    if (t.len == 0 and rep.text.len > 0) return;
-    const n = buffer.replace(br.start, br.end, t);
-    if (t.len > 0 and n == 0) return;
-    e.caret = br.start + n;
-    e.anchor = e.caret;
-    e.marked = null;
-    result.changed = true;
+    textfield.replaceInput(buffer, e, .{ br.start, br.end }, rep.text, filter, .keep, result);
 }
 
 /// Validates and applies a replacement directly to an `ArrayList(u8)`-backed custom editor.
