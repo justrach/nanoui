@@ -30,6 +30,7 @@ const fold = @import("fold.zig");
 const map = @import("map.zig");
 const gpu = @import("../ui/gpu.zig");
 const display = @import("surface_display.zig");
+const tv = @import("tv_remote.zig");
 
 /// Called when the display under the view changes (`Surface.on_display_change`).
 pub const DisplayChange = struct { ctx: ?*anyopaque, func: *const fn (ctx: ?*anyopaque, s: *Surface) void };
@@ -73,6 +74,8 @@ pub const Surface = struct {
     pencil: pencil.Attached = .{},
     selecting: selecting.State = .{},
     keys: keys.State,
+    /// The Siri Remote's presses and swipes (tvOS).
+    tv: tv.State = .{},
     /// VoiceOver's elements, and the system's text size (`access.zig`).
     access: ios_access.State,
     /// Handlers of UIKit's events running now: a surface destroyed by one
@@ -116,8 +119,8 @@ pub const Surface = struct {
         const view_class = objc.defineClass(.{
             .name = "NanoUIView",
             .superclass = "UIView",
-            .protocols = &.{"UIPencilInteractionDelegate"},
-            .methods = &(view_methods ++ touch.methods ++ pencil.methods ++ keys.view_methods ++ ios_access.view_methods ++ map.view_methods ++ selecting.view_methods),
+            .protocols = if (tv.enabled) &.{} else &.{"UIPencilInteractionDelegate"},
+            .methods = &(view_methods ++ (if (tv.enabled) tv.view_methods else touch.methods ++ pencil.methods ++ map.view_methods ++ selecting.view_methods) ++ keys.view_methods ++ ios_access.view_methods),
         });
         const uiview = objc.msg(objc.Object, objc.msg(objc.Object, view_class, "alloc", .{}), "initWithFrame:", .{objc.CGRect{}});
         self.* = .{
@@ -135,14 +138,16 @@ pub const Surface = struct {
             .access = .init(gpa),
         };
         self.ctx = .init(gpa, &self.text);
-        self.ctx.selection.touch = true;
+        self.ctx.selection.touch = !tv.enabled;
         objc.setZig(uiview, self);
-        objc.msg(void, uiview, "setMultipleTouchEnabled:", .{objc.YES});
+        if (!tv.enabled) objc.msg(void, uiview, "setMultipleTouchEnabled:", .{objc.YES});
         const layer = objc.msg(objc.Object, uiview, "layer", .{});
         objc.msg(void, layer, "addSublayer:", .{renderer.layer});
         keys.attach(self);
-        self.hinge = fold.attach(self);
-        self.pencil = pencil.attach(self);
+        if (!tv.enabled) {
+            self.hinge = fold.attach(self);
+            self.pencil = pencil.attach(self);
+        }
 
         const link = objc.retain(objc.msg(objc.Object, objc.class("CADisplayLink"), "displayLinkWithTarget:selector:", .{ uiview, objc.sel("displayLinkFired:") }));
         objc.msg(void, link, "setPaused:", .{objc.YES});
@@ -159,6 +164,7 @@ pub const Surface = struct {
     pub fn destroy(self: *Surface) void {
         objc.setZig(self.uiview, null);
         keys.detach(self);
+        tv.release(self);
         if (self.hinge) |h| fold.detach(self, h);
         self.hinge = null;
         pencil.detach(self, &self.pencil);
@@ -255,7 +261,7 @@ pub const Surface = struct {
         const controller = self.window.controller orelse return;
         self.applied_style = style;
         objc.msg(void, controller, "setOverrideUserInterfaceStyle:", .{style});
-        objc.msg(void, controller, "setNeedsStatusBarAppearanceUpdate", .{});
+        if (!tv.enabled) objc.msg(void, controller, "setNeedsStatusBarAppearanceUpdate", .{});
     }
 
     fn canDraw(self: *Surface) bool {
@@ -298,7 +304,7 @@ pub const Surface = struct {
         handles.paint(self.gpa, &self.instances, c);
         @import("../play.zig").paint(self.gpa, &self.instances);
         // Native views (maps) go where their holes are.
-        map.sync(self);
+        if (!tv.enabled) map.sync(self);
         c.device.rotated = false;
         c.device.posture_changed = false;
         if (self.dead) {
@@ -329,8 +335,10 @@ pub const Surface = struct {
         self.setPaced(more or c.frame_in != null or c.time_driven != .none);
         if (!c.animating) self.last_frame_time = 0;
         // After the pace: the keyboard coming or going asks for a frame.
-        keys.syncFocus(self);
-        selecting.afterFrame(self);
+        if (tv.enabled) tv.afterFrame(self) else {
+            keys.syncFocus(self);
+            selecting.afterFrame(self);
+        }
         if (!self.dead) {
             // Sync responder state first so accessibilityTextInputResponder is live on focus frames.
             const a_pool = objc.Pool.push();

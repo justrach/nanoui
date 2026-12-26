@@ -15,7 +15,7 @@ extern "c" const kCFRunLoopDefaultMode: *const anyopaque;
 /// handled (headless tests use it between frames).
 pub fn runFor(seconds: f64) void {
     switch (os) {
-        .macos, .ios => _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false),
+        .macos, .ios, .tvos => _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false),
         .linux => if (android) androidRunFor(seconds) else @import("linux/loop.zig").runFor(seconds),
         .windows => @import("windows/loop.zig").runFor(seconds),
         else => {},
@@ -34,7 +34,7 @@ pub fn runUntil(seconds: f64, flag: *const std.atomic.Value(bool)) void {
         const left = end - clock.now();
         if (left <= 0) return;
         switch (os) {
-            .macos, .ios => _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, true),
+            .macos, .ios, .tvos => _ = CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, true),
             // No wake-up of the loop here: it is looked at every 10 ms.
             else => runFor(@min(left, 0.01)),
         }
@@ -45,7 +45,7 @@ pub fn runUntil(seconds: f64, flag: *const std.atomic.Value(bool)) void {
 /// its flag.
 pub fn wakeMain() void {
     switch (os) {
-        .macos, .ios => @import("objc.zig").dispatchMain(null, stopMainLoop),
+        .macos, .ios, .tvos => @import("objc.zig").dispatchMain(null, stopMainLoop),
         else => {},
     }
 }
@@ -58,7 +58,7 @@ fn stopMainLoop(_: ?*anyopaque) callconv(.c) void {
 pub fn clipboardWrite(text: []const u8) void {
     switch (os) {
         .macos => @import("desktop.zig").clipboard.writeText(text),
-        .ios => @import("ios/desktop.zig").clipboard.writeText(text),
+        .ios, .tvos => @import("ios/desktop.zig").clipboard.writeText(text),
         .linux => if (android) @import("android/desktop.zig").clipboard.writeText(text) else @import("linux/desktop.zig").clipboard.writeText(text),
         .windows => @import("windows/desktop.zig").clipboard.writeText(text),
         else => {},

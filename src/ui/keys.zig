@@ -6,7 +6,7 @@ const builtin = @import("builtin");
 
 /// Whether this platform's command key is Command (macOS, and iOS with a
 /// keyboard) or Control.
-pub const mac = builtin.os.tag == .macos or builtin.os.tag == .ios;
+pub const mac = builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos;
 
 /// `s` (written with the Mac's ⌘ ⌃ ⌥ ⇧) as this platform shows it.
 pub fn label(comptime s: []const u8) []const u8 {
