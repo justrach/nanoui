@@ -424,7 +424,8 @@ pub const Db = struct {
     }
 
     /// The face of `family` nearest `weight` and `italic`, null when the
-    /// family has none; of two as near, one that isn't variable.
+    /// family has none: of normal width if it has one, and of two as near,
+    /// one that isn't variable.
     ///
     /// A family the app brought (`ui.registerFont`) is answered from its own
     /// faces, without reading the system's font folders: an app that ships
@@ -445,7 +446,8 @@ pub const Db = struct {
         for (db.faces.items, 0..) |f, i| {
             if (f.private or (brought and f.memory == null) or !std.ascii.eqlIgnoreCase(f.style.name(), name)) continue;
             const dw: u32 = @abs(@as(i32, f.style.weight) - @as(i32, weight));
-            const score = 2 * (dw + @as(u32, if (f.style.italic != italic) 1000 else 0)) + @intFromBool(f.style.variable);
+            const odd_width: u32 = if (f.style.width != 5) 100_000 else 0;
+            const score = 2 * (odd_width + dw + @as(u32, if (f.style.italic != italic) 1000 else 0)) + @intFromBool(f.style.variable);
             if (score < best_score) {
                 best_score = score;
                 best = @intCast(i);

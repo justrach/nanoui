@@ -7,8 +7,8 @@
 const std = @import("std");
 const font = @import("font.zig");
 
-/// 3: a face's flags say whether it is variable.
-pub const format_version: u32 = 3;
+/// 4: a face has its width.
+pub const format_version: u32 = 4;
 const nanoui_version = @import("build_options").version;
 const magic = "NUFI";
 const seed: u64 = 0x4e554649;
@@ -98,6 +98,7 @@ pub fn read(gpa: std.mem.Allocator, io: std.Io, cache_path: []const u8, scope: [
         @memcpy(style.family[0..family_len], try r.take(family_len));
         style.family_len = family_len;
         style.weight = try r.u16v();
+        style.width = try r.u16v();
         const flags = try r.u8v();
         if (flags & ~@as(u8, 7) != 0) return error.Damaged;
         style.italic = flags & 1 != 0;
@@ -127,7 +128,7 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, cache_path: []const u8, scope: 
     }
     for (faces) |face| {
         if (face.path.len == 0 or face.path.len > max_path_bytes or face.style.family_len > 64) return null;
-        if (!grow(&body, 2 + face.path.len + 4 + 1 + face.style.family_len + 2 + 1 + 16 + 8)) return null;
+        if (!grow(&body, 2 + face.path.len + 4 + 1 + face.style.family_len + 2 + 2 + 1 + 16 + 8)) return null;
     }
     if (directories.len > max_directories or faces.len > max_entries or body + 8 > max_cache_bytes) return null;
     const data = gpa.alloc(u8, body + 8) catch return null;
@@ -155,6 +156,7 @@ pub fn write(gpa: std.mem.Allocator, io: std.Io, cache_path: []const u8, scope: 
         c.u8v(face.style.family_len);
         c.bytes(face.style.family[0..face.style.family_len]);
         c.u16v(face.style.weight);
+        c.u16v(face.style.width);
         c.u8v(@as(u8, @intFromBool(face.style.italic)) | @as(u8, @intFromBool(face.style.mono)) << 1 | @as(u8, @intFromBool(face.style.variable)) << 2);
         c.i128v(face.mtime);
         c.u64v(face.size);
