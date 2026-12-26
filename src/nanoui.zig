@@ -378,6 +378,7 @@ test {
         // The IM context in password fields.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_ime.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_backdrop.zig");
+        if (builtin.os.tag == .linux) _ = @import("linux/tests_gl.zig");
         // `on_open_urls` from the launch, `on_active` from the windows' focus.
         if (builtin.os.tag == .linux) _ = @import("linux/tests_app_hooks.zig");
         // Above, every desktop, click-through: read back from the X server.
