@@ -103,6 +103,72 @@ test "a filter maps or drops typed, pasted and committed text" {
     try std.testing.expect(e.marked == null);
 }
 
+test "filtered insert keeps every accepted byte past 1024" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    var e: EditState = .{};
+    var r: Result = .{};
+    const prefix: [1024]u8 = @splat('7');
+    const input = prefix ++ "x８".*;
+    apply(&b, &e, .{ .insert = &input }, .{ .filter = digits }, .{ .write = noClip }, &r);
+    try std.testing.expectEqual(@as(usize, 1025), b.text().len);
+    try std.testing.expectEqualStrings(&(prefix ++ "8".*), b.text());
+    try std.testing.expectEqual(b.text().len, e.caret);
+    try std.testing.expectEqual(e.caret, e.anchor);
+}
+
+test "filtered range replacement keeps expanding UTF-8 across the scratch boundary" {
+    const expand = struct {
+        fn map(cp: u21) ?u21 {
+            return if (cp == 'x') '界' else cp;
+        }
+    }.map;
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    b.set("[old]");
+    var e: EditState = .{};
+    var r: Result = .{};
+    apply(&b, &e, .{ .replace_range = .{
+        .start = 1,
+        .end = 4,
+        .text = &@as([512]u8, @splat('x')),
+        .expected_text = "old",
+    } }, .{ .filter = expand }, .{ .write = noClip }, &r);
+    const copies: [512][3]u8 = @splat("界".*);
+    const expected = "[".* ++ std.mem.asBytes(&copies).* ++ "]".*;
+    try std.testing.expectEqual(expected.len, b.text().len);
+    try std.testing.expectEqualStrings(&expected, b.text());
+    try std.testing.expectEqual(expected.len - 1, e.caret);
+    try std.testing.expectEqual(e.caret, e.anchor);
+    try std.testing.expect(r.changed);
+}
+
+test "a long filtered edit undoes and redoes in one step" {
+    const ui = @import("ui.zig");
+    const Field = struct {
+        buf: TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &s.buf, .{ .filter = digits });
+        }
+    };
+    var field: Field = .{};
+    defer field.buf.deinit();
+    field.buf.set("42");
+    field.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&field, Field.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+
+    const many: [4096]u8 = @splat('9');
+    t.textOps(&.{ .{ .command = .select_all }, .{ .insert = &many } });
+    try std.testing.expectEqualStrings(&many, field.buf.text());
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
+    try std.testing.expectEqualStrings("42", field.buf.text());
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
+    try std.testing.expectEqualStrings(&many, field.buf.text());
+}
+
 test "grapheme editing moves and deletes whole clusters" {
     // Backspace keeps all but the last scalar unless the cluster is an emoji
     // sequence or flag; arrows and forward Delete take the whole cluster.
