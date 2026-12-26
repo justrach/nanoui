@@ -10,7 +10,7 @@ nanoui stands on the shoulders of these projects:
   - a batched outbox (one evaluation per main-loop turn), held events;
   - a generated, typed client, and native UI drawn by the framework;
   - Liquid Glass drawn by its own renderers, ported from mygo's glass plugin.
-- **[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)** by
+- **[GPUI](https://github.com/zed-industries/gpui)** by
   [Zed Industries](https://zed.dev). From GPUI, nanoui takes:
   - elements styled by method chains, and the virtualized `uniform_list`;
   - layouts cached across frames, with glyphs rasterized once into an atlas;
