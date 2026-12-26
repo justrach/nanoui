@@ -34,6 +34,12 @@ accent if the app has none and focuses the first control at launch. A view
 reads `c.focus == id` to lift or scale the focused card, as `examples/tv`
 does.
 
+Buttons, checkboxes, toggles, text fields and sliders take the focus on tvOS
+(`.focusable = false` opts a button or slider out). A focused slider takes
+Left and Right itself, a tenth of its range a click, so the remote moves off
+it up or down. A custom control joins the focus order with
+`c.interact(index, .{ .focusable = true })`.
+
 ## What tvOS leaves out
 
 No pages (WKWebView does not exist there: a window with page content fails

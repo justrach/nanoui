@@ -3,10 +3,10 @@
 const std = @import("std");
 const appearance = @import("appearance.zig");
 const open_url = @import("../open_url.zig");
+const child_environ = @import("child_environ.zig");
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 extern "c" fn posix_spawnp(pid: *c_int, file: [*:0]const u8, actions: ?*const anyopaque, attr: ?*const anyopaque, argv: [*:null]const ?[*:0]const u8, envp: [*:null]const ?[*:0]const u8) c_int;
-extern "c" var environ: [*:null]const ?[*:0]const u8;
 
 fn env(name: [*:0]const u8) ?[]const u8 {
     return if (getenv(name)) |v| std.mem.span(v) else null;
@@ -21,8 +21,10 @@ fn xdgOpen(target: []const u8) bool {
     @memcpy(buf[0..target.len], target);
     buf[target.len] = 0;
     const argv = [_:null]?[*:0]const u8{ "xdg-open", @ptrCast(&buf) };
+    const environ = child_environ.Child.init(std.heap.c_allocator);
+    defer environ.deinit(std.heap.c_allocator);
     var pid: c_int = 0;
-    return posix_spawnp(&pid, "xdg-open", null, null, &argv, environ) == 0;
+    return posix_spawnp(&pid, "xdg-open", null, null, &argv, environ.list) == 0;
 }
 
 pub const shell = struct {

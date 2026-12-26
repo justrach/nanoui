@@ -242,6 +242,10 @@ pub const Client = struct {
             const ge: *const extern struct { domain: u32, code: c_int, message: [*:0]u8 } = @ptrCast(@alignCast(e));
             if (!cancelled) std.log.scoped(.nanoui).warn("global shortcut portal {s}: {s}", .{ method, std.mem.span(ge.message) });
             gio.api.g_error_free(e);
+            // The portal opens its dialog before it replies, so a call given
+            // up on may have left one. Its request is at the path asked for,
+            // and Close arrives after the call: both go on one connection.
+            if (cancelled and !wait.done) closeAt(conn, path, request_iface);
             gio.unref(wait.results);
             return if (cancelled) error.ShortcutUnavailable else error.GlobalShortcutsUnsupported;
         }

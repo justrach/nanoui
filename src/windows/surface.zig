@@ -296,7 +296,7 @@ pub const Surface = struct {
         // clamped so an animation cannot jump. The rate is what it is.
         c.frame_time = raw_dt;
         // The caret may have moved: the IME's windows follow it.
-        if (c.focused_text != null) if (self.hwnd()) |h| ime.followIfMoved(h, c, self.scale, &self.ime);
+        if (self.hwnd()) |h| ime.afterFrame(h, c, self.scale, &self.ime);
         if (c.close_request) {
             c.close_request = false;
             self.window.close();

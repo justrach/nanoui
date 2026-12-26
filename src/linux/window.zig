@@ -4,14 +4,17 @@
 //! are GTK 3's.
 const std = @import("std");
 const gtk = @import("gtk.zig");
+const x11 = @import("x11.zig");
 const titlebar = @import("titlebar.zig");
 const App = @import("app.zig").App;
 const Surface = @import("surface.zig").Surface;
 const Page = @import("../page_webkitgtk.zig").Page;
 const page_request = @import("../page_request.zig");
 const window_types = @import("../window_types.zig");
+const transparency = @import("transparent.zig");
 const ui = @import("../ui/ui.zig");
 const window_widget = @import("window_widget.zig");
+const widget_place = @import("widget_place.zig");
 const widget_model = @import("widget_model.zig");
 
 pub const Asset = window_types.Asset;
@@ -54,7 +57,11 @@ pub const Window = struct {
     /// The page, when the window shows one instead of native UI.
     page: ?*Page = null,
     /// `Options.transparent`, as the screen allowed it (`transparent.zig`).
-    transparent: @import("transparent.zig").Mode = .none,
+    transparent: transparency.Mode = .none,
+    /// GTK 4.24+ Wayland content container, owned by the window hierarchy.
+    blur_box: ?*gtk.Widget = null,
+    backdrop: window_types.Backdrop = .none,
+    backdrop_tint: window_types.BackdropTint = .{},
     /// What a snapshot draws: the view, the window's size, its colors.
     view: ?ui.View = null,
     width: f64 = 0,
@@ -92,6 +99,7 @@ pub const Window = struct {
         // is loaded (`gtk.layerShellLib`), so say it before GTK comes up. An
         // overlay may become one on Wayland (`widget_model.wantsLayer`).
         if (options.layer_shell != null or widget_model.wantsLayer(.of(options))) gtk.wants_layer_shell = true;
+        if (widget_model.wantsLayer(.of(options))) @import("layer_probe.zig").overlay = true;
         try app.startGtk(page_options != null);
         if (!app.gui) return self;
         const win = if (gtk.v4) gtk.v4api.gtk_window_new() else gtk.v3.gtk_window_new(0);
@@ -112,7 +120,7 @@ pub const Window = struct {
         g.gtk_window_set_resizable(win, @intFromBool(options.resizable));
         if (!options.decorations) g.gtk_window_set_decorated(win, 0);
         // Before it is realized: the visual can't change after.
-        if (options.transparent and !options.decorations) self.transparent = @import("transparent.zig").setup(win);
+        if (options.transparent and !options.decorations) self.transparent = transparency.setup(win);
         // Before it is realized too, and only then: the surface is a layer
         // of the desktop, and can't become one after it's on screen.
         if (options.layer_shell) |ls| self.widget.layer = self.setupLayerShell(win, ls, false);
@@ -141,8 +149,14 @@ pub const Window = struct {
             }
         }
         if (self.view) |v| self.surface = try Surface.create(self, titlebar.wrap(self, v), options.theme);
-        const child = if (self.page) |p| p.view else self.surface.?.area;
-        self.drag.attach(self, child);
+        const content = if (self.page) |p| p.view else self.surface.?.area;
+        self.drag.attach(self, content);
+        // Keep the same widget tree when an initially opaque window enables blur.
+        if (transparency.canBlur()) {
+            self.blur_box = @import("backdrop.zig").wrap(content, self.page != null or self.surface.?.gl);
+        }
+        self.setBackdrop(options.backdrop, options.backdrop_tint);
+        const child = self.blur_box orelse content;
         self.title_band = options.decorations and options.title_bar == .hidden and options.layer_shell == null;
         if (self.title_band) titlebar.hide(win);
         if (self.title_band and !options.hide_caption_buttons) {
@@ -173,8 +187,14 @@ pub const Window = struct {
             return false;
         }
         const l = &gtk.layer_shell;
-        if (l.gtk_layer_is_supported() == 0) {
+        // Asked on X11, the library complains, as a critical warning.
+        if (x11.isX11() or l.gtk_layer_is_supported() == 0) {
             if (!quiet) std.log.warn("nanoui: no layer-shell protocol on this session (Wayland only); this window is ordinary", .{});
+            return false;
+        }
+        // The library says yes even where GTK never calls it.
+        if (!gtk.layer_shell_ahead) {
+            if (!quiet) std.log.warn("nanoui: GTK was loaded before gtk4-layer-shell, so this window is ordinary: call App.wantLayerShell before a timer or a watch, and start an app whose first window is a page with LD_PRELOAD=libgtk4-layer-shell.so.0", .{});
             return false;
         }
         const n = @min(ls.namespace.len, self.layer_namespace.len - 1);
@@ -209,6 +229,9 @@ pub const Window = struct {
 
     fn onCloseRequest(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) c_int {
         const self: *Window = @ptrCast(@alignCast(data));
+        // Before the app is asked: it may close the window itself, and under
+        // GTK 3 that frees it at once.
+        widget_place.keep(self);
         return @intFromBool(!self.canClose());
     }
 
@@ -250,6 +273,7 @@ pub const Window = struct {
         // `setResizable` or `setFullScreen`, which must not reach them.
         if (self.controls) |*controls| controls.stop();
         self.controls = null;
+        self.blur_box = null;
         @import("window_timer.zig").close(self);
         self.cancelFileChooser();
         if (self.on_close) |cb| cb.func(cb.ctx, self);
@@ -276,6 +300,7 @@ pub const Window = struct {
     /// Final App teardown has already resolved pending close decisions.
     pub fn destroyNow(self: *Window) void {
         self.cancelFileChooser();
+        widget_place.keep(self);
         // Destroying it calls `finish`, which frees it.
         if (self.gtkwindow) |win| {
             if (gtk.v4) gtk.v4api.gtk_window_destroy(win) else gtk.v3.gtk_widget_destroy(win);
@@ -309,6 +334,7 @@ pub const Window = struct {
             w = gtk.api.gtk_widget_get_allocated_width(win);
             h = gtk.api.gtk_widget_get_allocated_height(win);
             if (w <= 0 or h <= 0) gtk.v4api.gtk_window_get_default_size(win, &w, &h);
+            if (widget_place.where(self, win)) |at| return .{ .x = at[0], .y = at[1], .width = @floatFromInt(w), .height = @floatFromInt(h) };
         } else {
             gtk.v3.gtk_window_get_position(win, &x, &y);
             gtk.v3.gtk_window_get_size(win, &w, &h);
@@ -328,12 +354,14 @@ pub const Window = struct {
 
     pub fn setPosition(self: *Window, x: f64, y: f64) void {
         const win = self.gtkwindow orelse return;
-        if (!gtk.v4) gtk.v3.gtk_window_move(win, @intFromFloat(x), @intFromFloat(y));
+        if (gtk.v4) return widget_place.ask(self, win, .{ .points = .{ x, y } });
+        gtk.v3.gtk_window_move(win, @intFromFloat(x), @intFromFloat(y));
     }
 
     pub fn center(self: *Window) void {
         const win = self.gtkwindow orelse return;
-        if (!gtk.v4) gtk.v3.gtk_window_set_position(win, 1);
+        if (gtk.v4) return widget_place.ask(self, win, .centered);
+        gtk.v3.gtk_window_set_position(win, 1);
     }
 
     /// Every pixel is drawn here (`Options.render_scale` is the Mac's).
@@ -366,10 +394,36 @@ pub const Window = struct {
         window_widget.setClickThrough(self, on);
     }
 
-    /// Windows 11's materials are the DWM's; GTK has no counterpart, so this
-    /// is accepted and does nothing — the shape `Options.backdrop` has on
-    /// every platform but Windows.
-    pub fn setBackdrop(_: *Window, _: @import("../window_types.zig").Backdrop, _: @import("../window_types.zig").BackdropTint) void {}
+    /// GTK 4.24+ on Wayland can request blur via ext-background-effect-v1.
+    /// The compositor controls whether it is drawn.
+    pub fn supportsBackdrop(self: *const Window, b: window_types.Backdrop) bool {
+        return switch (b) {
+            .none => true,
+            .auto, .blur, .background_effect => self.blur_box != null and transparency.canBlur(),
+            else => false,
+        };
+    }
+
+    pub fn effectiveBackdrop(self: *const Window) window_types.Backdrop {
+        return self.backdrop;
+    }
+
+    pub fn setBackdrop(self: *Window, b: window_types.Backdrop, tint: window_types.BackdropTint) void {
+        const win = self.gtkwindow orelse return;
+        const on = b.isMaterial() and self.supportsBackdrop(b);
+        const tint_changed = on and self.backdrop_tint.opacity != tint.opacity;
+        self.backdrop_tint = tint;
+        if (on != self.backdrop.isMaterial()) {
+            self.backdrop = if (on) .background_effect else .none;
+            transparency.setBlur(win, on);
+            // Invalidate the cached snapshot even when the content hasn't changed.
+            if (self.blur_box) |box| gtk.api.gtk_widget_queue_draw(box);
+        } else if (!tint_changed) return;
+        if (self.surface) |s| {
+            s.updateBackground();
+            s.requestFrame();
+        }
+    }
 
     /// The window's opacity, 0 to 1; it shows where a compositor runs.
     pub fn setOpacity(self: *Window, opacity: f64) void {
@@ -407,6 +461,7 @@ pub const Window = struct {
 
     pub fn hide(self: *Window) void {
         const win = self.gtkwindow orelse return;
+        widget_place.keep(self);
         gtk.api.gtk_widget_set_visible(win, 0);
     }
 
@@ -428,6 +483,15 @@ pub const Window = struct {
     pub fn isFocused(self: *Window) bool {
         const win = self.gtkwindow orelse return false;
         return gtk.api.gtk_window_is_active(win) != 0;
+    }
+
+    /// GTK 3/4 share a chrome preference. Only force it when all windows agree.
+    pub fn setTheme(self: *Window, theme: ?ui.Theme) void {
+        if (@import("../ui/theme.zig").sameChoice(self.theme, theme)) return;
+        self.theme = theme;
+        if (self.surface) |s| s.theme_override = theme;
+        self.app.updateChrome();
+        self.redraw();
     }
 
     pub fn redraw(self: *Window) void {

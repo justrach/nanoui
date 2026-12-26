@@ -61,6 +61,8 @@ pub const IMR_COMPOSITIONWINDOW = 0x0001;
 pub const IMR_CANDIDATEWINDOW = 0x0002;
 
 pub extern "imm32" fn ImmGetContext(hwnd: w.HWND) callconv(.winapi) ?HIMC;
+extern "imm32" fn ImmAssociateContextEx(hwnd: w.HWND, himc: ?HIMC, flags: u32) callconv(.winapi) w.BOOL;
+extern "imm32" fn ImmNotifyIME(himc: HIMC, action: u32, index: u32, value: u32) callconv(.winapi) w.BOOL;
 pub extern "imm32" fn ImmReleaseContext(hwnd: w.HWND, himc: HIMC) callconv(.winapi) w.BOOL;
 pub extern "imm32" fn ImmGetCompositionStringW(himc: HIMC, index: u32, buf: ?*anyopaque, len: u32) callconv(.winapi) i32;
 pub extern "imm32" fn ImmSetCompositionWindow(himc: HIMC, form: *const COMPOSITIONFORM) callconv(.winapi) w.BOOL;
@@ -68,6 +70,7 @@ pub extern "imm32" fn ImmSetCandidateWindow(himc: HIMC, form: *const CANDIDATEFO
 
 /// What the input method remembers between messages.
 pub const State = struct {
+    password: bool = false,
     /// Between `WM_IME_STARTCOMPOSITION` and `WM_IME_ENDCOMPOSITION`.
     composing: bool = false,
     /// The focused field shows a composition (the IME's text is in it, marked).
@@ -275,9 +278,25 @@ pub fn follow(h: w.HWND, c: *ctx_mod.Context, scale: f32, s: *State) void {
 /// `CFS_FORCE_POSITION` (0x0020) lives here with the forms that use it.
 pub const CFS_FORCE_POSITION = 0x0020;
 
-/// `follow` only when the caret moved: a frame that did not move it has nothing
-/// to tell the IME.
-pub fn followIfMoved(h: w.HWND, c: *ctx_mod.Context, scale: f32, s: *State) void {
+/// A password field detaches this window's input context, as an `ES_PASSWORD`
+/// edit control does: no IME messages arrive until it is associated again.
+/// Only this window's: a context can be shared with other windows.
+pub fn afterFrame(h: w.HWND, c: *ctx_mod.Context, scale: f32, s: *State) void {
+    if (s.password != c.focused_password) {
+        s.password = c.focused_password;
+        if (s.password and (s.composing or s.marked)) {
+            s.composing = false;
+            s.marked = false;
+            if (ImmGetContext(h)) |im| {
+                defer _ = ImmReleaseContext(h, im);
+                _ = ImmNotifyIME(im, 0x15, 4, 0); // NI_COMPOSITIONSTR, CPS_CANCEL
+            }
+        }
+        const IACE_DEFAULT = 0x10;
+        _ = ImmAssociateContextEx(h, null, if (s.password) 0 else IACE_DEFAULT);
+        s.told_x = -1e9;
+    }
+    if (s.password) return;
     const f = c.focused_text orelse return;
     if (f.caret_rect.x == s.told_x and f.caret_rect.y == s.told_y) return;
     s.told_x = f.caret_rect.x;

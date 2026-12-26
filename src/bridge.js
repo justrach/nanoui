@@ -1,6 +1,30 @@
 /// The page runtime, injected at document start into every page's main frame.
 // It owns the wire protocol (see README): calls go out as JSON strings,
 // replies and events come back batched through __nanoui.receive([...]).
+
+// `requestIdleCallback`, where the engine has none: released WebKit (macOS, iOS
+// and Linux) leaves it off, and a page that calls it without looking throws. A
+// stopgap for this one API: a timer stands in for the idle period, so it doesn't
+// wait for one, and every call gets the 50 ms an idle period lasts at most. An
+// engine's own is left alone.
+(() => {
+  if (typeof window.requestIdleCallback === "function") return;
+  window.requestIdleCallback = (callback, options) => {
+    if (typeof callback !== "function") throw new TypeError("requestIdleCallback: the callback is not a function");
+    const timeout = options?.timeout;
+    const asked = performance.now();
+    return setTimeout(() => {
+      const start = performance.now();
+      callback({
+        // The page was busy for longer than the callback could wait.
+        didTimeout: timeout > 0 && start - asked >= timeout,
+        timeRemaining: () => Math.max(0, 50 - (performance.now() - start)),
+      });
+    }, 1);
+  };
+  window.cancelIdleCallback = (id) => clearTimeout(id);
+})();
+
 (() => {
   if (window.nanoui) return;
   // The same page on each webview: WKWebView on macOS, WebView2 on Windows,

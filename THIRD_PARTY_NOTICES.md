@@ -132,5 +132,7 @@ Dziedzic with Reserved Font Name "Lato", licensed under the SIL Open Font Licens
 
 ## DejaVu fonts
 
-The optional browser example fonts are DejaVu Sans Regular and Bold, version
-2.37. Their verbatim license is [DejaVu.txt](third_party/licenses/DejaVu.txt).
+An app that calls `nanoui.web.registerBundledFonts` or
+`nanoui.sdl.registerBundledFonts` ships DejaVu Sans Regular and Bold, version
+2.37, in its program, and this notice goes with it. Their verbatim license is
+[DejaVu.txt](third_party/licenses/DejaVu.txt).

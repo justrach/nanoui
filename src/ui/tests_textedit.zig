@@ -25,13 +25,14 @@ const Field = struct {
     buf: ui.TextBuffer = .{},
     other: ui.TextBuffer = .{},
     focus: ?bool = null,
+    password: bool = false,
     fn view(s: *Field, c: *ui.Context) void {
         ui.column(c, .{ .padding = .all(20), .gap = 12 });
         defer ui.end(c);
         _ = ui.textField(c, &s.other, .{ .placeholder = "Other" });
         if (s.focus) |all| c.focusNext(all);
         s.focus = null;
-        _ = ui.textField(c, &s.buf, .{ .placeholder = "Address", .width = .{ .px = 300 } });
+        _ = ui.textField(c, &s.buf, .{ .placeholder = "Address", .width = .{ .px = 300 }, .password = s.password });
     }
     fn deinit(s: *Field) void {
         s.buf.deinit();
@@ -42,6 +43,39 @@ const Field = struct {
 fn selected(t: *ui.Tester) []const u8 {
     const f = t.ctx.focused_text.?;
     return f.text[@min(f.caret, f.anchor)..@max(f.caret, f.anchor)];
+}
+
+test "password fields ignore IME drafts but keep direct text and selection" {
+    var s: Field = .{ .password = true };
+    defer s.deinit();
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Field.view), .{});
+    defer t.deinit();
+    s.buf.set("ab");
+    s.buf.focus();
+    s.buf.want_selection = .{ 1, 2 };
+    t.frame();
+    const draft: ui.TextOp = .{ .set_marked = .{ .text = "ni", .sel_start = 2, .sel_len = 0 } };
+    t.textOps(&.{draft});
+    try testing.expectEqualStrings("ab", s.buf.text());
+    try testing.expectEqualStrings("b", selected(&t));
+    try testing.expect(t.ctx.focused_text.?.marked == null);
+    t.typeText("é");
+    try testing.expectEqualStrings("aé", s.buf.text());
+    s.password = false;
+    t.frame();
+    t.textOps(&.{draft});
+    try testing.expect(t.ctx.focused_text.?.marked != null);
+    try testing.expectEqualStrings("aéni", s.buf.text());
+    // Becoming a password drops the draft rather than keeping it as text.
+    s.password = true;
+    t.frame();
+    try testing.expect(t.ctx.focused_text.?.marked == null);
+    try testing.expectEqualStrings("aé", s.buf.text());
+    s.password = false;
+    t.frame();
+    try testing.expect(t.ctx.focused_text.?.marked == null);
+    try testing.expectEqualStrings("aé", s.buf.text());
 }
 
 test "want_selection selects range" {
@@ -518,4 +552,5 @@ test {
     _ = @import("textedit.zig");
     _ = @import("scroll.zig");
     _ = @import("tests_textarea_followup.zig");
+    _ = @import("tests_text_focus.zig");
 }

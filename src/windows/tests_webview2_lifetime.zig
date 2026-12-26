@@ -10,6 +10,7 @@ const Window = window.Window;
 const App = @import("app.zig").App;
 const ipc = @import("../ipc.zig").ipc(Window, App);
 const wv = @import("webview2.zig");
+const dock = @import("../page_webview2_dock.zig");
 const w = @import("win32.zig");
 const Com = wv.Com;
 const HRESULT = wv.HRESULT;
@@ -68,6 +69,8 @@ const Fake = struct {
     view: ?*Com = null,
     registered: ?*Com = null,
     close_on_view: ?*App = null,
+    close_on_background: ?*App = null,
+    background: ?dock.Color = null,
     close_on_register: ?*App = null,
     caption_script: [512]u8 = undefined,
     caption_len: usize = 0,
@@ -132,6 +135,18 @@ const Fake = struct {
     }
     fn settings(_: *Com, out: *?*Com) callconv(.winapi) HRESULT {
         out.* = null;
+        return wv.S_OK;
+    }
+    fn controller2(c: *Com, iid: *const wv.Guid, out: *?*anyopaque) callconv(.winapi) HRESULT {
+        if (!std.meta.eql(dock.iid_controller2, iid.*)) return -1;
+        _ = c.addRef();
+        out.* = c;
+        return wv.S_OK;
+    }
+    fn setBackground(c: *Com, color: dock.Color) callconv(.winapi) HRESULT {
+        const f = self(c);
+        f.background = color;
+        if (f.close_on_background) |app| app.destroy();
         return wv.S_OK;
     }
     fn filter(_: *Com, _: [*:0]const u16, _: u32) callconv(.winapi) HRESULT {
@@ -225,6 +240,84 @@ test "WebView2: reentrant close while getting the controller's view stops setup"
     try testing.expectEqual(@as(usize, 1), ctl.closes);
     try testing.expectEqual(@as(u32, 1), ctl.refs);
     try testing.expectEqual(@as(u32, 1), view.refs);
+}
+
+test "Backdrop: WebView2 sets a transparent base on main and docked pages before showing them" {
+    var table = Fake.table();
+    table[0] = &Fake.controller2;
+    table[27] = &Fake.setBackground;
+    for ([_]bool{ false, true }) |docked| {
+        const host = try Host.init();
+        const p = try host.makePage(docked, null);
+        p.queue.options.transparent = true;
+        // A docked page lies over native UI, with a material or without.
+        if (!docked) host.win.backdrop = .mica;
+        const h = try p.makeHandler(handlers.CtlCreated);
+        defer h.release();
+        var view: Fake = .{};
+        // Close during the setter, before either kind of page can use a HWND.
+        var ctl: Fake = .{ .com = .{ .vtable = &table }, .view = &view.com, .close_on_background = host.app };
+        try testing.expectEqual(wv.S_OK, completion(h, 0, &ctl.com));
+        try testing.expectEqual(dock.Color{ .a = 0, .r = 0, .g = 0, .b = 0 }, ctl.background.?);
+        try testing.expectEqual(0, ctl.visible_calls);
+        try testing.expectEqual(1, ctl.refs);
+        try testing.expectEqual(1, view.refs);
+    }
+}
+
+test "Backdrop: a page that fills its window is see-through only over a material" {
+    const Theme = @import("../ui/theme.zig").Theme;
+    var table = Fake.table();
+    table[0] = &Fake.controller2;
+    table[27] = &Fake.setBackground;
+    const host = try Host.init();
+    const win = host.win;
+    const p = try host.makePage(false, null);
+    var ctl: Fake = .{ .com = .{ .vtable = &table } };
+    p.controller = &ctl.com;
+    _ = ctl.com.addRef();
+    defer testing.expectEqual(1, ctl.refs) catch @panic("the page kept its controller");
+    defer host.app.destroy();
+
+    // A page that isn't transparent keeps WebView2's own background.
+    win.setTheme(Theme.dark_theme);
+    try testing.expect(ctl.background == null);
+    p.queue.options.transparent = true;
+    var other = Theme.dark_theme;
+    other.background = .{ .r = 1, .g = 0, .b = 0.2 };
+    // As dark, and another colour: the page follows it.
+    win.setTheme(other);
+    const solid: dock.Color = .{ .a = 255, .r = 255, .g = 0, .b = 51 };
+    try testing.expectEqual(solid, ctl.background.?);
+
+    win.composition = true;
+    const clear: dock.Color = .{ .a = 0, .r = 0, .g = 0, .b = 0 };
+    for (0..2) |_| {
+        win.setBackdrop(.auto, .{});
+        try testing.expectEqual(if (@import("backdrop.zig").supported(.auto)) clear else solid, ctl.background.?);
+        // Another system's material is none here.
+        win.setBackdrop(.vibrancy, .{});
+        try testing.expectEqual(solid, ctl.background.?);
+    }
+}
+
+test "Backdrop: a window that closes while its page's background changes isn't used after it" {
+    var table = Fake.table();
+    table[0] = &Fake.controller2;
+    table[27] = &Fake.setBackground;
+    const host = try Host.init();
+    const win = host.win;
+    const p = try host.makePage(false, null);
+    p.queue.options.transparent = true;
+    win.composition = true;
+    win.backdrop = .mica;
+    var ctl: Fake = .{ .com = .{ .vtable = &table }, .close_on_background = host.app };
+    p.controller = &ctl.com;
+    _ = ctl.com.addRef();
+    // The testing allocator faults on a window read after it is freed.
+    win.setBackdrop(.none, .{});
+    try testing.expect(ctl.background != null);
+    try testing.expectEqual(1, ctl.refs);
 }
 
 test "WebView2: a registration completed after reentrant close is removed" {

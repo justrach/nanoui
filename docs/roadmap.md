@@ -1,11 +1,33 @@
 # nanoui Roadmap
 
-Baseline: **[`v0.16.0`](https://github.com/justrach/nanoui/releases/tag/v0.16.0)** (2026-12-18).
+Baseline: **[`v0.16.3`](https://github.com/justrach/nanoui/releases/tag/v0.16.3)** (2026-12-26).
 See [Benchmarks](benchmarks.md) for macOS, iOS, iPadOS, CPU-raster, and Linux numbers (measured on `v0.14.7`–`v0.14.8`), [CLI Reference](cli.md) for `nui` workflows, [docs/ios.md](ios.md) for iOS/iPadOS bundling, [docs/android.md](android.md) for Android details, and the [platform matrix](platform-matrix.md) for which host has each feature today.
 
 ---
 
 ## Shipped Recently
+
+### `v0.16.3` (2026-12-26)
+
+- **Text input:** filtered pastes and replacements keep all accepted text past 1,024 bytes. Input methods that finish composition with `unmark` now apply the filter once and preserve the selection. Thanks to [@mabrahamsen](https://github.com/mabrahamsen) for [#603](https://github.com/justrach/nanoui/pull/603) and [#605](https://github.com/justrach/nanoui/pull/605).
+- **Long edits:** typing no longer scans the paragraph for line boundaries. Multiline fields and text areas find the caret by binary search and draw only the visible rows. Short filtered compositions use stack storage.
+- **Linux and fonts:** GTK 4 releases OpenGL resources when a window closes. The built-in font matcher prefers normal-width faces and remembers widths in its on-disk index. Thanks to [@Zakkaus](https://github.com/Zakkaus) for [#600](https://github.com/justrach/nanoui/pull/600) and [#601](https://github.com/justrach/nanoui/pull/601).
+
+### `v0.16.2` (2026-12-24)
+
+- **Idle callbacks ([#591](https://github.com/justrach/nanoui/pull/591), [#596](https://github.com/justrach/nanoui/pull/596)):** pages in WebKit, which has no `requestIdleCallback`, get one, so a page that calls it no longer throws.
+- **macOS windows ([#596](https://github.com/justrach/nanoui/pull/596)):** `window.redrawFromAnyThread` draws, `window.after`'s timers end with their window, fonts from `ui.registerFont` and `ui.registerFontFace` show in windows, and a docked page can close while its download waits for a destination.
+- **macOS errors ([#596](https://github.com/justrach/nanoui/pull/596)):** a page hears the right error when its call fails, a page's download leaves no folder beside the file, and `app.io` gives a `nanoui.Init` app the errors it knows ([macos-runtime.md](macos-runtime.md)). Such an app needs its own `std.Options.logFn` if it sets `std_options_debug_threaded_io` to null itself.
+
+### `v0.16.1` (2026-12-23)
+
+- **Breaking: `Backdrop` has new cases.** A `switch` over every `Backdrop` must handle `auto`, `blur`, `vibrancy`, `liquid_glass` and `background_effect` too, or have an `else`. On Windows, `Backdrop.dwmSystemBackdropType` is now `nanoui.windows_backdrop.dwmSystemBackdropType`.
+- **Desktop backdrops ([#589](https://github.com/justrach/nanoui/pull/589), [#593](https://github.com/justrach/nanoui/pull/593)):** Mica and Acrylic on Windows 11, Vibrancy and Liquid Glass on macOS, background blur on Wayland (GTK 4.24), for native windows and transparent pages (`PageOptions.transparent`). `Window.setBackdrop` and `Window.setTheme` switch them live.
+- **Linux ([#585](https://github.com/justrach/nanoui/pull/585), [#586](https://github.com/justrach/nanoui/pull/586), [#573](https://github.com/justrach/nanoui/pull/573)):** overlay windows float where they are put without a window rule, `nanoui.sdl` shows one native view on devices without GTK ([sdl.md](sdl.md)), the shortcuts portal's dialog closes when the app quits, and the first log after GTK starts no longer crashes.
+- **Input ([#588](https://github.com/justrach/nanoui/pull/588), [#590](https://github.com/justrach/nanoui/pull/590), [#584](https://github.com/justrach/nanoui/pull/584)):** Apple Pencil force, tilt, samples, hover, double-tap and squeeze; input methods stay out of password fields; typing that moves the focus lands in one field only; macOS shortcuts match the digit printed on a key.
+- **Clipboard ([#567](https://github.com/justrach/nanoui/pull/567), [#593](https://github.com/justrach/nanoui/pull/593)):** images, files and change tracking on GTK and Windows. A copy on Windows waits for another program that has the clipboard open, where it was lost before.
+- **Apps and pages ([#569](https://github.com/justrach/nanoui/pull/569), [#571](https://github.com/justrach/nanoui/pull/571), [#579](https://github.com/justrach/nanoui/pull/579), [#583](https://github.com/justrach/nanoui/pull/583)):** `on_active` on Linux and Windows and `on_open_urls` on Linux, `Context.offerUndo` for a view's own steps, `loadPageRequest`'s headers kept out of cross-origin redirects, and a launch color for Android apps.
+- **Performance ([#572](https://github.com/justrach/nanoui/pull/572), [#575](https://github.com/justrach/nanoui/pull/575), [#576](https://github.com/justrach/nanoui/pull/576)):** no scene copied when a window has nothing to scroll, SVG scratch and CoreText lookups reused, and faster scripts and styles in nanobrowser.
 
 ### `v0.16.0` (2026-12-18)
 

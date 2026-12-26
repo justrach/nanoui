@@ -4,6 +4,7 @@
 //! spirit: one concern per file.
 const w = @import("win32.zig");
 const Window = @import("window.zig").Window;
+const page_edges = @import("page_edges.zig");
 // Only `src/windows/` reaches this file, so only the WebView2 page exists here.
 const Page = @import("../page_webview2.zig").Page;
 
@@ -37,6 +38,7 @@ pub fn dockPage(win: *Window, options: @import("../window_types.zig").PageOption
     const p = try Page.create(win, o);
     errdefer p.destroy();
     try win.docked.append(win.app.gpa, p);
+    page_edges.Edges.update(win);
     if (win.app.running) p.start();
     return p;
 }

@@ -352,9 +352,7 @@ pub fn interactImpl(c: *Context, index: u32, opts: InteractOptions) ctx_mod.Inte
 /// offered first: taken, it goes no further.
 fn keyActivate(c: *Context) bool {
     if (c.input.shortcut) |s| if (!s.cmd and !s.ctrl and !s.alt and (s.key == ctx_mod.Shortcut.enter or s.key == ' ')) {
-        c.input.shortcut = null;
-        c.shortcut_taken = true;
-        c.changed = true;
+        takeShortcut(c);
         return true;
     };
     if (c.input.cmd or c.input.ctrl or c.input.alt) return false;
@@ -371,10 +369,19 @@ pub fn shortcut(c: *Context, want_in: ctx_mod.Shortcut) bool {
     const want = want_in.native();
     const s = (c.input.shortcut orelse return false).native();
     if ((s.key != want.key and (s.digit == 0 or s.digit != want.key)) or s.cmd != want.cmd or s.ctrl != want.ctrl or s.alt != want.alt or s.shift != want.shift) return false;
+    takeShortcut(c);
+    return true;
+}
+
+/// The combination offered is taken, and goes no further. Nor does its key,
+/// which the web sends in the same frame: a field that the shortcut gives
+/// the focus must not read it.
+fn takeShortcut(c: *Context) void {
+    c.input.shortcut = null;
+    c.input.key = null;
+    c.input.chars = "";
     c.shortcut_taken = true;
     c.changed = true;
-    c.input.shortcut = null;
-    return true;
 }
 
 pub fn state(c: *Context, comptime T: type, key: []const u8) *T {
@@ -507,6 +514,7 @@ pub fn rebuild(c: *Context) void {
 pub fn finish(c: *Context) void {
     c.building = false;
     @import("undo_offer.zig").finishFrame(c);
+    if (c.focused_text) |f| c.focused_password = @import("text_services.zig").isPassword(f, c.focused_password);
     @import("access_document.zig").seal(c);
     if (c.focus != 0 and std.mem.indexOfScalar(u64, c.focusable_ids.items, c.focus) == null) c.focus = 0;
     c.focus_is_text = c.focus != 0 and c.focused_text != null;

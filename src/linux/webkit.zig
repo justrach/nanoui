@@ -65,6 +65,9 @@ pub const RequestApi = struct {
 
 /// WebKitGTK 6.0's own: the profile is a network session.
 pub const Api6 = struct {
+    // GdkRGBA uses four floats in GTK 4 and four doubles in GTK 3.
+    webkit_web_view_set_background_color: *const fn (view: Obj, rgba: *const [4]f32) callconv(.c) void,
+    webkit_web_view_get_background_color: *const fn (view: Obj, rgba: *[4]f32) callconv(.c) void,
     webkit_web_context_new: *const fn () callconv(.c) Obj,
     webkit_network_session_new: *const fn (data: Str, cache: Str) callconv(.c) Obj,
     webkit_network_session_new_ephemeral: *const fn () callconv(.c) ?Obj,
@@ -73,6 +76,8 @@ pub const Api6 = struct {
 /// WebKitGTK 4.x's own: the profile is a data manager, and script messages
 /// arrive wrapped.
 pub const Api4x = struct {
+    webkit_web_view_set_background_color: *const fn (view: Obj, rgba: *const [4]f64) callconv(.c) void,
+    webkit_web_view_get_background_color: *const fn (view: Obj, rgba: *[4]f64) callconv(.c) void,
     webkit_web_context_new_with_website_data_manager: *const fn (manager: Obj) callconv(.c) ?Obj,
     webkit_website_data_manager_get_type: *const fn () callconv(.c) usize,
     webkit_website_data_manager_new_ephemeral: *const fn () callconv(.c) ?Obj,
@@ -123,6 +128,7 @@ pub var six = false;
 /// 6.0 is here, and bubblewrap can't run for it (`sandboxFails`).
 pub var blocked = false;
 var state: enum { untried, loaded, missing } = .untried;
+var library: ?*anyopaque = null;
 var sandbox_fails: ?bool = null;
 
 const name6 = "libwebkitgtk-6.0.so.4";
@@ -206,6 +212,7 @@ pub fn load() bool {
         }
         if (!table(Api, lib, &api) or !table(Api6, lib, &v6)) return false;
         six = true;
+        library = lib;
         has_request_api = optionalTable(RequestApi, lib, &req_api);
         has_download_api = optionalTable(DownloadApi, lib, &dl_api) and optionalTable(DownloadSource6, lib, &dl6);
     } else {
@@ -213,11 +220,29 @@ pub fn load() bool {
             if (open(n)) |l| break l;
         } else return false;
         if (!table(Api, lib, &api) or !table(Api4x, lib, &v4x)) return false;
+        library = lib;
         has_request_api = optionalTable(RequestApi, lib, &req_api);
         has_download_api = optionalTable(DownloadApi, lib, &dl_api);
     }
     state = .loaded;
     return true;
+}
+
+/// Whether pages take `prefers-color-scheme` from GtkSettings' older dark
+/// preference: until 2.54, which reads GTK 4.20's color scheme instead.
+pub fn readsOldPreference() bool {
+    return state == .loaded and number("webkit_get_minor_version") < 54;
+}
+
+/// Whether pages read the color scheme and still wait for the older
+/// preference to change: 2.54.0 and 2.54.1.
+pub fn missesColorScheme() bool {
+    return state == .loaded and number("webkit_get_minor_version") == 54 and number("webkit_get_micro_version") < 2;
+}
+
+fn number(comptime name: [:0]const u8) c_uint {
+    const get: *const fn () callconv(.c) c_uint = @ptrCast(@alignCast(std.c.dlsym(library, name) orelse return 0));
+    return get();
 }
 
 fn optionalTable(comptime T: type, lib: *anyopaque, out: *T) bool {

@@ -66,6 +66,30 @@ test "a window's client area is the size that was asked, borderless or not" {
     }
 }
 
+test "a window with a material under its own title bar has the client size that was asked" {
+    const app = try makeApp(testing.allocator);
+    defer app.destroy();
+    var p: Page = .{};
+    const win = try app.newWindow(.{
+        .width = 320,
+        .height = 240,
+        .visible = false,
+        .title_bar = .hidden,
+        .composition_ready = true,
+        .content = .{ .view = .init(&p, Page.view) },
+    });
+    const h = win.hwnd orelse return error.SkipZigTest;
+    // Twice: a size kept and asked for again must not grow.
+    for (0..2) |_| {
+        var r: w.RECT = .{};
+        _ = w.GetClientRect(h, &r);
+        const s = win.dpiScale();
+        try testing.expectEqual(@as(i32, @intFromFloat(320 * s)), r.right);
+        try testing.expectEqual(@as(i32, @intFromFloat(240 * s)), r.bottom);
+        win.setSize(@as(f64, @floatFromInt(r.right)) / s, @as(f64, @floatFromInt(r.bottom)) / s);
+    }
+}
+
 test "setSize keeps SWP_NOACTIVATE and preserves foreground activation" {
     const gpa = testing.allocator;
     const app = try makeApp(gpa);

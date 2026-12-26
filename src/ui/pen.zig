@@ -1,8 +1,9 @@
 //! A pen on a tablet or a pen display: what the pointer's latest event said
 //! about the pen beyond its position (`Input.pen`). The hosts read their
-//! own tablet fields (AppKit's `NSEvent`, Windows' `POINTER_PEN_INFO`, the
-//! browser's `PointerEvent`) and convert them here, so every platform
-//! reports the same units: the W3C Pointer Events conventions.
+//! own tablet fields (AppKit's `NSEvent`, Windows' `POINTER_PEN_INFO`,
+//! UIKit's `UITouch` for an Apple Pencil) and convert them here, so every
+//! platform reports the same units: the W3C Pointer Events conventions. A
+//! browser's `PointerEvent` converts too, but the web host reads no pen yet.
 const std = @import("std");
 
 pub const Pen = struct {
@@ -24,6 +25,10 @@ pub const Pen = struct {
     barrel2: bool = false,
     /// The tip (or the eraser) touches the surface.
     contact: bool = false,
+    /// How far above the surface a hovering pen is, 0..1 of the height it
+    /// is sensed from (an Apple Pencil's hover); 0 in contact, or where
+    /// the host doesn't say.
+    distance: f32 = 0,
 };
 
 /// AppKit scales tilt to -1..1 over the pen's range; a Wacom pen leans
@@ -96,6 +101,37 @@ pub fn fromWeb(pressure: f32, tangential: f32, tilt_x: f32, tilt_y: f32, twist: 
     };
 }
 
+/// From an Apple Pencil's `UITouch` (or a hover's
+/// `UIHoverGestureRecognizer`): `force` over `maximumPossibleForce`,
+/// `altitudeAngle` (radians, 0 flat on the glass, pi/2 upright),
+/// `azimuthAngleInView:` (radians, the way the pen's top points, from the
+/// view's +x toward its +y, down the screen), `rollAngle` (radians, the
+/// Pencil Pro's barrel roll, 0 elsewhere) and `zOffset` (0..1, hovering).
+pub fn fromUIKit(force: f64, max_force: f64, altitude: f64, azimuth: f64, roll: f64, contact: bool, z_offset: f64) Pen {
+    const tilt = tiltOf(altitude, azimuth);
+    const pressure: f32 = if (!contact) 0 else if (max_force > 0 and std.math.isFinite(force)) @floatCast(force / max_force) else 0.5;
+    return .{
+        .pressure = unit(pressure),
+        .tilt_x = tilt[0],
+        .tilt_y = tilt[1],
+        .twist = degrees(@floatCast(std.math.radiansToDegrees(roll))),
+        .contact = contact,
+        .distance = if (contact) 0 else unit(@floatCast(z_offset)),
+    };
+}
+
+/// Pointer Events' tilt (degrees, x then y) from a pen's altitude and
+/// azimuth, as the W3C converts them: upright is no tilt, flat on the glass
+/// is 90 degrees toward where it points.
+pub fn tiltOf(altitude: f64, azimuth: f64) [2]f32 {
+    if (!std.math.isFinite(altitude) or !std.math.isFinite(azimuth)) return .{ 0, 0 };
+    const alt = std.math.clamp(altitude, 0, std.math.pi / 2.0);
+    const t = @tan(alt);
+    const x = std.math.radiansToDegrees(std.math.atan2(@cos(azimuth), t));
+    const y = std.math.radiansToDegrees(std.math.atan2(@sin(azimuth), t));
+    return .{ @floatCast(std.math.clamp(x, -90, 90)), @floatCast(std.math.clamp(y, -90, 90)) };
+}
+
 fn unit(v: f32) f32 {
     return clampNaN(v, 0, 1);
 }
@@ -148,4 +184,38 @@ test "browser pens pass through, the eraser counting as contact" {
     try testing.expect(fromWeb(0.1, 0, 0, 0, 0, web_tip | web_barrel).barrel);
     try testing.expectEqual(@as(f32, 0), fromWeb(std.math.nan(f32), 0, 0, 0, 720, 0).pressure);
     try testing.expectEqual(@as(f32, 0), fromWeb(0, 0, 0, 0, 720, 0).twist);
+}
+
+test "Apple Pencils scale force and turn altitude and azimuth into tilt" {
+    const pi = std.math.pi;
+    const upright = fromUIKit(2, 4, pi / 2.0, 0, 0, true, 0.7);
+    try testing.expectEqual(@as(f32, 0.5), upright.pressure);
+    try testing.expectApproxEqAbs(@as(f32, 0), upright.tilt_x, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 0), upright.tilt_y, 1e-3);
+    try testing.expect(upright.contact and !upright.eraser);
+    try testing.expectEqual(@as(f32, 0), upright.distance);
+    // Leaning 45 degrees, its top toward the right: tilt x alone.
+    const right = fromUIKit(1, 4, pi / 4.0, 0, pi / 2.0, true, 0);
+    try testing.expectApproxEqAbs(@as(f32, 45), right.tilt_x, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 0), right.tilt_y, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 90), right.twist, 1e-3);
+    // Its top toward the user (down the screen): tilt y.
+    const near = fromUIKit(1, 4, pi / 4.0, pi / 2.0, 0, true, 0);
+    try testing.expectApproxEqAbs(@as(f32, 0), near.tilt_x, 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 45), near.tilt_y, 1e-3);
+    // Flat on the glass, pointing up and left.
+    const flat = tiltOf(0, 5 * pi / 4.0);
+    try testing.expectApproxEqAbs(@as(f32, -90), flat[0], 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, -90), flat[1], 1e-3);
+}
+
+test "a hovering Apple Pencil presses nothing and says how high it is" {
+    const h = fromUIKit(3, 4, 1, 1, -std.math.pi / 2.0, false, 2);
+    try testing.expectEqual(@as(f32, 0), h.pressure);
+    try testing.expectEqual(@as(f32, 1), h.distance);
+    try testing.expectApproxEqAbs(@as(f32, 270), h.twist, 1e-3);
+    try testing.expect(!h.contact);
+    // No force sensor: a press reads half, as Pointer Events have it.
+    try testing.expectEqual(@as(f32, 0.5), fromUIKit(0, 0, 1, 0, 0, true, 0).pressure);
+    try testing.expectEqual(@as(f32, 0), fromUIKit(std.math.nan(f64), 4, std.math.nan(f64), 0, 0, true, 0).tilt_x);
 }

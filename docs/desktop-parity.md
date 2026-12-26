@@ -183,6 +183,20 @@ Automation on the window's UI thread (`UseComThreading | ServerSideProvider`):
   disabled or element-not-available statuses if the element is disabled,
   removed, or its window has closed.
 
+## Linux renderers
+
+Native views use OpenGL by default. Set `NANOUI_RENDERER=cpu` to draw
+them on the CPU. GTK 4 also chooses a process-wide renderer for compositing.
+
+When a native view starts GTK 4, nanoui defaults to `GSK_RENDERER=gl` and
+`GDK_DISABLE=vulkan` for OpenGL, or `cairo` and `gl,vulkan` for CPU rendering.
+From GTK 4.14 until 4.20, GTK's current OpenGL renderer is named `ngl`, so
+nanoui asks for that; before 4.14 it leaves OpenGL to GTK.
+Setting `GSK_RENDERER` before launch skips both process-wide defaults.
+An existing `GDK_DISABLE` is always preserved. Neither default is passed on to
+the programs that `shell.openUrl` and `shell.openPath` start.
+When a WebView starts GTK, nanoui leaves the choice to GTK.
+
 ## Widget-style windows on Linux
 
 An overlay (a voice assistant's bubble, a clean feed on a second display)
@@ -198,6 +212,28 @@ last later, as on the Mac.
 | `all_spaces` | sticky, `_NET_WM_DESKTOP` all (GTK) | the same (nanoui) | layer surface only |
 | `skip_taskbar` | skip-taskbar, skip-pager (GTK) | the same (nanoui) | not possible |
 | `decorations = false` | Motif hints (GTK) | Motif hints (GTK) | no client-side frame |
+| floats under a tiling manager | utility window, but where windows only stack (GTK) | the same (nanoui) | layer surface only |
+| `x`, `y`, `setPosition`, `center`, `frame` | GTK | nanoui | `x` and `y`, for a layer surface only |
+
+The whole recipe, which needs no rule in the user's configuration:
+
+```zig
+_ = try app.newWindow(.{
+    .width = 240,
+    .height = 100,
+    .x = 40,
+    .y = 40,
+    .decorations = false,
+    .always_on_top = true,
+    .all_spaces = true, // On Wayland: what makes it a layer surface.
+    .skip_taskbar = true, // On X11: what lets a tiling manager float it.
+    .content = .{ .view = view },
+});
+```
+
+Where the Wayland column says "layer surface only" and there is none, an
+app whose first window is such an overlay runs on XWayland instead, and has
+the X11 columns (below, with what "first" takes).
 
 - **Click-through** is an empty input region, which X11 (the Shape
   extension) and Wayland both honor. It is set again after GTK's own
@@ -217,16 +253,48 @@ last later, as on the Mac.
   was hidden and shown at once (Openbox) can clear what was written for
   the new show. So when the manager writes the window's `WM_STATE` (it has
   taken the window on), nanoui asks once more by the EWMH client messages,
-  under GTK 3 and 4. A change while the window is shown is a client
-  message only; the manager owns the state then. One race is left: a
+  under GTK 3 and 4. (At most three times while it is shown: JWM writes
+  `WM_STATE` again at each request.) A change while the window is shown is
+  a client message only; the manager owns the state then. One race is left: a
   window hidden while the manager is still taking it on from the last
   show, and shown again at once, could still come back without a state
   under Openbox in our runs (Awesome kept it); one hidden after it
   settled did not.
+- **Tiling managers** place and frame every ordinary window. An
+  undecorated `always_on_top`, `skip_taskbar` window says it is a utility
+  window (`_NET_WM_WINDOW_TYPE`), which i3, Awesome and Sway (for an
+  XWayland window) float; bspwm floats no utility window but does float a
+  dialog, so under GTK 4 that is the second type listed. (GTK 3 lists only
+  the first: bspwm floats its overlays unless they have a minimum size, and
+  would center a dialog wherever it asked to be.) Managers keep utility windows
+  out of the task list and Alt-Tab, so a window that didn't ask for
+  `skip_taskbar` stays an ordinary one. A manager reads the type as it
+  shows the window: one changed by `setAlwaysOnTop` while shown counts from
+  the next show. A manager that only stacks windows, by its own name
+  (`widget_model.stacks`: Mutter, GNOME Shell, KWin, Xfwm4, Openbox and
+  others), has no need of it and the window stays an ordinary one there:
+  Mutter and Openbox refuse a utility window the full screen, and Mutter
+  won't maximize one. Tilers that float it do take it full screen. An
+  extension that tiles under such a manager (Pop Shell or Forge in GNOME
+  Shell, Krohnkite in KWin) may tile the overlay as any other window.
+- **Where it is.** GTK 4 has no call to place a window or to say where it
+  is, so for these windows nanoui does it on X11 (`src/linux/widget_place.zig`),
+  as GTK 3 does: at `x`, `y`, or in the middle of the monitor the pointer
+  is on. A manager places a window as it takes it on, so it is moved again
+  then; after that it stays where the user puts it, and comes back there
+  after `hide` and `show`, or onto the nearest monitor if that one is gone.
+  (Hidden while it is full screen, it comes back in the screen's corner.)
+  `frame` gives the place, also hidden and in `on_close`: the corner of the
+  manager's frame, where there is one, or the window's own under a manager
+  that takes `setPosition` for that (i3, seen where a rule gives overlays a
+  border), so what `frame` said can be passed back.
+  Only without decorations: GTK 4 draws a decorated window's shadow inside
+  it, and its place is the manager's.
 - **Window managers decide.** These are requests, and no manager is
   obliged to honor them. Under Awesome and Openbox (tested on Xvfb, GTK 3
-  and 4) a window is kept above, on every desktop and out of the task list,
-  shown and shown again. A tiling manager may still draw its own border
+  and 4), and under GTK 4 also Mutter, KWin, Xfwm4, Marco, Metacity,
+  Fluxbox, IceWM and JWM, a window is kept above, on every desktop and out
+  of the task list, shown and shown again. A tiling manager may still draw its own border
   around a window that asked for no decorations (Awesome's comes from its
   theme, whatever the Motif hints say), and may tile it: a fixed-size
   window (`resizable = false`) floats in Awesome by default, and a rule in
@@ -242,6 +310,29 @@ last later, as on the Mac.
   layer, at `x`, `y` from the output's top left when both are given,
   centered otherwise, taking no keyboard when it ignores the mouse) where
   GTK 4, gtk4-layer-shell and the compositor's layer-shell protocol are
-  there (`Options.layer_shell` for anything else). GNOME's compositor has
-  no layer-shell protocol; there, and on GTK 3, the window stays ordinary
-  and a warning says what was left to the compositor.
+  there (`Options.layer_shell` for anything else). `skip_taskbar` alone
+  changes nothing there.
+- **Wayland without layer surfaces.** GNOME's compositor has no layer-shell
+  protocol, GTK 3 can't use it, and gtk4-layer-shell isn't installed
+  everywhere (Ubuntu 24.04 has no package of it; 26.04 has). When the app's
+  first window is such an overlay, nanoui asks the compositor for the
+  protocol before it starts GTK (`src/linux/layer_probe.zig`), and without
+  it starts GTK on XWayland, where the overlay is above other windows, on
+  every workspace and out of the task list. Sway floats an XWayland overlay
+  but centers it, whatever its `x` and `y`, and keeps it on one workspace.
+- **First means before GTK starts**, for GTK picks Wayland or X11 once, for
+  the whole app. A window of any other kind starts it, and so do a dialog,
+  the clipboard, `nanoui.isDark` and `App.run`; an app that lives in the
+  tray and shows its overlay later makes it before `run` with
+  `visible = false`. Every window of that app is then an XWayland one:
+  under fractional scaling the compositor scales it. An overlay made too
+  late is an ordinary window on Wayland, and a warning says what was left
+  to the compositor. So it is where the environment has decided:
+  `GDK_BACKEND`, set by the user or the app (`GDK_BACKEND=wayland` keeps
+  the app on Wayland), or `WAYLAND_SOCKET`, a connection handed over.
+- **A layer surface needs gtk4-layer-shell ahead of GTK**, which nanoui sees
+  to as it makes the first window. Something else may have loaded GTK by
+  then: a page's WebKitGTK, an `App.after` or an fd watch. Then the overlay
+  runs on XWayland even where there are layer surfaces. `App.wantLayerShell`,
+  called before a timer or a watch, keeps the order; a page's overlay needs
+  the library preloaded (`LD_PRELOAD=libgtk4-layer-shell.so.0`).

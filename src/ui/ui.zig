@@ -325,6 +325,12 @@ pub const MouseButton = @import("input.zig").Button;
 pub const ScrollPhase = @import("input.zig").ScrollPhase;
 /// A pen's pressure, tilt and buttons (`Input.pen`, `pen.zig`).
 pub const Pen = @import("pen.zig").Pen;
+/// A pen's samples between frames, its predicted points and an Apple
+/// Pencil's gestures (`Input.pen_samples`, `pen_samples.zig`).
+pub const PenSample = @import("pen_samples.zig").Sample;
+pub const PenGesture = @import("pen_samples.zig").Gesture;
+pub const PenAction = @import("pen_samples.zig").Action;
+pub const penDraws = @import("pen_samples.zig").draws;
 /// Offscreen pixels a CPU window reuses (`canvas.zig`).
 pub const PixelCanvas = @import("canvas.zig").Canvas;
 /// CPU raster (Linux/Windows). `raster.shapes.shadow_samples` is 8 to match Metal.
@@ -451,6 +457,7 @@ test {
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");
     _ = @import("tests_canvas.zig");
+    _ = @import("tests_pen.zig");
     _ = @import("triangulate.zig");
     _ = @import("tests_motion_more.zig");
     _ = @import("tests_roll.zig");
@@ -485,6 +492,7 @@ test {
     _ = @import("tt/tests.zig");
     _ = @import("tt/tests_collection.zig");
     _ = @import("tt/tests_decode.zig");
+    _ = @import("tt/tests_width.zig");
     _ = @import("tt/brotli.zig");
     _ = @import("font_registry.zig");
     _ = @import("tests_text_family.zig");
@@ -550,6 +558,7 @@ test {
 
 test {
     _ = @import("swipe.zig");
+    _ = @import("pen_samples.zig");
     _ = @import("scroll_x.zig");
     _ = @import("tests_widget_a11y.zig");
     _ = @import("tests_public_api.zig");

@@ -57,10 +57,13 @@ pub const PageOptions = struct {
     /// instead of filling the window's content; the app places it with
     /// `Page.setFrame`. For `Window.dockPage` in a native-UI window.
     parent: ?*anyopaque = null,
-    /// No background of its own: what is under the page (a docked page's
-    /// native UI) shows where the page draws nothing. WebView2's default
-    /// background alpha 0 (Windows); on macOS the app turns WKWebView's
-    /// `drawsBackground` off itself.
+    /// Let the window material or underlying view show through unpainted
+    /// areas. The page's own CSS backgrounds still apply. WebKitGTK 2.40+
+    /// and WebView2 Controller2 (SDK 1.0.774.44+) support this. macOS 10.14+
+    /// uses WKWebViewConfiguration's private KVC key `drawsBackground` when
+    /// available. Otherwise the page keeps its default background. On Windows
+    /// a page that fills a window without a material has the theme's
+    /// background behind it.
     transparent: bool = false,
     /// Called with the platform's webview configuration (macOS: the
     /// WKWebViewConfiguration) before the webview is made: preferences,
@@ -255,59 +258,73 @@ pub const TitleBar = enum {
     popover,
 };
 
-/// A material the system draws behind the window's client area, as Windows
-/// 11's Settings does. Only Windows draws these; the field is accepted
-/// everywhere and does nothing elsewhere, so a shared window description
-/// compiles on every platform.
+/// System material behind the window content. Use `.auto` or `.blur` for
+/// cross-platform windows. Platform-specific options resolve to `.none`
+/// on other platforms.
 ///
-/// What each is, as Windows names them:
+/// `Window.supportsBackdrop()` checks support before fallback.
+/// `Window.effectiveBackdrop()` returns the selected material after fallback.
+/// System settings can still suppress the effect.
 ///
-/// - `mica`: the desktop wallpaper, blurred and tinted by the theme. The
-///   default look of a Windows 11 window, and the cheapest — the system
-///   redraws it only when the wallpaper or the theme changes.
-/// - `acrylic`: what is *behind* the window, blurred and tinted, updated as
-///   that content moves. Translucent and the most expensive: it samples the
-///   desktop under the window on every frame.
-/// - `mica_alt`: Mica with the wallpaper's hue over the whole surface
-///   instead of only the title bar — Windows 11's "Tabbed" backdrop, for a
-///   window whose top band is its own tab strip.
-/// - `tabbed`: Windows 11's name for the same thing as `mica_alt`; both are
-///   `DWMWA_SYSTEMBACKDROP_TYPE = 4`, and either name may be used.
+/// macOS versions below describe AppKit support. Native Metal windows also
+/// require macOS 14+ for `CAMetalDisplayLink`.
 pub const Backdrop = enum {
+    /// Disable the material and restore the window's background and transparency.
     none,
+
+    // Cross-platform
+
+    /// Use the platform's preferred material.
+    /// - Windows 11+ uses `.mica`.
+    /// - macOS 26+ uses `.liquid_glass`. Earlier versions use `.vibrancy` from 10.14.
+    /// - Linux uses `.background_effect` on Wayland with GTK 4.24+.
+    auto,
+    /// Request a blurred background.
+    /// - Windows 11 22H2+ uses `.acrylic`. Version 21H2 falls back to `.mica`.
+    /// - macOS 10.14+ uses `.vibrancy`, even when Liquid Glass is available.
+    /// - Linux uses `.background_effect` on Wayland with GTK 4.24+.
+    blur,
+
+    // Windows
+
+    /// Tint the desktop wallpaper to match the theme. Windows 11 21H2+ (build 22000).
     mica,
+    /// Blur the content behind the window. Windows 11 22H2+ (build 22621).
+    /// Falls back to `.mica` on 21H2.
     acrylic,
+    /// Apply a stronger wallpaper tint for tabbed windows. Windows 11 22H2+
+    /// (build 22621). Falls back to `.mica` on 21H2.
     mica_alt,
+    /// Alias for `.mica_alt` on Windows 11 22H2+. Same fallback on 21H2.
     tabbed,
 
-    /// This backdrop's value for Windows' own `DWMWA_SYSTEMBACKDROP_TYPE`,
-    /// or null for `none`.
-    pub fn dwmSystemBackdropType(b: Backdrop) ?u32 {
-        return switch (b) {
-            .none => null,
-            .mica => 2, // DWMSBT_MAINWINDOW
-            .acrylic => 3, // DWMSBT_TRANSIENTWINDOW
-            .mica_alt, .tabbed => 4, // DWMSBT_TABBEDWINDOW
-        };
-    }
+    // macOS
 
-    /// Whether the system draws a material at all.
+    /// Blur the background with `NSVisualEffectView` and its
+    /// `underWindowBackground` material. macOS 10.14+.
+    vibrancy,
+    /// Use regular Liquid Glass on macOS 26+. Falls back to `.vibrancy`
+    /// on earlier versions that support it.
+    liquid_glass,
+
+    // Linux
+
+    /// Ask the Wayland compositor to blur the background. Requires GTK 4.24+
+    /// and `ext-background-effect-v1`. The compositor controls the strength
+    /// and may disable blur.
+    background_effect,
+
+    /// Whether this names a material. Use Window.supportsBackdrop for availability.
     pub fn isMaterial(b: Backdrop) bool {
         return b != .none;
     }
 };
 
-/// What a backdrop lets through of the window's own background. Windows 11's
-/// `DWMWA_SYSTEMBACKDROP_TYPE` has no tint of its own — the material takes its
-/// colour from the theme and the wallpaper, and there is no API to change that
-/// from a Win32 app (the WinUI `MicaController`'s `TintColor` needs the Windows
-/// App SDK). So the adjustable part is the view's own layer: how much of its
-/// background covers the material.
+/// How much of a native view's default theme background covers the system
+/// material. An explicit root background or a page supplies its own tint.
 pub const BackdropTint = struct {
-    /// How much of the window's own background shows over the material: 0
-    /// lets the material through everywhere, 1 draws the view's background
-    /// as it would without one. Between the two the view's background is
-    /// drawn at this alpha, so a card can sit on Mica without hiding it.
+    /// 0 lets the material through, 1 covers it. Text and controls keep
+    /// their own opacity.
     opacity: f32 = 0,
 };
 
@@ -444,22 +461,13 @@ pub fn Options(comptime Window: type) type {
         /// At 0 the window is invisible, which is a way to fade one out
         /// (`setOpacity`) but not a way to hide it — use `show`/`hide`.
         opacity: f64 = 1,
-        /// A material the system draws behind the client area (Windows 11's
-        /// Mica, Acrylic and Tabbed backdrops). `.none` is an ordinary opaque
-        /// window. Only Windows draws one; elsewhere this changes nothing,
-        /// and the window stays opaque.
-        ///
-        /// A material needs the client area to be transparent, so the system
-        /// can draw through it: the window then presents with premultiplied
-        /// alpha rather than as an opaque frame. That is the same thing
-        /// `transparent` asks for, but reached differently — a backdrop window
-        /// keeps its decorations, where `transparent` needs them off.
-        /// `backdrop_tint` then says how much of the view's own background
-        /// shows over it.
+        /// A desktop material behind the client area. The view lets it
+        /// through without requiring `transparent` or removing decorations.
+        /// A page must also opt in with `PageOptions.transparent`.
         backdrop: Backdrop = .none,
         /// How the backdrop is tinted; ignored without one.
         backdrop_tint: BackdropTint = .{},
-        /// Present through DirectComposition from the start, whether or not a
+        /// Windows: present through DirectComposition from the start, whether or not a
         /// material is set yet.
         ///
         /// A window's presentation cannot change after creation, so a window
@@ -480,9 +488,10 @@ pub fn Options(comptime Window: type) type {
         /// with nothing square behind its corners). For a borderless window
         /// (`decorations = false`); ignored on one with a frame. Windows:
         /// per-pixel alpha (`UpdateLayeredWindow`, the CPU renderer), and
-        /// clicks on what isn't drawn fall through. Linux (GTK 3): an RGBA
-        /// window where a compositor runs; where none does, the window is
-        /// cut to what is more than half opaque. Elsewhere it changes nothing.
+        /// clicks on what isn't drawn fall through. Linux uses a transparent
+        /// window background on GTK 4 and an RGBA visual on GTK 3. Without
+        /// a compositor GTK 3 cuts the window to what is more than half
+        /// opaque. This option alone never requests a system material.
         transparent: bool = false,
         /// Keeps the window out of the taskbar and out of Alt-Tab
         /// (`WS_EX_TOOLWINDOW` on Windows; the skip-taskbar and skip-pager
@@ -500,7 +509,9 @@ pub fn Options(comptime Window: type) type {
         /// the display itself. `Window.setRenderScale` changes it later;
         /// other systems draw every pixel.
         render_scale: f32 = 1,
-        /// Native UI's colors, fixed; the system's light or dark when null.
+        /// Window appearance and native UI colors. A fixed theme takes precedence
+        /// over the view's theme_chosen. Null lets the view or system choose.
+        /// Window.setTheme changes this later. Pages keep their own CSS.
         theme: ?ui.Theme = null,
         /// Where the window opens, in screen points from the primary screen's
         /// top left; centered when null.
@@ -515,7 +526,8 @@ pub fn Options(comptime Window: type) type {
         /// above state on X11 (GTK 3's, or nanoui's under GTK 4). Wayland
         /// lets no window ask; an undecorated one that also wants
         /// `all_spaces` is a layer surface there instead, where
-        /// gtk4-layer-shell and the compositor allow (docs/desktop-parity.md).
+        /// gtk4-layer-shell and the compositor allow, and otherwise, made
+        /// before GTK starts, puts the app on XWayland (docs/desktop-parity.md).
         always_on_top: bool = false,
         /// Its stacking level (`Window.setLevel`), over `always_on_top`
         /// and `floating`. macOS.

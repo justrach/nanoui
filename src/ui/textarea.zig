@@ -182,9 +182,10 @@ fn pointInSelection(c: *Context, s: []const u8, style: types.TextStyle, lines: [
 
 /// Fills bytes [lo, hi) line by line inside the scrolling box (`layout.zig` applies `-scroll_y`).
 fn spanRects(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, lh: f32, scroll: f32, view_h: f32, color: types.Color, under: bool) void {
-    for (lines, 0..) |l, i| {
+    const first = lines_mod.firstVisible(lines.len, lh, scroll);
+    for (lines[first..], first..) |l, i| {
         const y = @as(f32, @floatFromInt(i)) * lh;
-        if (y + lh < scroll or y > scroll + view_h) continue;
+        if (y > scroll + view_h) break;
         if (hi <= l.start or lo > l.end or (lo == l.end and hi > lo and i + 1 < lines.len and lines[i + 1].start == l.end)) continue;
         const x0 = caretX(c, s, style, l, @max(lo, l.start));
         // Past the end of the line: its newline is selected too.
@@ -223,14 +224,17 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     }
     var result: tf.Result = .{ .focused = it.focused };
     // Asked for the keys (`TextBuffer.focus`), as a text field is.
+    const given_focus = buffer.want_focus and !it.focused;
     if (buffer.want_focus) {
         buffer.want_focus = false;
         c.focus = it.id;
+        it.focused = true;
         result.focused = true;
         c.changed = true;
     }
     const repositioned = buffer.want_caret != null or buffer.want_selection != null;
     const e = textedit.editState(c, it.id, buffer) orelse return result;
+    if (given_focus) e.unfocus();
     if (repositioned) resetNavigation(e);
     if (c.scroll.get(it.id)) |v| e.scroll_y = v;
     const was_focused = e.had_focus;
@@ -252,6 +256,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
         }
     }
     if (it.focused) {
+        c.input.takeKeys(it.id);
         const prev_caret = e.caret;
         const prev_wrap_end = e.wrap_end;
         if ((c.input.pressed and c.input.button == .left and !c.input.ctrl and it.hovered) or ((e.selecting or e.drag_text.dragging) and c.input.down)) resetNavigation(e);
@@ -381,13 +386,7 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
             e.marked = null;
             drag.cancel(e);
         }
-    } else {
-        e.marked = null;
-        e.selecting = false;
-        e.had_focus = false;
-        drag.cancel(e);
-        resetNavigation(e);
-    }
+    } else e.unfocus();
 
     const focused = it.focused and c.focus == it.id;
     result.focused = focused;
@@ -421,11 +420,13 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
     if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, view_h, opts.selection_color orelse th.accent.alpha(0.28), false);
+    const first = lines_mod.firstVisible(lines.len, lh, e.scroll_y);
     if (s.len == 0) {
         _ = c.leaf(.{ .absolute = true }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = th.muted } }, null);
-    } else for (lines, 0..) |l, n| {
+    } else for (lines[first..], first..) |l, n| {
         const y = @as(f32, @floatFromInt(n)) * lh;
-        if (y + lh < e.scroll_y or y > e.scroll_y + view_h or l.end == l.start) continue;
+        if (y > e.scroll_y + view_h) break;
+        if (l.end == l.start) continue;
         _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = opts.color orelse th.text } }, null);
         if (focused) for (miss) |r| {
             if (r.end <= l.start or r.start >= l.end) continue;

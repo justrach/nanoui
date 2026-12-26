@@ -20,6 +20,7 @@ const ui = @import("../ui/ui.zig");
 const next_frame = @import("../ui/next_frame.zig");
 const Window = @import("window.zig").Window;
 const touch = @import("touch.zig");
+const pencil = @import("pencil.zig");
 const keys = @import("keys.zig");
 const selecting = @import("selecting.zig");
 const handles = @import("../ui/handles.zig");
@@ -69,6 +70,8 @@ pub const Surface = struct {
     insets: types.Edges = .{},
     keyboard: f32 = 0,
     touch: touch.State = .{},
+    /// The Pencil's hover recognizer and double-tap/squeeze interaction.
+    pencil: pencil.Attached = .{},
     selecting: selecting.State = .{},
     keys: keys.State,
     /// The Siri Remote's presses and swipes (tvOS).
@@ -116,7 +119,8 @@ pub const Surface = struct {
         const view_class = objc.defineClass(.{
             .name = "NanoUIView",
             .superclass = "UIView",
-            .methods = &(view_methods ++ (if (tv.enabled) tv.view_methods else touch.methods ++ map.view_methods ++ selecting.view_methods) ++ keys.view_methods ++ ios_access.view_methods),
+            .protocols = if (tv.enabled) &.{} else &.{"UIPencilInteractionDelegate"},
+            .methods = &(view_methods ++ (if (tv.enabled) tv.view_methods else touch.methods ++ pencil.methods ++ map.view_methods ++ selecting.view_methods) ++ keys.view_methods ++ ios_access.view_methods),
         });
         const uiview = objc.msg(objc.Object, objc.msg(objc.Object, view_class, "alloc", .{}), "initWithFrame:", .{objc.CGRect{}});
         self.* = .{
@@ -140,7 +144,10 @@ pub const Surface = struct {
         const layer = objc.msg(objc.Object, uiview, "layer", .{});
         objc.msg(void, layer, "addSublayer:", .{renderer.layer});
         keys.attach(self);
-        if (!tv.enabled) self.hinge = fold.attach(self);
+        if (!tv.enabled) {
+            self.hinge = fold.attach(self);
+            self.pencil = pencil.attach(self);
+        }
 
         const link = objc.retain(objc.msg(objc.Object, objc.class("CADisplayLink"), "displayLinkWithTarget:selector:", .{ uiview, objc.sel("displayLinkFired:") }));
         objc.msg(void, link, "setPaused:", .{objc.YES});
@@ -160,6 +167,7 @@ pub const Surface = struct {
         tv.release(self);
         if (self.hinge) |h| fold.detach(self, h);
         self.hinge = null;
+        pencil.detach(self, &self.pencil);
         if (self.display_link) |link| {
             // The link retains its target, the view: break the cycle.
             objc.msg(void, link, "invalidate", .{});

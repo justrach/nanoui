@@ -89,6 +89,7 @@ fn setMouse(s: *Surface, event: objc.Object) void {
     s.ctx.input.mouse = s.toView(p);
     setMods(&s.ctx.input, objc.msg(objc.NSUInteger, event, "modifierFlags", .{}));
     surface_pen.read(&s.ctx.input, event);
+    surface_pen.sample(&s.ctx.input, event);
 }
 
 fn hitTest(obj: objc.Object, _: objc.SEL, point: objc.CGPoint) callconv(.c) ?objc.Object {
@@ -475,7 +476,7 @@ pub fn attachBackdrop(self: *Surface, stage_view: objc.Object) void {
     objc.msg(void, host, "setAutoresizingMask:", .{@as(objc.NSUInteger, 2 | 16)});
     objc.msg(void, self.nsview, "retain", .{});
     defer objc.msg(void, self.nsview, "release", .{});
-    objc.msg(void, self.window.nswindow, "setContentView:", .{host});
+    @import("../backdrop_mac.zig").setContent(self.window, host);
     objc.msg(void, stage_view, "setFrame:", .{b});
     objc.msg(void, stage_view, "setAutoresizingMask:", .{@as(objc.NSUInteger, 2 | 16)});
     objc.msg(void, self.nsview, "setFrame:", .{b});

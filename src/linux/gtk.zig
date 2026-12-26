@@ -3,6 +3,7 @@
 //! libraries at build time, so Linux builds come from any machine. Each
 //! function is looked up by its name from the field of the same name.
 const std = @import("std");
+const load_order = @import("load_order.zig");
 
 pub const Widget = anyopaque;
 pub const Event = anyopaque;
@@ -57,6 +58,8 @@ pub const Api = struct {
     g_signal_handler_disconnect: *const fn (instance: *anyopaque, id: c_ulong) callconv(.c) void,
     g_memory_input_stream_new_from_data: *const fn (data: [*]const u8, len: isize, destroy: ?*anyopaque) callconv(.c) *anyopaque,
     g_slist_free: *const fn (list: ?*anyopaque) callconv(.c) void,
+    // GDK's, before GTK starts: the backends it may use, the first first.
+    gdk_set_allowed_backends: *const fn (backends: [*:0]const u8) callconv(.c) void,
     // GTK, the same in 3 and 4.
     gtk_settings_reset_property: *const fn (*anyopaque, [*:0]const u8) callconv(.c) void,
     gtk_settings_get_default: *const fn () callconv(.c) ?*anyopaque,
@@ -99,6 +102,8 @@ pub const Api = struct {
     gtk_widget_remove_tick_callback: *const fn (w: *Widget, id: c_uint) callconv(.c) void,
     gtk_drawing_area_new: *const fn () callconv(.c) *Widget,
     gtk_im_multicontext_new: *const fn () callconv(.c) *anyopaque,
+    gtk_im_multicontext_get_context_id: *const fn (im: *anyopaque) callconv(.c) ?[*:0]const u8,
+    gtk_im_context_simple_new: *const fn () callconv(.c) *anyopaque,
     gtk_im_context_reset: *const fn (im: *anyopaque) callconv(.c) void,
     gtk_im_context_focus_in: *const fn (im: *anyopaque) callconv(.c) void,
     gtk_im_context_focus_out: *const fn (im: *anyopaque) callconv(.c) void,
@@ -152,6 +157,7 @@ pub const Api3 = struct {
     gtk_window_set_position: *const fn (w: *Widget, pos: c_int) callconv(.c) void,
     gdk_window_begin_move_drag_for_device: *const fn (window: *anyopaque, device: *anyopaque, button: c_int, root_x: c_int, root_y: c_int, time: u32) callconv(.c) void,
     gtk_window_set_keep_above: *const fn (w: *Widget, on: c_int) callconv(.c) void,
+    gtk_window_set_type_hint: *const fn (w: *Widget, hint: c_int) callconv(.c) void,
     gtk_window_set_skip_taskbar_hint: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_set_skip_pager_hint: *const fn (w: *Widget, on: c_int) callconv(.c) void,
     gtk_window_get_skip_taskbar_hint: *const fn (w: *Widget) callconv(.c) c_int,
@@ -212,6 +218,7 @@ pub const Api3 = struct {
 /// signals, a draw function, and a clipboard and dialogs that answer later.
 pub const Api4 = struct {
     gtk_init_check: *const fn () callconv(.c) c_int,
+    gtk_check_version: *const fn (major: c_uint, minor: c_uint, micro: c_uint) callconv(.c) ?[*:0]const u8,
     gtk_window_new: *const fn () callconv(.c) *Widget,
     gtk_window_get_toplevels: *const fn () callconv(.c) *anyopaque,
     gtk_window_set_child: *const fn (w: *Widget, child: ?*Widget) callconv(.c) void,
@@ -280,9 +287,30 @@ var layer_shell_state: enum { unknown, loaded, missing } = .unknown;
 var layer_shell_lib: ?*anyopaque = null;
 var layer_shell_lib_tried = false;
 
+const layer_shell_name = "libgtk4-layer-shell.so.0";
+
 /// Set before GTK is first loaded, by a window that asks for one: whether
 /// gtk4-layer-shell should be loaded ahead of GTK 4.
 pub var wants_layer_shell = false;
+
+/// GTK's calls to libwayland go through gtk4-layer-shell, so a layer surface
+/// can be had: it was preloaded (`LD_PRELOAD`), linked or opened by the app,
+/// or nanoui loaded it ahead of GTK 4. Not when something had loaded GTK 4
+/// first: a page's WebKitGTK, or a timer or a watch set before the first
+/// window.
+pub var layer_shell_ahead = false;
+
+/// Whether the process finds gtk4-layer-shell's own function where it looks
+/// for libwayland's: only then is its shim called. That both are loaded says
+/// nothing: the library brings libwayland along, and one loaded for itself
+/// alone (Mesa's EGL loads it) is in nobody else's way.
+fn shimFirst(shim: *anyopaque) bool {
+    const name = "wl_proxy_marshal_array_flags";
+    const wayland = std.c.dlopen("libwayland-client.so.0", .{ .LAZY = true, .NOLOAD = true }) orelse return false;
+    defer _ = std.c.dlclose(wayland);
+    const found = std.c.dlsym(null, name) orelse return false; // RTLD_DEFAULT
+    return found == std.c.dlsym(shim, name) and found != std.c.dlsym(wayland, name);
+}
 
 /// The gtk4-layer-shell handle. Loaded into the global scope *before* GTK 4
 /// where a layer surface is wanted, and that order is the whole point:
@@ -294,7 +322,7 @@ pub var wants_layer_shell = false;
 fn layerShellLib() ?*anyopaque {
     if (!layer_shell_lib_tried) {
         layer_shell_lib_tried = true;
-        const libs = [_][*:0]const u8{ "libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so" };
+        const libs = [_][*:0]const u8{ layer_shell_name, "libgtk4-layer-shell.so.1", "libgtk4-layer-shell.so" };
         layer_shell_lib = for (libs) |name| {
             if (std.c.dlopen(name, .{ .LAZY = true, .GLOBAL = true })) |h| break h;
         } else null;
@@ -312,6 +340,10 @@ pub fn loadLayerShell() bool {
     };
     return layer_shell_state == .loaded;
 }
+
+// GdkWindowTypeHint's (GTK 3).
+pub const type_hint_normal = 0;
+pub const type_hint_utility = 5;
 
 // gtk4-layer-shell's enums.
 pub const layer_background = 0;
@@ -379,6 +411,11 @@ pub fn ready() bool {
     return display.?;
 }
 
+/// GTK has been started, or has failed to: its backend is chosen.
+pub fn started() bool {
+    return display != null;
+}
+
 /// Loads GTK and what it links (GDK, GLib, cairo): GTK 4 where it's
 /// installed, else GTK 3 (`wantsThree`, `force3`); false when neither is.
 /// Enough for GLib's timers and watches: `ready` starts it for windows.
@@ -387,7 +424,12 @@ pub fn load() bool {
     protectStartupEnvp();
     if (!wantsThree() and !force3) {
         // Ahead of GTK 4, when a layer surface is coming: see `layerShellLib`.
-        if (wants_layer_shell) _ = layerShellLib();
+        // One that is here already (preloaded, or the app's) is only made
+        // global, before GTK is.
+        const in_time = load_order.inTime(layer_shell_name, "libgtk-4.so.1");
+        if (wants_layer_shell or load_order.isLoaded(layer_shell_name)) if (layerShellLib()) |shim| {
+            layer_shell_ahead = in_time and shimFirst(shim);
+        };
         if (std.c.dlopen("libgtk-4.so.1", .{ .LAZY = true, .GLOBAL = true })) |lib| {
             if (table(Api, lib, &api) and table(Api4, lib, &v4api)) {
                 v4 = true;
@@ -450,11 +492,50 @@ pub fn connect(instance: *anyopaque, signal: [*:0]const u8, handler: Callback, d
     _ = api.g_signal_connect_data(instance, signal, handler, data, null, 0);
 }
 
-/// Calls `handler` with `data` when GtkSettings' appearance changes: the dark
-/// preference, or the theme name. Returns the handlers, for disconnecting.
-pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [2]c_ulong {
+pub const ThemePreference = struct {
+    name: [*:0]const u8,
+    signal: [*:0]const u8,
+    dark: c_int,
+    light: c_int,
+
+    pub fn value(self: ThemePreference, dark: bool) c_int {
+        return if (dark) self.dark else self.light;
+    }
+};
+
+fn preference(comptime name: [:0]const u8, dark: c_int, light: c_int) ThemePreference {
+    return .{ .name = name, .signal = "notify::" ++ name, .dark = dark, .light = light };
+}
+
+/// The boolean GTK has always had. GTK 4.20 has `color_scheme` too, and keeps
+/// this one apart from it: named themes follow this one until GTK 4.24, and
+/// so does a page's `prefers-color-scheme` until WebKitGTK 2.54.
+pub const prefer_dark = preference("gtk-application-prefer-dark-theme", 1, 0);
+/// GTK 4.20's GtkInterfaceColorScheme: 0 unsupported, 1 default, 2 dark,
+/// 3 light.
+pub const color_scheme = preference("gtk-interface-color-scheme", 2, 3);
+
+/// Whether the GTK that is loaded is GTK 4 and at least 4.`minor`.
+pub fn atLeast4(minor: c_uint) bool {
+    return v4 and v4api.gtk_check_version(4, minor, 0) == null;
+}
+
+pub fn hasColorScheme() bool {
+    return atLeast4(20);
+}
+
+/// The preference GTK's own widgets follow.
+pub fn themePreference() ThemePreference {
+    return if (hasColorScheme()) color_scheme else prefer_dark;
+}
+
+/// Calls `handler` with `data` when GtkSettings' appearance changes: a dark
+/// preference, or the theme name. Returns the handlers, for disconnecting (0
+/// for a preference this GTK doesn't have).
+pub fn watchAppearance(settings: *anyopaque, handler: Callback, data: ?*anyopaque) [3]c_ulong {
     return .{
-        api.g_signal_connect_data(settings, "notify::gtk-application-prefer-dark-theme", handler, data, null, 0),
+        api.g_signal_connect_data(settings, prefer_dark.signal, handler, data, null, 0),
+        if (hasColorScheme()) api.g_signal_connect_data(settings, color_scheme.signal, handler, data, null, 0) else 0,
         api.g_signal_connect_data(settings, "notify::gtk-theme-name", handler, data, null, 0),
     };
 }

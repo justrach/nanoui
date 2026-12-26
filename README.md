@@ -57,6 +57,7 @@ git clone --recursive https://github.com/justrach/nanoui
 cd nanoui
 zig build run-gallery    # the native UI tour
 zig build run-frameless  # choose a title bar and window buttons in the running example
+zig build run-backdrop   # compare system materials and tint in native UI and a transparent webview
 zig build run-hello      # the webview example
 zig build test           # unit and widget tests
 ```
@@ -350,6 +351,9 @@ nanoui loads what each platform has instead of linking it, so every platform
 builds from any machine (iOS from a Mac with Xcode, for its SDK; Android with
 Android's SDK and NDK). On a Mac, `zig build -Dtarget=x86_64-linux-gnu` or
 `-Dtarget=x86_64-windows-gnu` makes a Linux or Windows binary.
+To cross-compile for macOS with a local SDK, run
+`zig build backdrop -Dtarget=aarch64-macos -Dmacos-sdk=/path/to/MacOSX.sdk`.
+Omit `-Dmacos-sdk` to use the SDK selected by Xcode.
 
 | | macOS | iOS | Android | Linux | Windows |
 |---|---|---|---|---|---|
@@ -368,7 +372,7 @@ Android's SDK and NDK). On a Mac, `zig build -Dtarget=x86_64-linux-gnu` or
 
 The CPU renderer matches the Metal one pixel for pixel, and a test compares
 them; others compare the OpenGL renderer with the CPU one, with OpenGL 3.3
-and with OpenGL ES 3, in a context without a window. On Linux, OpenGL is
+and with OpenGL ES 3, in a context without a window. On Linux, [OpenGL](docs/desktop-parity.md#linux-renderers) is
 required for native UI: when GTK cannot create a context, the window closes
 instead of falling back to the CPU. `NANOUI_RENDERER=cpu` asks for the CPU
 renderer explicitly (a shaped window uses it too, to read its shape).
@@ -386,7 +390,8 @@ placed by its anchors — through gtk4-layer-shell, installed separately,
 which nanoui loads ahead of GTK 4 so the library's libwayland shim is the
 one the symbol lookups find (`Options.layer_shell`, `src/linux/gtk.zig`).
 Overlays (`always_on_top`, `all_spaces`, `ignores_mouse`) work on X11 under
-GTK 3 and 4, and on Wayland as far as the compositor allows: [desktop-parity.md](docs/desktop-parity.md#widget-style-windows-on-linux).
+GTK 3 and 4. On Wayland they are layer surfaces where there are such, else the
+app runs on XWayland if its first window is one: [desktop-parity.md](docs/desktop-parity.md#widget-style-windows-on-linux).
 On Windows, frames reach the screen through a Direct3D 11 device (hardware, else WARP)
 and a flip-sequential swap chain, so resizing stays smooth and content
 stays anchored (`src/windows/d3d.zig`).
@@ -477,6 +482,14 @@ zig build run-gallery -Dtarget=aarch64-linux-android   # installed and run there
 
 What you need, an app's build.zig, and what isn't there yet:
 [docs/android.md](docs/android.md).
+
+### SDL 2
+
+For Linux devices that have SDL 2 and OpenGL ES 3 but no GTK (set-top
+boxes, kiosks), `nanoui.sdl` shows one view in an SDL window: OpenGL ES 3
+or the CPU, a transparent window, a remote's D-pad moving the focus, and
+on X11 and Wayland a loop that sleeps until an event or a wake. Not an
+`App` host: the app owns `main` (`zig build sdl-osd`, [docs/sdl.md](docs/sdl.md)).
 
 ## Apps
 

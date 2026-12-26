@@ -35,11 +35,74 @@ var scheme_cache: Scheme = .unset;
 var settings_dark: ?bool = null;
 var watchers: ?*Watch = null;
 
-const dark_property = "gtk-application-prefer-dark-theme";
 var chrome_apps: ?*Chrome = null;
-var unforced_preference: ?bool = null;
-var chrome_watch: c_ulong = 0;
 var writing_chrome = false;
+
+/// One GtkSettings preference that the apps' common theme overrides.
+const Override = struct {
+    pref: gtk.ThemePreference,
+    /// The exact value it had, including GTK 4.20's default and unsupported.
+    unforced: ?c_int = null,
+    /// Whether that was an application's own value, to be written back. GTK
+    /// gives the desktop's again by itself, as it is by then.
+    own: bool = true,
+    watch: c_ulong = 0,
+
+    fn read(self: Override, settings: *anyopaque) c_int {
+        var value: c_int = 0;
+        gtk.api.g_object_get(settings, self.pref.name, &value, @as(?*anyopaque, null));
+        return value;
+    }
+
+    /// What it says without nanoui's own override.
+    fn chosen(self: Override, settings: *anyopaque) c_int {
+        return self.unforced orelse self.read(settings);
+    }
+
+    fn write(self: Override, settings: *anyopaque, value: c_int) void {
+        if (self.read(settings) != value) gtk.api.g_object_set(settings, self.pref.name, value, @as(?*anyopaque, null));
+    }
+
+    fn save(self: *Override, settings: *anyopaque) void {
+        if (self.unforced != null) return;
+        const value = self.read(settings);
+        // An override also stops GTK from following the desktop, and only a
+        // reset tells whose value it is. The desktop has none for the older one.
+        if (self == color_scheme) {
+            gtk.api.gtk_settings_reset_property(settings, self.pref.name);
+            self.own = self.read(settings) != value;
+            // Ours from here, the same value too: GTK would otherwise go on
+            // following the desktop, and each change look like the app's own.
+            gtk.api.g_object_set(settings, self.pref.name, value, @as(?*anyopaque, null));
+        }
+        self.unforced = value;
+        self.watch = gtk.api.g_signal_connect_data(settings, self.pref.signal, @ptrCast(&onChromePreferenceChanged), null, null, 0);
+    }
+
+    fn restore(self: *Override, settings: *anyopaque) void {
+        const previous = self.unforced orelse return;
+        gtk.api.g_signal_handler_disconnect(settings, self.watch);
+        self.watch = 0;
+        self.unforced = null;
+        // Our override first: GTK follows the desktop again from here.
+        gtk.api.gtk_settings_reset_property(settings, self.pref.name);
+        if (self.own) self.write(settings, previous);
+        self.own = true;
+    }
+};
+
+/// The older one first: from GTK 4.24 a write to it writes the scheme too.
+var overrides = [_]Override{ .{ .pref = gtk.prefer_dark }, .{ .pref = gtk.color_scheme } };
+const old_preference = &overrides[0];
+const color_scheme = &overrides[1];
+
+/// The preferences a fixed theme has to reach here. GTK 4.24 warns about the
+/// older one, so there it is written only for a page that still reads it.
+fn overridden() []Override {
+    const first: usize = if (!gtk.atLeast4(24) or @import("webkit.zig").readsOldPreference()) 0 else 1;
+    const end: usize = if (gtk.hasColorScheme()) 2 else 1;
+    return overrides[first..end];
+}
 
 /// One app's vote for the process-wide GtkSettings preference.
 pub const Chrome = struct {
@@ -80,47 +143,39 @@ fn commonChrome() ?bool {
 }
 
 fn applyChrome(forced: ?bool) void {
-    if (forced == null and unforced_preference == null) return;
+    if (forced == null and old_preference.unforced == null and color_scheme.unforced == null) return;
     if (!gtk.ready()) return;
     const settings = gtk.api.gtk_settings_get_default() orelse return;
-    const current = gtkPreference(settings);
     writing_chrome = true;
     defer writing_chrome = false;
     if (forced) |next| {
-        if (unforced_preference == null) {
-            unforced_preference = current;
-            chrome_watch = gtk.api.g_signal_connect_data(settings, "notify::" ++ dark_property, @ptrCast(&onChromePreferenceChanged), null, null, 0);
-        } else if (next == current) return;
-        gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(next)), @as(?*anyopaque, null));
+        // Know what both said before writing either.
+        for (overridden()) |*o| o.save(settings);
+        for (overridden()) |*o| o.write(settings, o.pref.value(next));
     } else {
-        const previous = unforced_preference orelse return;
-        gtk.api.g_signal_handler_disconnect(settings, chrome_watch);
-        chrome_watch = 0;
-        unforced_preference = null;
         settings_dark = null;
-        // Remove our override first. GTK exposes the resolved value, so
-        // preserve a prior caller preference if reset changed what we saved.
-        gtk.api.gtk_settings_reset_property(settings, dark_property);
-        if (gtkPreference(settings) != previous)
-            gtk.api.g_object_set(settings, dark_property, @as(c_int, @intFromBool(previous)), @as(?*anyopaque, null));
+        for (&overrides) |*o| o.restore(settings);
     }
+    // Once both are final: some pages read the one and listen for the other.
+    if (gtk.hasColorScheme() and @import("webkit.zig").missesColorScheme()) gtk.api.g_object_notify(settings, gtk.prefer_dark.name);
 }
 
 fn onChromePreferenceChanged(settings: *anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
     if (writing_chrome) return;
     const forced = commonChrome() orelse return;
-    const current = gtkPreference(settings);
-    // GTK may deliver another notification for the write inside this handler.
-    if (current == forced) return;
-    unforced_preference = current;
+    var changed = false;
+    for (&overrides) |*o| {
+        if (o.unforced == null) continue;
+        const current = o.read(settings);
+        // GTK may deliver another notification for the write inside this handler.
+        if (current == o.pref.value(forced)) continue;
+        o.unforced = current;
+        o.own = true;
+        changed = true;
+    }
+    if (!changed) return;
     settings_dark = null;
     applyChrome(forced);
-}
-
-fn gtkPreference(settings: *anyopaque) bool {
-    var prefer: c_int = 0;
-    gtk.api.g_object_get(settings, dark_property, &prefer, @as(?*anyopaque, null));
-    return prefer != 0;
 }
 
 /// Whether the desktop asks for dark colors: `gtk_theme` (`GTK_THEME`), where
@@ -150,8 +205,14 @@ fn readSettings() bool {
     settings_reads += 1;
     if (!gtk.ready()) return false;
     const settings = gtk.api.gtk_settings_get_default() orelse return false;
-    const prefer = unforced_preference orelse gtkPreference(settings);
-    if (prefer) return true;
+    if (gtk.hasColorScheme()) {
+        const scheme = color_scheme.chosen(settings);
+        if (scheme == gtk.color_scheme.dark) return true;
+        if (scheme == gtk.color_scheme.light) return false;
+    }
+    // Without a scheme, the older preference (an app's `settings.ini`). Its
+    // false still allows an explicitly dark theme name.
+    if (old_preference.chosen(settings) == gtk.prefer_dark.dark) return true;
     var name: ?[*:0]u8 = null;
     gtk.api.g_object_get(settings, "gtk-theme-name", &name, @as(?*anyopaque, null));
     defer if (name) |n| gtk.api.g_free(n);
@@ -186,6 +247,173 @@ test "GtkSettings are read once and kept" {
     settings_dark = null;
     _ = dark(null);
     try std.testing.expectEqual(before + 2, settings_reads);
+}
+
+/// Puts both preferences back as a test found them.
+const Found = struct {
+    settings: *anyopaque,
+    values: [2]c_int,
+
+    fn read() !Found {
+        if (!gtk.ready() or !gtk.hasColorScheme()) return error.SkipZigTest;
+        const settings = gtk.api.gtk_settings_get_default() orelse return error.SkipZigTest;
+        return .{ .settings = settings, .values = .{ old_preference.read(settings), color_scheme.read(settings) } };
+    }
+
+    fn set(self: Found, old: c_int, scheme: c_int) void {
+        // In this order: from GTK 4.24 the older one writes the scheme.
+        old_preference.write(self.settings, old);
+        color_scheme.write(self.settings, scheme);
+    }
+
+    fn restore(self: Found) void {
+        for (overrides) |o| gtk.api.gtk_settings_reset_property(self.settings, o.pref.name);
+        self.set(self.values[0], self.values[1]);
+        settings_dark = null;
+    }
+};
+
+test "GtkSettings restores both neutral color schemes after light and dark overrides" {
+    const found = try Found.read();
+    defer found.restore();
+    var chrome: Chrome = .{};
+    defer chrome.update(false, null);
+    for ([_]c_int{ 0, 1 }) |neutral| for ([_]c_int{ 0, 1 }) |old| {
+        found.set(old, neutral);
+        for ([_]bool{ true, false }) |forced| {
+            chrome.update(true, forced);
+            try std.testing.expectEqual(gtk.color_scheme.value(forced), color_scheme.read(found.settings));
+            // Named themes and older pages follow this one: `overridden`.
+            if (!gtk.atLeast4(24)) try std.testing.expectEqual(gtk.prefer_dark.value(forced), old_preference.read(found.settings));
+        }
+        chrome.update(true, null);
+        try std.testing.expectEqual(neutral, color_scheme.read(found.settings));
+        try std.testing.expectEqual(old, old_preference.read(found.settings));
+    };
+}
+
+/// A desktop with a color scheme, as GTK follows one: until an application
+/// writes the property, and again once it is reset.
+const Desktop = struct {
+    var scheme: c_int = 0;
+    /// An application's, since the reset.
+    var writes: usize = 0;
+    var reset: *const fn (*anyopaque, [*:0]const u8) callconv(.c) void = undefined;
+    var watch: c_ulong = 0;
+
+    fn start(settings: *anyopaque) void {
+        reset = gtk.api.gtk_settings_reset_property;
+        gtk.api.gtk_settings_reset_property = resetProperty;
+        watch = gtk.api.g_signal_connect_data(settings, gtk.color_scheme.signal, @ptrCast(&written), null, null, 0);
+    }
+
+    fn stop(settings: *anyopaque) void {
+        gtk.api.g_signal_handler_disconnect(settings, watch);
+        gtk.api.gtk_settings_reset_property = reset;
+    }
+
+    fn written(_: *anyopaque, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+        writes += 1;
+    }
+
+    fn resetProperty(settings: *anyopaque, name: [*:0]const u8) callconv(.c) void {
+        reset(settings, name);
+        if (std.mem.orderZ(u8, name, gtk.color_scheme.name) != .eq) return;
+        color_scheme.write(settings, scheme);
+        writes = 0;
+    }
+
+    fn change(settings: *anyopaque, to: c_int) void {
+        scheme = to;
+        if (writes != 0 or color_scheme.read(settings) == to) return;
+        color_scheme.write(settings, to);
+        writes -= 1;
+    }
+};
+
+test "the desktop's color scheme counts again once a fixed theme is lifted" {
+    const found = try Found.read();
+    defer found.restore();
+    Desktop.start(found.settings);
+    defer Desktop.stop(found.settings);
+    var chrome: Chrome = .{};
+    defer chrome.update(false, null);
+    const light = gtk.color_scheme.light;
+    const dark_scheme = gtk.color_scheme.dark;
+    // As dark as the desktop when it was fixed, and not; the desktop changed
+    // since, or changed and is back.
+    for ([_]bool{ true, false }) |forced| for ([_][]const c_int{ &.{light}, &.{ light, dark_scheme } }) |changes| {
+        Desktop.scheme = dark_scheme;
+        Desktop.resetProperty(found.settings, gtk.color_scheme.name);
+        chrome.update(true, forced);
+        for (changes) |to| {
+            Desktop.change(found.settings, to);
+            try std.testing.expectEqual(gtk.color_scheme.value(forced), color_scheme.read(found.settings));
+        }
+        chrome.update(true, null);
+        try std.testing.expectEqual(changes[changes.len - 1], color_scheme.read(found.settings));
+        for ([_]c_int{ light, dark_scheme }) |to| {
+            Desktop.change(found.settings, to);
+            try std.testing.expectEqual(to, color_scheme.read(found.settings));
+        }
+    };
+    // An application's own value comes back instead.
+    color_scheme.write(found.settings, 1);
+    chrome.update(true, false);
+    Desktop.change(found.settings, light);
+    chrome.update(true, null);
+    try std.testing.expectEqual(1, color_scheme.read(found.settings));
+}
+
+test "an embedder's older preference is kept while a fixed theme covers it" {
+    const found = try Found.read();
+    if (gtk.atLeast4(24)) return error.SkipZigTest;
+    defer found.restore();
+    found.set(0, 1);
+    var chrome: Chrome = .{};
+    defer chrome.update(false, null);
+    chrome.update(true, false);
+    gtk.api.g_object_set(found.settings, gtk.prefer_dark.name, @as(c_int, 1), @as(?*anyopaque, null));
+    try std.testing.expectEqual(@as(c_int, 0), old_preference.read(found.settings));
+    try std.testing.expectEqual(gtk.color_scheme.light, color_scheme.read(found.settings));
+    chrome.update(true, null);
+    try std.testing.expectEqual(@as(c_int, 1), old_preference.read(found.settings));
+    try std.testing.expectEqual(@as(c_int, 1), color_scheme.read(found.settings));
+}
+
+test "the older dark preference counts where GTK has no color scheme to give" {
+    const found = try Found.read();
+    defer found.restore();
+    for ([_]c_int{ 0, 1 }) |neutral| {
+        found.set(1, neutral);
+        try std.testing.expect(readSettings());
+    }
+    // A scheme that says light or dark has the last word.
+    found.set(1, gtk.color_scheme.light);
+    try std.testing.expect(!readSettings());
+    found.set(0, gtk.color_scheme.dark);
+    try std.testing.expect(readSettings());
+}
+
+test "a watch hears of the older dark preference, and of the color scheme" {
+    const found = try Found.read();
+    defer found.restore();
+    found.set(0, 1);
+    var hits: usize = 0;
+    const cb = struct {
+        fn hit(ctx: ?*anyopaque) void {
+            const p: *usize = @ptrCast(@alignCast(ctx.?));
+            p.* += 1;
+        }
+    }.hit;
+    var w: Watch = .{};
+    w.start(&hits, cb);
+    defer w.stop();
+    color_scheme.write(found.settings, gtk.color_scheme.dark);
+    try std.testing.expect(hits > 0);
+    hits = 0;
+    old_preference.write(found.settings, 1);
+    try std.testing.expect(hits > 0);
 }
 
 test "GTK_THEME overrides the desktop" {
@@ -242,7 +470,7 @@ pub const Watch = struct {
     notify: *const fn (?*anyopaque) void = noop,
     ctx: ?*anyopaque = null,
     settings: ?*anyopaque = null,
-    settings_handlers: [2]c_ulong = .{ 0, 0 },
+    settings_handlers: [3]c_ulong = @splat(0),
     next: ?*Watch = null,
 
     fn noop(_: ?*anyopaque) void {}

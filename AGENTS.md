@@ -76,6 +76,8 @@ src/nanoui.zig        the public API
 src/objc.zig          Objective-C runtime, runtime classes, blocks, libdispatch
 src/app.zig           lifecycle, activation (regular, or accessory: a menu bar app), menu bar, trays, services, client generation
 src/app_launch.zig    AppKit's launch, finished once: by App.run, or first by a dialog shown before it
+src/rt.zig            the macOS runtime library's exports: an app has nanoui's code twice (docs/macos-runtime.md);
+                      rt_state.zig: globals both copies share
 src/dev.zig           --nanoui-* flags: generate, snapshot, script, eval, hidden
 src/app_extras.zig    the About panel's options, recent documents, presentation options
 src/screens.zig       the Mac's screens: ids, frames, scales, names (App.screens)
@@ -91,7 +93,7 @@ src/tests_page.zig    the page's platform-free parts, tested
 src/ipc.zig           bound services, calls, typed events, page messages
 src/page_ipc.zig      who in a page may call the app's services (PageOptions.ipc_policy)
 src/tsgen.zig         comptime TypeScript declarations and JS client
-src/bridge.js         the page runtime (window.nanoui)
+src/bridge.js         the page runtime (window.nanoui), and requestIdleCallback where the engine has none
 src/menu.zig          menus from templates: roles, accelerators, checkboxes
 src/tray.zig          status bar icons (Windows: windows/tray.zig, the notification area;
                       windows/tray_model.zig, its menu model, tested everywhere)
@@ -149,7 +151,10 @@ src/platform.zig      what differs by OS below the UI (event loop, clipboard)
 src/linux/            GTK 3 backend: app, window, surface (GL area or CPU), dialogs, fd watches,
                       global shortcuts (X11 grabs; Wayland GlobalShortcuts portal;
                       global_shortcuts_model: tested everywhere), window_widget
-                      (widget-style windows; widget_model: what each session is asked),
+                      (widget-style windows; widget_model: what each session is asked;
+                      widget_place, place_model: where an overlay is, which GTK 4 leaves to nanoui;
+                      load_order: whether gtk4-layer-shell came in time for GTK;
+                      layer_probe: Wayland or XWayland for an overlay, before GTK starts),
                       drop_files (files dropped on native views);
                       webkit: WebKitGTK, loaded with dlopen;
                       page_scope: which of a page's loads has loadPageRequest's headers
@@ -169,12 +174,18 @@ src/windows/          Win32 backend: app, window, surface (events, frames) +
 src/ios/              UIKit backend: app and scenes, windows as stacked screens
                       (app_stack.zig: present / dismiss),
                       surface (Metal view), touch (pointer, scrolling, flings),
+                      pencil (Apple Pencil: force, tilt, samples, hover, double-tap, squeeze),
                       keys (hardware keys, software keyboard), desktop, dialogs
 src/android/          NativeActivity backend: the activity and the app's thread (activity,
                       main, launch, calls), JNI, windows as stacked screens, surface
                       (EGL, or the CPU), touch, keys and the keyboard (ime), bars and
                       insets, desktop, dialogs (AlertDialog), fd watches, Zig std's
                       workarounds for bionic (sigaction, lookup)
+src/sdl/              nanoui.sdl: one view in an SDL 2 window (dlopen), for Linux devices with
+                      OpenGL ES 3 and no GTK; not an App host. surface (frames, OpenGL ES or the CPU),
+                      window (the context, a transparent Wayland surface), loop (waits without
+                      polling, wakes), events, keys and spatial (a remote's D-pad), edit (clipboard),
+                      cursor; docs/sdl.md
 src/menu_accel.zig    menus as accelerators (Linux, Windows, iOS, Android)
 src/kit/              nanoui.kit: components after GPUI Kit (buttons, overlays, tabs, forms);
                       menu.zig: submenus; safe_triangle.zig: aim prediction (on by default)
@@ -215,6 +226,7 @@ zig build run-hello       # webview + typed IPC
 zig build run-counter     # native UI
 zig build run-gallery     # native UI widgets
 zig build run-menu        # submenu safe triangle
+zig build sdl-osd         # the SDL host's example (Linux): zig-out/bin/sdl-osd
 zig build gen             # write examples/hello/frontend/nanoui.{js,d.ts}
 zig build $(sh tools/ios/zig-lib.sh) run-gallery -Dtarget=aarch64-ios-simulator   # the gallery in a simulator booted headless (xcrun simctl boot)
 sh tools/android/emulator.sh   # an Android emulator without a window (stop: sh tools/android/emulator.sh stop)

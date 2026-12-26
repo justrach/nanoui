@@ -7,6 +7,7 @@
 const objc = @import("../objc.zig");
 const input = @import("input.zig");
 const pen = @import("pen.zig");
+const pen_samples = @import("pen_samples.zig");
 const Surface = @import("surface.zig").Surface;
 
 pub const methods = [_]objc.Method{
@@ -52,11 +53,18 @@ pub fn read(in: *input.Input, event: objc.Object) void {
     );
 }
 
+/// The pen's point at `mouse` for this frame's `Input.pen_samples`.
+pub fn sample(in: *input.Input, event: objc.Object) void {
+    const p = in.pen orelse return;
+    pen_samples.add(&in.pen_samples, .{ .at = in.mouse, .pen = p, .time = objc.msg(f64, event, "timestamp", .{}) });
+}
+
 /// Pressure, tilt or the barrel changed with the pen still: a frame while
 /// it presses, so a stroke's width follows.
 fn tabletPoint(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void {
     const s = objc.getZig(Surface, obj) orelse return;
     read(&s.ctx.input, event);
+    sample(&s.ctx.input, event);
     if (s.ctx.input.down or s.ctx.wants_moves) {
         if (s.visible()) s.requestFrame() else s.frame();
     }

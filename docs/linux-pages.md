@@ -72,6 +72,13 @@ table. The scheme is registered as secure and CORS-enabled, so module scripts,
 `fetch` and `crypto.subtle` work. The bridge (`src/bridge.js`) is the same file:
 WebKitGTK has WKWebView's `window.webkit.messageHandlers`.
 
+Released WebKit, here and on macOS and iOS, has no `requestIdleCallback`, so
+the bridge supplies one with `cancelIdleCallback`: a timer that gives each
+callback up to 50 ms, without waiting for the page to be idle. It is there in
+every page's main frame, a remote one's too, and not in iframes. It is a
+stopgap for this one API, not the start of a set of polyfills, and an engine
+that has its own keeps it.
+
 Each app has its own profile, `$XDG_DATA_HOME/<app>/webkit` and
 `$XDG_CACHE_HOME/<app>/webkit`, because every nanoui app has the same origin and
 would otherwise share its storage. A hidden run (`--nanoui-hidden`,

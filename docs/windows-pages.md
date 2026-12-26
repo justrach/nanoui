@@ -43,7 +43,9 @@ table — the same table, the same `/nanoui.js`. Both origins are
 
 The bridge is one file for both (`src/bridge.js`): it posts through
 `chrome.webview.postMessage` when the page has it, and through
-`window.webkit.messageHandlers` otherwise.
+`window.webkit.messageHandlers` otherwise. The `requestIdleCallback` it
+supplies to WebKit ([linux-pages.md](linux-pages.md)) is left out here:
+WebView2 has its own.
 
 ## Switching between pages
 
@@ -84,6 +86,10 @@ the same `supportedOS` entry. See the `compatibility` section of the
 If the page draws its own buttons, set `hide_caption_buttons = true`.
 The frame and resize edges stay in place. With the default title bar,
 Windows draws both the bar and its buttons.
+
+With a material (`backdrop`, or `composition_ready`) a window with a hidden
+title bar has no system frame. The window's outer few pixels are then its
+resize edges, over the page too: a press there doesn't reach it.
 
 ### Upgrading from 0.15
 

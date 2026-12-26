@@ -98,8 +98,7 @@ pub const Surface = struct {
         self.ctx.renderer = if (self.gl) "OpenGL" else "CPU";
         self.ctx.input.window_active = window.isFocused();
         self.active_signal = g.g_signal_connect_data(window.gtkwindow.?, "notify::is-active", @ptrCast(&onActive), self, null, 0);
-        // No theme background under a transparent window's view.
-        self.ctx.transparent_root = window.transparent != .none;
+        self.updateBackground();
         self.watches.start(self, &appearanceChanged);
         ime.connect(self);
         drop_files.connect(self);
@@ -172,7 +171,7 @@ pub const Surface = struct {
         const drop = drop_files.beforeBuild(self);
         ime.beforeBuild(self);
         const r = theme_side.build(self, dt, now - self.start_time);
-        if (self.window.controls) |*controls| controls.center(c.title_bar_height);
+        if (self.window.controls) |*controls| controls.center(c.title_bar_height, gtk.v4 and self.gl);
         ime.afterBuild(self);
         if (drop) |item| item.finish(true);
         self.in_frame = false;
@@ -247,9 +246,21 @@ pub const Surface = struct {
         return .{ .instances = self.instances.items, .text = &self.text, .clear = self.clearColor(), .size = self.size, .scale = self.scale, .textures = self.ctx.textures.items, .gradients = self.ctx.gradients.items, .time = self.ctx.time };
     }
 
-    /// What the frame is drawn over: nothing, in a transparent window.
-    fn clearColor(self: *Surface) types.Color {
-        return if (self.window.transparent != .none) .transparent else self.ctx.theme.background;
+    pub fn updateBackground(self: *Surface) void {
+        const win = self.window;
+        self.ctx.transparent_root = self.seeThrough();
+        self.ctx.root_alpha = if (win.backdrop.isMaterial()) win.backdrop_tint.opacity else 0;
+    }
+
+    fn seeThrough(self: *const Surface) bool {
+        return self.window.transparent != .none or self.window.backdrop.isMaterial();
+    }
+
+    /// What the frame is drawn over: nothing, in a transparent window. A view
+    /// can also skip its root's background (`Context.transparent_root`) in one
+    /// that isn't.
+    fn clearColor(self: *const Surface) types.Color {
+        return if (self.seeThrough()) .transparent else self.ctx.theme.background;
     }
 
     fn updateCursor(self: *Surface) void {
@@ -297,7 +308,7 @@ fn of(data: ?*anyopaque) *Surface {
 
 fn onRealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const s = of(data);
-    gtk.v3.gtk_im_context_set_client_window(s.im, gtk.v3.gtk_widget_get_window(s.area));
+    ime.setClient(s, true);
     glStart(s);
 }
 
@@ -315,6 +326,16 @@ pub fn glStart(s: *Surface) void {
     s.ctx.renderer = name;
     if (s.instances.items.len == 0 or changed) s.requestFrame() else glarea.api.gtk_gl_area_queue_render(s.area);
     if (s.window.app.debug) std.debug.print("nanoui: window {x} draws with {s} on {s}\n", .{ @intFromPtr(s.window), s.ctx.renderer, glarea.gpuName() });
+}
+
+/// The GL area is about to lose its context. GTK 4's contexts share their
+/// objects, so what this one's renderer made would stay until the app ends.
+pub fn glStop(s: *Surface) void {
+    if (s.renderer) |*r| {
+        glarea.api.gtk_gl_area_make_current(s.area);
+        r.deinit();
+        s.renderer = null;
+    }
 }
 
 fn noteFirstFrame(s: *Surface) void {
@@ -506,7 +527,7 @@ fn onActive(_: *gtk.Widget, _: *anyopaque, data: ?*anyopaque) callconv(.c) void 
 }
 fn onFocusIn(_: *gtk.Widget, _: *gtk.Event, data: ?*anyopaque) callconv(.c) c_int {
     const s = of(data);
-    gtk.api.gtk_im_context_focus_in(s.im);
+    ime.focusIn(s);
     s.ctx.input.window_active = s.window.isFocused();
     s.frame();
     return 0;

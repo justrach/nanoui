@@ -9,6 +9,8 @@ const sfnt = @import("sfnt.zig");
 pub const Options = struct {
     family: []const u8 = "Test Font",
     weight: u16 = 400,
+    /// OS/2's width class.
+    width: u16 = 5,
     italic: bool = false,
     /// The characters it has, as inclusive ranges.
     ranges: []const [2]u16 = &.{.{ 0x20, 0x7e }},
@@ -349,7 +351,7 @@ pub fn build(gpa: std.mem.Allocator, o: Options) ![]u8 {
     try os2.u16be(4); // version
     try os2.i16be(500);
     try os2.u16be(o.weight);
-    try os2.u16be(5);
+    try os2.u16be(o.width);
     try os2.u16be(0);
     for (0..11) |_| try os2.i16be(0);
     for (0..10) |_| try os2.b.append(a, 0); // panose

@@ -2,6 +2,32 @@
 // touch gesture, and placement after the page scrolls.
 import assert from 'node:assert/strict';
 
+// A dead key's letter reaches a password as a composition the browser runs.
+async function checkAccents(context, page) {
+  await page.evaluate(async () => {
+    const { createSemantics } = await import('./semantics.js');
+    const canvas = document.createElement('canvas');
+    document.body.append(canvas);
+    const texts = [];
+    const layer = createSemantics(canvas, ([kind, , data]) => {
+      if (kind === 'text') texts.push(new TextDecoder().decode(data));
+    });
+    const rect = { x: 0, y: 0, w: 80, h: 20 };
+    const field = { id: '1', role: 'text_field', enabled: true, password: true, rect };
+    layer.publish(JSON.stringify({ items: [field], focus: field }));
+    layer.editorAt(1, 1).focus();
+    window.accents = { texts, end() { layer.destroy(); canvas.remove(); } };
+  });
+  const input = await context.newCDPSession(page);
+  await input.send('Input.imeSetComposition', { text: '´', selectionStart: 1, selectionEnd: 1 });
+  assert.deepEqual(await page.evaluate(() => window.accents.texts), [], 'a waiting accent types nothing yet');
+  await input.send('Input.insertText', { text: 'é' });
+  await page.keyboard.type('a');
+  assert.deepEqual(await page.evaluate(() => window.accents.texts), ['é', 'a'], 'a password takes its accented letter');
+  await page.evaluate(() => window.accents.end());
+  await input.detach();
+}
+
 export async function checkSemantics(browser, url, errors) {
   {
     const context = await browser.newContext({ viewport: { width: 960, height: 960 } });
@@ -14,6 +40,38 @@ export async function checkSemantics(browser, url, errors) {
     assert.equal(await password.count(), 1, 'an unfocused password field has native password semantics');
     await password.focus();
     await page.waitForFunction(() => document.activeElement?.type === 'password');
+    const entries = await page.evaluate(async () => {
+      const { createSemantics } = await import('./semantics.js');
+      const canvas = document.createElement('canvas');
+      document.body.append(canvas);
+      const texts = [];
+      const layer = createSemantics(canvas, ([kind, , data]) => {
+        if (kind === 'text') texts.push(new TextDecoder().decode(data));
+      });
+      for (const password of [true, false]) {
+        const rect = { x: 0, y: 0, w: 80, h: 20 };
+        const field = { id: '1', role: 'text_field', enabled: true, password, rect };
+        layer.publish(JSON.stringify({ items: [field], focus: field }));
+        const node = layer.editorAt(1, 1);
+        node.dispatchEvent(new CompositionEvent('compositionstart'));
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: '你', isComposing: true }));
+        node.dispatchEvent(new CompositionEvent('compositionend', { data: '你' }));
+        // Firefox repeats the committed text once the composition is over.
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertCompositionText', data: '你', isComposing: false }));
+        // Chromium normalizes insertFromComposition to an empty inputType.
+        // Model the extra input event from engines that report it after compositionend.
+        const commit = new InputEvent('input', { data: '你' });
+        Object.defineProperty(commit, 'inputType', { value: 'insertFromComposition' });
+        node.dispatchEvent(commit);
+        node.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'x' }));
+      }
+      layer.destroy();
+      canvas.remove();
+      return texts;
+    });
+    assert.deepEqual(entries, ['你', 'x', '你', 'x'], 'a field takes composed text once, a password too');
+    await checkAccents(context, page);
+    await password.focus();
     await page.keyboard.type('s3cr3t');
     const copied = await page.evaluate(() => {
       document.activeElement.select();

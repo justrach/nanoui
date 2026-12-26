@@ -230,6 +230,19 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "PageOptions.transparent",
+        .why = "Desktop only. iOS ignores the flag. macOS 10.14+ needs the private drawsBackground KVC key on WKWebViewConfiguration.",
+        .macos = .yes,
+        .ios = .stub,
+        .linux = .yes,
+        .windows = .yes,
+        .evidence = &.{
+            .{ .path = "src/page_webkit.zig", .needle = "objc.nsString(\"drawsBackground\")", .want = .present },
+            .{ .path = "src/page_webkitgtk.zig", .needle = "webkit_web_view_set_background_color", .want = .present },
+            .{ .path = "src/page_webview2.zig", .needle = "dock.prepareBackground(self, ctl)", .want = .present },
+        },
+    },
+    .{
         .name = "PageOptions.ipc_policy",
         .macos = .yes,
         .ios = .yes,
@@ -287,6 +300,24 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "Window.Options.backdrop and live material selection",
+        .why = "Desktop system materials only. Linux needs GTK 4.24+ and ext-background-effect-v1 on Wayland.",
+        .macos = .yes,
+        .ios = .stub,
+        .linux = .yes,
+        .windows = .yes,
+        .android = .stub,
+        .evidence = &.{
+            .{ .path = "src/backdrop_mac.zig", .needle = "NSGlassEffectView", .want = .present },
+            .{ .path = "src/backdrop_mac.zig", .needle = "NSVisualEffectView", .want = .present },
+            .{ .path = "src/linux/transparent.zig", .needle = "ext_background_effect_manager_v1", .want = .present },
+            .{ .path = "src/linux/backdrop.zig", .needle = "gtk_snapshot_push_blur(", .want = .present },
+            .{ .path = "src/linux/window.zig", .needle = "@import(\"backdrop.zig\").wrap(", .want = .present },
+            .{ .path = "src/linux/backdrop.zig", .needle = "gtk_graphics_offload_new(content)", .want = .present },
+            .{ .path = "src/windows/chrome.zig", .needle = "applyBackdrop(win)", .want = .present },
+        },
+    },
+    .{
         .name = "Options.ignores_mouse lets clicks through",
         .why = "Windows is not wired yet (WS_EX_TRANSPARENT)",
         .macos = .yes,
@@ -301,7 +332,7 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Options.always_on_top keeps the window above others",
-        .why = "Wayland: only as a layer surface; xdg-shell has no such request",
+        .why = "Wayland: only as a layer surface, or on XWayland; xdg-shell has no such request",
         .macos = .yes,
         .linux = .yes,
         .windows = .yes,
@@ -314,7 +345,7 @@ pub const features = [_]Feature{
     },
     .{
         .name = "Options.all_spaces shows it on every workspace",
-        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface",
+        .why = "Windows has no public call for every virtual desktop; Wayland: only as a layer surface, or on XWayland",
         .macos = .yes,
         .linux = .yes,
         .windows = .no,

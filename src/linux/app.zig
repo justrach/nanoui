@@ -108,21 +108,11 @@ pub const App = struct {
     /// Draw native UI on the CPU (auto-detected without hardware GPU, or
     /// `NANOUI_RENDERER=cpu`).
     cpu_only: bool = false,
-    /// Set `GSK_RENDERER=cairo` before loading GTK when using CPU rendering.
+    /// Whether GTK 4 native startup may default to Cairo.
     set_gsk_cairo: bool = false,
 
     pub fn create(init: anytype, options: Options) !*App {
-        if (@TypeOf(init) == std.process.Init.Minimal) {
-            if (@import("../rt.zig").enabled) {
-                const Ext = struct {
-                    extern fn nanoui_rt_app_create_minimal(min_ptr: *const std.process.Init.Minimal, opts_ptr: *const Options, out: **App) callconv(.c) u8;
-                };
-                var out: *App = undefined;
-                if (Ext.nanoui_rt_app_create_minimal(&init, &options, &out) != 0) return error.AppInitFailed;
-                return out;
-            }
-            return @import("../rt.zig").createFromMinimal(init, options);
-        }
+        if (@TypeOf(init) == std.process.Init.Minimal) return @import("../rt.zig").createFromMinimal(init, options);
         if (@import("../rt.zig").enabled) {
             const Ext = struct {
                 extern fn nanoui_rt_app_create(init_ptr: *const std.process.Init, opts_ptr: *const Options, out: **App) callconv(.c) u8;
@@ -181,8 +171,9 @@ pub const App = struct {
     pub fn startGtk(self: *App, for_page: bool) !void {
         if (self.gui or self.headless) return;
         if (for_page) @import("webkit.zig").prepare();
-        if (self.set_gsk_cairo and !for_page) renderer.configureGskForCpu();
         if (!gtk.load()) return error.GtkMissing;
+        @import("layer_probe.zig").chooseBackend();
+        if (gtk.v4 and !for_page) renderer.configureGsk(self.cpu_only, self.set_gsk_cairo);
         if (!gtk.ready()) return error.NoDisplay;
         if (self.debug) std.debug.print("nanoui: GTK {d} ({s})\n", .{ @as(u8, if (gtk.v4) 4 else 3), if (self.cpu_only) "cpu" else "gl" });
         self.gui = true;

@@ -15,7 +15,16 @@
 //! - Wayland's xdg-shell has no request for above or every workspace. A
 //!   layer surface (gtk4-layer-shell, on a compositor with the layer-shell
 //!   protocol) is both, so an undecorated window that asks for both becomes
-//!   one; elsewhere the window stays ordinary and a warning says so.
+//!   one. Where there are no layer surfaces and the overlay is made before
+//!   GTK starts, GTK starts on XWayland (`prefersX11`); elsewhere the
+//!   window stays ordinary and a warning says so.
+//! - GTK 4 neither places a window nor says where it is; on X11 nanoui does
+//!   both for an unframed one (`place_model.zig`, `widget_place.zig`).
+//! - A tiling window manager places and frames every ordinary window. An
+//!   overlay says it is a utility window (`utility`), which i3, Sway (for
+//!   an XWayland window) and Awesome float without a rule in the user's
+//!   configuration; `x11.setUtility` says what bspwm needs besides. Not
+//!   under a manager that only stacks windows (`stacks`).
 const std = @import("std");
 const window_types = @import("../window_types.zig");
 
@@ -61,6 +70,50 @@ pub const Session = enum { x11, wayland };
 /// `Options.layer_shell`.
 pub fn wantsLayer(w: Want) bool {
     return !w.layer_shell and w.always_on_top and w.all_spaces and !w.decorations;
+}
+
+/// X11: the window says it is a utility window (`_NET_WM_WINDOW_TYPE_UTILITY`)
+/// rather than an ordinary one, so a tiling window manager floats it, with
+/// no rule of the user's. Only an unframed window kept above that also asked
+/// to stay out of the task list: managers leave utility windows out of it
+/// (and out of Alt-Tab), which an app that didn't ask would not expect.
+pub fn utility(w: Want) bool {
+    return w.always_on_top and w.skip_taskbar and !w.decorations;
+}
+
+/// Managers that stack windows, by the name they give themselves
+/// (`_NET_WM_NAME`); Cinnamon's, Budgie's and elementary's start with
+/// Mutter's. They leave an overlay as it is (an extension of theirs may
+/// tile: Pop Shell, Krohnkite), so it needn't say it is a utility window,
+/// and would lose by it: Mutter and Openbox refuse one the full screen, and
+/// KWin and Xfwm4 tie it to its app's other windows.
+const stackers = [_][]const u8{
+    "Mutter",   "GNOME Shell", "Muffin",  "KWin",  "Xfwm4",         "Openbox", "Marco",
+    "Metacity", "Compiz",      "Fluxbox", "IceWM", "Enlightenment", "JWM",     "Weston",
+};
+
+pub fn stacks(manager: []const u8) bool {
+    for (stackers) |name| if (std.ascii.startsWithIgnoreCase(manager, name)) return true;
+    return false;
+}
+
+/// What the environment says before GTK starts.
+pub const Env = struct {
+    /// `WAYLAND_DISPLAY` and `DISPLAY` name one.
+    wayland: bool,
+    x11: bool,
+    /// `GDK_BACKEND` is set: the user, or the app, has chosen.
+    backend_chosen: bool,
+    /// `WAYLAND_SOCKET` is set: the compositor started the app itself, over
+    /// a connection that is GTK's to take and can be taken only once.
+    handed_over: bool = false,
+};
+
+/// Whether GTK should start on XWayland for an overlay (`wantsLayer`): in a
+/// Wayland session with an X server beside it and no layer surfaces
+/// (`layers`), where xdg-shell would leave it an ordinary window.
+pub fn prefersX11(env: Env, layers: bool) bool {
+    return env.wayland and env.x11 and !env.backend_chosen and !env.handed_over and !layers;
 }
 
 /// The layer surface that stands in for such a window: in the overlay layer
@@ -238,6 +291,35 @@ test "an undecorated window above everything on every workspace is a layer surfa
     // Only one of the two: centered, as an ordinary window would be.
     try testing.expect(!layerFor(overlay, 10, null).anchor_left);
     try testing.expectEqual(@as(i32, 0), layerFor(overlay, -5, 3).margin_left);
+}
+
+test "an unframed window above others and out of the task list is a utility window" {
+    const overlay: Want = .{ .always_on_top = true, .skip_taskbar = true, .decorations = false };
+    try testing.expect(utility(overlay));
+    try testing.expect(!utility(.{}));
+    // Each part is asked for: a manager takes a utility window off the task list.
+    try testing.expect(!utility(.{ .always_on_top = true, .decorations = false }));
+    try testing.expect(!utility(.{ .always_on_top = true, .all_spaces = true, .decorations = false }));
+    try testing.expect(!utility(.{ .always_on_top = true, .skip_taskbar = true }));
+    try testing.expect(!utility(.{ .skip_taskbar = true, .decorations = false }));
+}
+
+test "only a manager that may tile has to be told that an overlay floats" {
+    for ([_][]const u8{ "i3", "bspwm", "awesome", "wlroots wm", "xmonad", "qtile", "dwm", "" }) |name| try testing.expect(!stacks(name));
+    for ([_][]const u8{ "Mutter", "Mutter (Muffin)", "GNOME Shell", "KWin", "Xfwm4", "Openbox", "Metacity (Marco)", "IceWM 3.4.5" }) |name| try testing.expect(stacks(name));
+}
+
+test "an overlay starts on XWayland only where Wayland has no layer surface for it" {
+    const both: Env = .{ .wayland = true, .x11 = true, .backend_chosen = false };
+    try testing.expect(prefersX11(both, false));
+    try testing.expect(!prefersX11(both, true));
+    // The user's choice stands, and there has to be an X server to go to.
+    try testing.expect(!prefersX11(.{ .wayland = true, .x11 = true, .backend_chosen = true }, false));
+    try testing.expect(!prefersX11(.{ .wayland = true, .x11 = false, .backend_chosen = false }, false));
+    // A connection the compositor handed over is left for GTK.
+    try testing.expect(!prefersX11(.{ .wayland = true, .x11 = true, .backend_chosen = false, .handed_over = true }, false));
+    // An X11 session is one already.
+    try testing.expect(!prefersX11(.{ .wayland = false, .x11 = true, .backend_chosen = false }, false));
 }
 
 test "Wayland says what it can't do, unless a layer surface does it" {

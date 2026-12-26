@@ -5,6 +5,7 @@
 //! pointer and keys of this event.
 const std = @import("std");
 pub const Pen = @import("pen.zig").Pen;
+const pen_samples = @import("pen_samples.zig");
 const types = @import("types.zig");
 
 pub const Key = enum { backspace, delete, insert, left, right, up, down, home, end, enter, tab, escape, page_up, page_down, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12 };
@@ -282,6 +283,18 @@ pub const EditState = struct {
     /// Emacs's and Vim's keys (keymap.zig) and the undo history.
     keys: KeyState = .{},
     undo: @import("undo.zig").History = .{},
+
+    /// Without what only a focused field has: a draft, a drag, a selection
+    /// under way. A field that left the view kept them, so one the view
+    /// gives the focus starts from here too.
+    pub fn unfocus(e: *EditState) void {
+        e.marked = null;
+        e.selecting = false;
+        e.had_focus = false;
+        e.drag_text = .{};
+        e.vertical_goal = null;
+        e.wrap_end = null;
+    }
 };
 
 /// What Emacs's and Vim's keys remember between events.
@@ -340,15 +353,32 @@ pub const Input = struct {
     pointer_cancelled: bool = false,
     /// Which button the last press was.
     button: Button = .left,
-    /// The pointer is a pen (a tablet's, a pen display's, a browser's
-    /// pen pointer): its pressure, tilt and buttons at `mouse`. Null for a
+    /// The pointer is a pen (a tablet's, a pen display's, an Apple
+    /// Pencil): its pressure, tilt and buttons at `mouse`. Null for a
     /// mouse, a trackpad or a finger. State, not an edge: it holds until
     /// the next pointer event says otherwise. Filled on macOS, Windows and
-    /// the web.
+    /// iOS.
     pen: ?Pen = null,
     /// Host state: the pen in proximity is its eraser end (macOS reports
     /// it once, as the pen comes near).
     pen_eraser_near: bool = false,
+    /// Every point the pen passed since the last frame, oldest first, the
+    /// latest at `mouse`: on iOS each touch's coalesced samples (an Apple
+    /// Pencil's 240 a second), on macOS and Windows a sample per event.
+    /// Stroke through them rather than from frame to frame. An edge.
+    pen_samples: pen_samples.Trail = .{},
+    /// Where the system expects the pen next (iOS's predicted touches):
+    /// draw them ahead of the stroke to hide latency, and drop them when
+    /// the next frame comes. An edge.
+    pen_predicted: pen_samples.Predicted = .{},
+    /// Samples already reported whose estimated force or angles came in
+    /// (iOS), matched by `Sample.estimate`. An edge.
+    pen_revised: pen_samples.Revised = .{},
+    /// An Apple Pencil's double-tap or squeeze in this event.
+    pen_gesture: ?pen_samples.Gesture = null,
+    /// The user's "Only Draw with Apple Pencil" (iOS): a canvas then leaves
+    /// fingers to scroll and select. State.
+    pen_only_drawing: bool = false,
     /// The secondary button went down in this event: the right one, or a
     /// Control-click on the Mac. It isn't a press (`pressed` stays false):
     /// it asks for a box's context menu (`Div.secondaryClicked`).
@@ -386,6 +416,8 @@ pub const Input = struct {
     ops: []const TextOp = &.{},
     /// A deferred edit belongs to this field. Zero uses the ordinary focus routing.
     ops_field: u64 = 0,
+    /// The text field that took this event's keyboard input (`takeKeys`).
+    keys_taken_by: u64 = 0,
     /// A key combination offered in this event (`Context.shortcut`).
     shortcut: ?Shortcut = null,
     /// A key let go in this event, named as `shortcut` names keys
@@ -457,11 +489,41 @@ pub const Input = struct {
         return if (i.ops_field == 0 or i.ops_field == field) i.ops else &.{};
     }
 
+    /// What the pen said since the last frame waits for one the view builds.
+    pub fn pendingPen(i: *const Input) bool {
+        return i.pen_samples.len > 0 or i.pen_revised.len > 0 or i.pen_gesture != null;
+    }
+
+    /// The pen's points are no stroke's: its touch scrolled, or stopped a fling.
+    pub fn dropPenPath(i: *Input) void {
+        i.pen_samples.clear();
+        i.pen_predicted.clear();
+    }
+
+    /// The focused text field `field` takes this event's key, typed text and
+    /// operations, before it reads them. Where another field took them
+    /// earlier in this build and the focus has moved here since, they are
+    /// spent, as in `Context.focusId`. Operations sent to one field
+    /// (`ops_field`) stay that field's.
+    pub fn takeKeys(i: *Input, field: u64) void {
+        if (i.keys_taken_by != 0 and i.keys_taken_by != field) {
+            i.key = null;
+            i.chars = "";
+            if (i.ops_field == 0) i.ops = &.{};
+        } else if (i.key != null or i.chars.len > 0 or i.opsFor(field).len > 0) {
+            i.keys_taken_by = field;
+        }
+    }
+
     pub fn clearEdges(i: *Input) void {
         i.pressed = false;
         i.released = false;
         i.pointer_cancelled = false;
         i.secondary = false;
+        i.pen_samples.clear();
+        i.pen_predicted.clear();
+        i.pen_revised.clear();
+        i.pen_gesture = null;
         i.scroll = .{};
         i.scroll_phase = .none;
         i.mods_changed = false;
@@ -477,6 +539,7 @@ pub const Input = struct {
         i.chars = "";
         i.ops = &.{};
         i.ops_field = 0;
+        i.keys_taken_by = 0;
         i.shortcut = null;
         i.key_up = null;
         i.keys_released = false;
@@ -488,4 +551,30 @@ test "Shortcut.parse handles insert key" {
     const s = Shortcut.parse("insert").?;
     try std.testing.expectEqual(Shortcut.insert, s.key);
     try std.testing.expect(!s.ctrl and !s.shift);
+}
+
+test "Input.takeKeys spends what another field took" {
+    var i: Input = .{ .key = .backspace, .chars = "a", .ops = &.{.unmark} };
+    // The field that took them may read them again; the next one gets none.
+    i.takeKeys(7);
+    i.takeKeys(7);
+    try std.testing.expect(i.key == .backspace and i.chars.len == 1 and i.opsFor(7).len == 1);
+    i.takeKeys(8);
+    try std.testing.expect(i.key == null and i.chars.len == 0 and i.opsFor(8).len == 0);
+
+    // The next event is anyone's, and an empty one is nobody's.
+    i.clearEdges();
+    i.takeKeys(7);
+    i.chars = "b";
+    i.takeKeys(8);
+    try std.testing.expectEqualStrings("b", i.chars);
+
+    // Operations sent to field 8 are not field 7's to take, nor to spend.
+    i.clearEdges();
+    i.key = .left;
+    i.ops = &.{.unmark};
+    i.ops_field = 8;
+    i.takeKeys(7);
+    i.takeKeys(8);
+    try std.testing.expect(i.key == null and i.opsFor(8).len == 1);
 }

@@ -12,9 +12,14 @@ const Pending = struct {
     ctx: ?*anyopaque,
     func: Callback,
 };
-const allocator = std.heap.smp_allocator;
-var pending: std.AutoArrayHashMapUnmanaged(usize, Pending) = .empty;
-var next_id: usize = 1;
+const State = struct {
+    pending: std.AutoArrayHashMapUnmanaged(usize, Pending) = .empty,
+    next_id: usize = 1,
+};
+/// An app sets a timer, and the runtime library cancels it as the window
+/// closes: one table for both, in memory either may free.
+const state = @import("rt_state.zig").Shared(State, "window_timers", .{}).get;
+const allocator = std.heap.c_allocator;
 
 pub const Timer = struct {
     id: usize,
@@ -22,7 +27,7 @@ pub const Timer = struct {
     /// On the main thread. False if the timer was already taken or cancelled.
     pub fn cancel(timer: Timer) bool {
         if (!objc.isMainThread()) return false;
-        const entry = pending.fetchSwapRemove(timer.id) orelse return false;
+        const entry = state().pending.fetchSwapRemove(timer.id) orelse return false;
         dispose(entry.value.source);
         clearIfEmpty();
         return true;
@@ -36,7 +41,8 @@ pub fn after(window: anytype, ms: u64, ctx: ?*anyopaque, func: Callback) !Timer 
     if (window.closed) return error.WindowClosed;
     if (ms > std.math.maxInt(i64) / std.time.ns_per_ms) return error.DelayTooLong;
 
-    const id = next_id;
+    const timers = state();
+    const id = timers.next_id;
     if (id == 0) return error.TimerIdsExhausted;
     const source = objc.dispatchSourceTimerCreate(objc.mainQueue()) orelse return error.TimerFailed;
     errdefer {
@@ -50,13 +56,14 @@ pub fn after(window: anytype, ms: u64, ctx: ?*anyopaque, func: Callback) !Timer 
     const start = if (ms == 0) objc.DISPATCH_TIME_NOW else objc.dispatchTime(objc.DISPATCH_TIME_NOW, @intCast(ms * std.time.ns_per_ms));
     objc.dispatchSourceSetTimer(source, start, objc.DISPATCH_TIME_FOREVER, 0);
 
-    try pending.put(allocator, id, .{ .owner = window, .source = source, .ctx = ctx, .func = func });
-    next_id +%= 1;
+    try timers.pending.put(allocator, id, .{ .owner = window, .source = source, .ctx = ctx, .func = func });
+    timers.next_id +%= 1;
     objc.dispatchResume(@ptrCast(source));
     return .{ .id = id };
 }
 
 pub fn close(owner: *anyopaque) void {
+    const pending = &state().pending;
     var i: usize = 0;
     while (i < pending.count()) {
         if (pending.values()[i].owner == owner) {
@@ -76,13 +83,14 @@ fn dispose(source: objc.dispatch_source_t) void {
 }
 
 fn clearIfEmpty() void {
+    const pending = &state().pending;
     if (pending.count() != 0) return;
     pending.deinit(allocator);
-    pending = .empty;
+    pending.* = .empty;
 }
 
 fn deliver(id: ?*anyopaque) callconv(.c) void {
-    const entry = pending.fetchSwapRemove(@intFromPtr(id)) orelse return;
+    const entry = state().pending.fetchSwapRemove(@intFromPtr(id)) orelse return;
     dispose(entry.value.source);
     clearIfEmpty();
     entry.value.func(entry.value.ctx);
@@ -126,10 +134,10 @@ test "apple GCD window timers cancel immediately, replace cleanly, and validate 
 
     // Long-delay timer cancels immediately and empties pending map.
     const long_t = try after(&keep, 60_000, &probe, Probe.runA);
-    try testing.expectEqual(@as(usize, 1), pending.count());
+    try testing.expectEqual(@as(usize, 1), state().pending.count());
     try testing.expect(long_t.cancel());
     try testing.expect(!long_t.cancel());
-    try testing.expectEqual(@as(usize, 0), pending.count());
+    try testing.expectEqual(@as(usize, 0), state().pending.count());
 
     // Off-thread after/cancel are rejected without touching the map.
     const off_t = try after(&keep, 60_000, &probe, Probe.runA);
@@ -156,7 +164,7 @@ test "apple GCD window timers cancel immediately, replace cleanly, and validate 
     owned.closed = true;
     close(&owned);
     try testing.expect(!owned_t.cancel());
-    try testing.expectEqual(@as(usize, 0), pending.count());
+    try testing.expectEqual(@as(usize, 0), state().pending.count());
     try testing.expectError(error.WindowClosed, after(&owned, 0, &probe, Probe.runA));
 
     // Replacing a cancelled timer runs only the replacement and self-cancel returns false.
@@ -167,5 +175,5 @@ test "apple GCD window timers cancel immediately, replace cleanly, and validate 
     try testing.expect(probe.done.load(.acquire));
     try testing.expectEqual(@as(usize, 1), probe.calls);
     try testing.expectEqual(@as(usize, 2), probe.last_tag);
-    try testing.expectEqual(@as(usize, 0), pending.count());
+    try testing.expectEqual(@as(usize, 0), state().pending.count());
 }

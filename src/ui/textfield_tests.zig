@@ -58,6 +58,39 @@ test "composition, selection, commands" {
     try std.testing.expectEqualStrings("", b.text());
 }
 
+test "line commands use the caret's paragraph only in multiline fields" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    for ([_]bool{ false, true }) |multi| {
+        const opts: Options = .{ .multiline = multi };
+        var e: EditState = .{ .caret = 5, .anchor = 5 };
+        var r: Result = .{};
+        b.set("a\n界b\nc");
+        const start: usize = if (multi) 2 else 0;
+        const end: usize = if (multi) 6 else b.text().len;
+        apply(&b, &e, .{ .command = .select_line_start }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(start, e.caret);
+        try std.testing.expectEqual(5, e.anchor);
+        apply(&b, &e, .{ .command = .move_line_end }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(end, e.caret);
+        try std.testing.expectEqual(end, e.anchor);
+        apply(&b, &e, .{ .command = .move_line_start }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(start, e.anchor);
+        apply(&b, &e, .{ .command = .select_line_end }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(end, e.caret);
+        try std.testing.expectEqual(start, e.anchor);
+        apply(&b, &e, .{ .command = .delete_to_line_end }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqualStrings(if (multi) "a\n\nc" else "", b.text());
+        if (multi) {
+            // At a boundary the adjacent newline itself goes away.
+            apply(&b, &e, .{ .command = .delete_to_line_start }, opts, .{ .write = noClip }, &r);
+            apply(&b, &e, .{ .command = .delete_to_line_end }, opts, .{ .write = noClip }, &r);
+            try std.testing.expectEqualStrings("ac", b.text());
+            try std.testing.expectEqual(1, e.caret);
+        }
+    }
+}
+
 test "a suggestion is taken with → at the end" {
     var b: TextBuffer = .{};
     defer b.deinit();
@@ -101,6 +134,72 @@ test "a filter maps or drops typed, pasted and committed text" {
     apply(&b, &e, .{ .insert = "５６" }, opts, .{ .write = noClip }, &r);
     try std.testing.expectEqualStrings("123456", b.text());
     try std.testing.expect(e.marked == null);
+}
+
+test "filtered insert keeps every accepted byte past 1024" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    var e: EditState = .{};
+    var r: Result = .{};
+    const prefix: [1024]u8 = @splat('7');
+    const input = prefix ++ "x８".*;
+    apply(&b, &e, .{ .insert = &input }, .{ .filter = digits }, .{ .write = noClip }, &r);
+    try std.testing.expectEqual(@as(usize, 1025), b.text().len);
+    try std.testing.expectEqualStrings(&(prefix ++ "8".*), b.text());
+    try std.testing.expectEqual(b.text().len, e.caret);
+    try std.testing.expectEqual(e.caret, e.anchor);
+}
+
+test "filtered range replacement keeps expanding UTF-8 across the scratch boundary" {
+    const expand = struct {
+        fn map(cp: u21) ?u21 {
+            return if (cp == 'x') '界' else cp;
+        }
+    }.map;
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    b.set("[old]");
+    var e: EditState = .{};
+    var r: Result = .{};
+    apply(&b, &e, .{ .replace_range = .{
+        .start = 1,
+        .end = 4,
+        .text = &@as([512]u8, @splat('x')),
+        .expected_text = "old",
+    } }, .{ .filter = expand }, .{ .write = noClip }, &r);
+    const copies: [512][3]u8 = @splat("界".*);
+    const expected = "[".* ++ std.mem.asBytes(&copies).* ++ "]".*;
+    try std.testing.expectEqual(expected.len, b.text().len);
+    try std.testing.expectEqualStrings(&expected, b.text());
+    try std.testing.expectEqual(expected.len - 1, e.caret);
+    try std.testing.expectEqual(e.caret, e.anchor);
+    try std.testing.expect(r.changed);
+}
+
+test "a long filtered edit undoes and redoes in one step" {
+    const ui = @import("ui.zig");
+    const Field = struct {
+        buf: TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &s.buf, .{ .filter = digits });
+        }
+    };
+    var field: Field = .{};
+    defer field.buf.deinit();
+    field.buf.set("42");
+    field.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&field, Field.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+
+    const many: [4096]u8 = @splat('9');
+    t.textOps(&.{ .{ .command = .select_all }, .{ .insert = &many } });
+    try std.testing.expectEqualStrings(&many, field.buf.text());
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
+    try std.testing.expectEqualStrings("42", field.buf.text());
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
+    try std.testing.expectEqualStrings(&many, field.buf.text());
 }
 
 test "grapheme editing moves and deletes whole clusters" {
@@ -160,4 +259,127 @@ test "deleting with the caret inside a cluster keeps the other side" {
 
 test {
     _ = @import("apple_key_commands.zig");
+}
+
+test "unmark filters only the draft and remaps its selection" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    b.set("[old]");
+    var e: EditState = .{ .anchor = 1, .caret = 4 };
+    const opts: Options = .{ .filter = digits };
+    var r: Result = .{};
+    apply(&b, &e, .{ .set_marked = .{ .text = "x５6", .sel_start = 1, .sel_len = 3 } }, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("[x５6]", b.text());
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("[56]", b.text());
+    try std.testing.expectEqual(@as(usize, 1), e.anchor);
+    try std.testing.expectEqual(@as(usize, 2), e.caret);
+    try std.testing.expect(e.marked == null and r.changed);
+}
+
+test "unmark removes a fully rejected composition but leaves surrounding text" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    b.set("12");
+    var e: EditState = .{ .anchor = 1, .caret = 1 };
+    const opts: Options = .{ .filter = digits };
+    var r: Result = .{};
+    apply(&b, &e, .{ .set_marked = .{ .text = "ab", .sel_start = 2, .sel_len = 0 } }, opts, .{ .write = noClip }, &r);
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("12", b.text());
+    try std.testing.expectEqual(@as(usize, 1), e.caret);
+    try std.testing.expectEqual(e.caret, e.anchor);
+    try std.testing.expect(e.marked == null and r.changed);
+}
+
+test "unmark commits a filtered composition as one undo step" {
+    const ui = @import("ui.zig");
+    const Field = struct {
+        buf: TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &s.buf, .{ .filter = digits });
+        }
+    };
+    var field: Field = .{};
+    defer field.buf.deinit();
+    field.buf.set("42");
+    field.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&field, Field.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .select_all }});
+    t.textOps(&.{.{ .set_marked = .{ .text = "x", .sel_start = 1, .sel_len = 0 } }});
+    t.textOps(&.{.{ .set_marked = .{ .text = "x５", .sel_start = 4, .sel_len = 0 } }});
+    try std.testing.expectEqualStrings("x５", field.buf.text());
+    t.textOps(&.{.unmark});
+    try std.testing.expectEqualStrings("5", field.buf.text());
+    try std.testing.expect(t.ctx.focused_text.?.marked == null);
+    try std.testing.expectEqual(@as(usize, 1), t.ctx.focused_text.?.caret);
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
+    try std.testing.expectEqualStrings("42", field.buf.text());
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
+    try std.testing.expectEqualStrings("5", field.buf.text());
+}
+
+test "unmark expands UTF-8 once and ignores a later unmark" {
+    const expand = struct {
+        fn map(cp: u21) ?u21 {
+            return if (cp == 'x') '界' else null;
+        }
+    }.map;
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    var e: EditState = .{};
+    var r: Result = .{};
+    const opts: Options = .{ .filter = expand };
+    const input: [512]u8 = @splat('x');
+    const expected: [512][3]u8 = @splat("界".*);
+    apply(&b, &e, .{ .set_marked = .{ .text = &input, .sel_start = 341, .sel_len = 1 } }, opts, .{ .write = noClip }, &r);
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings(std.mem.asBytes(&expected), b.text());
+    try std.testing.expectEqual(@as(usize, 1023), e.anchor);
+    try std.testing.expectEqual(@as(usize, 1026), e.caret);
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expect(!r.changed);
+    try std.testing.expectEqualStrings(std.mem.asBytes(&expected), b.text());
+}
+
+test "filtering on the stack and spilling preserve the same reversed selection" {
+    const prefix: [1023]u8 = @splat('7');
+    for ([_]usize{ 0, 1022, 1023 }) |n| {
+        var input: [prefix.len + "x５6".len]u8 = undefined;
+        @memcpy(input[0..n], prefix[0..n]);
+        @memcpy(input[n..][0.."x５6".len], "x５6");
+        var mapped: textedit.Filtered = .{};
+        defer mapped.deinit();
+        var sel = [2]usize{ n + "x５6".len, n + 1 };
+        const text = try mapped.map(digits, input[0 .. n + "x５6".len], &sel);
+        try std.testing.expectEqualStrings(prefix[0..n], text[0..n]);
+        try std.testing.expectEqualStrings("56", text[n..]);
+        try std.testing.expectEqual([2]usize{ n + 2, n }, sel);
+        try std.testing.expectEqual(n + 2 > mapped.scratch.len, mapped.spill.capacity != 0);
+    }
+}
+
+test "unmark after a final insert does not reapply the filter" {
+    const increment = struct {
+        fn map(cp: u21) ?u21 {
+            return cp + 1;
+        }
+    }.map;
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    var e: EditState = .{};
+    var r: Result = .{};
+    const opts: Options = .{ .filter = increment };
+    apply(&b, &e, .{ .set_marked = .{ .text = "a", .sel_start = 1, .sel_len = 0 } }, opts, .{ .write = noClip }, &r);
+    apply(&b, &e, .{ .insert = "b" }, opts, .{ .write = noClip }, &r);
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("c", b.text());
+    try std.testing.expect(!r.changed);
 }

@@ -6,12 +6,11 @@ namespace NanoUI.LinuxStartup
 Formal verification kernels for nanoui's Linux launch-to-first-frame and idle
 memory (PSS) optimizations, targeting the software-rendered / headless Linux
 regressions measured against `rust + egui`:
-1. **No-GPU / Software-GL Auto-CPU & GSK Cairo (`src/linux/renderer.zig`)**:
-   Enumerates all 72 combinations of `NANOUI_RENDERER`, hardware DRM GPU presence,
-   software GL hints (`LIBGL_ALWAYS_SOFTWARE` / `GALLIUM_DRIVER`), shaped window
-   transparency, and explicit user `GSK_RENDERER`, proving that explicit overrides
-   are always respected while no-GPU / llvmpipe environments avoid loading Mesa's
-   LLVM shader JIT and GSK GL/Vulkan stack.
+1. **Backend selection and GTK 4 native defaults (`src/linux/renderer.zig`)**:
+   Enumerates 72 combinations of renderer, GPU, software hint, transparency
+   and user GSK override. Models the defaults requested at native startup.
+   Environment writes, GTK's final renderer and driver loading are outside
+   this model.
 2. **Async Non-Blocking Portal Appearance (`src/linux/appearance.zig`)**:
    Proves zero synchronous startup D-Bus blocking (`0 ms` vs `500 ms` headless stall),
    skipping D-Bus when `GTK_THEME` or absent session bus guarantees no portal use,
@@ -111,7 +110,7 @@ theorem no_gpu_auto_avoids_llvmpipe (i : RendererInput)
     cases transparent <;> cases gpu <;> cases swHint <;>
     simp [selectRenderer, hEnv] at h ⊢
 
-theorem user_gsk_always_preserved (i : RendererInput) (h : i.userGsk = .custom) :
+theorem user_gsk_skips_cairo (i : RendererInput) (h : i.userGsk = .custom) :
     (selectRenderer i).setGskCairo = false := by
   rcases i with ⟨env, gpu, swHint, transparent, userGsk⟩
   simp only at h
@@ -124,6 +123,37 @@ theorem gl_never_forces_cairo_gsk (i : RendererInput)
   rcases i with ⟨env, gpu, swHint, transparent, userGsk⟩
   cases transparent <;> cases env <;> cases gpu <;> cases swHint <;> cases userGsk <;>
     simp [selectRenderer] at h ⊢
+
+-- What GTK 4 calls its current OpenGL renderer. GTK 4.14 has it beside an
+-- older one named "gl", and GTK 4.20 gives it that name. Before GTK 4.14 the
+-- older one is GTK's own choice, so nanoui names none.
+inductive Gtk4 where | before4_14 | before4_20 | current deriving DecidableEq, Repr
+
+def glRenderer : Gtk4 → Option String
+  | .before4_14 => none
+  | .before4_20 => some "ngl"
+  | .current => some "gl"
+
+-- GTK 4 native startup rechecks GSK_RENDERER after App.create. The pair
+-- gives the defaults for GSK_RENDERER and GDK_DISABLE, in that order.
+def gskDefaults (gtk : Gtk4) (d : RendererDecision) (current : UserGsk) : Option (String × String) :=
+  if current = .custom then none
+  else if d.setGskCairo then some ("cairo", "gl,vulkan")
+  else if d.backend = .gl then (glRenderer gtk).map (fun name => (name, "vulkan"))
+  else none
+
+theorem user_gsk_always_preserved (gtk : Gtk4) (d : RendererDecision) :
+    gskDefaults gtk d .custom = none := by rfl
+
+theorem native_gsk_defaults (gtk : Gtk4) (i : RendererInput) (h : i.userGsk = .unset) :
+    gskDefaults gtk (selectRenderer i) .unset =
+      match (selectRenderer i).backend with
+      | .cpu => some ("cairo", "gl,vulkan")
+      | .gl => (glRenderer gtk).map (fun name => (name, "vulkan")) := by
+  rcases i with ⟨env, gpu, swHint, transparent, userGsk⟩
+  simp only at h
+  subst userGsk
+  cases gtk <;> cases transparent <;> cases env <;> cases gpu <;> cases swHint <;> rfl
 
 -- ---------------------------------------------------------------------------
 -- 2. Asynchronous Portal Appearance State Machine

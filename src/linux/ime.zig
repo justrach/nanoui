@@ -8,6 +8,13 @@
 //!    On Wayland a reset alone can leave the old candidate active at the new caret.
 //! 4. GTK 4 wants widget coordinates. GTK 3 wants GdkWindow coordinates, so a
 //!    windowless widget such as GtkGLArea adds its allocation in the parent's window.
+//! 5. No input method composes into a password field. The context says the field
+//!    is one, which a Wayland compositor obeys, its on-screen keyboard still up;
+//!    any other input method gives way to a second context, GTK's simple one.
+//!    Dead keys and Compose stay GTK's: the field shows no draft of them, and
+//!    must not end it.
+//! 6. Both contexts live as long as the surface. The one that sent the text that
+//!    moved the focus to a password may still use itself when the handlers return.
 const std = @import("std");
 const Surface = @import("surface.zig").Surface;
 const gtk = @import("gtk.zig");
@@ -16,6 +23,17 @@ const Rect = @import("../ui/types.zig").Rect;
 const byteOfCodepoint = @import("../ui/textfield_lines.zig").byteOfCodepoint;
 
 pub const State = struct {
+    /// The context has been told that the focused field is a password.
+    password: bool = false,
+    /// `Surface.im` is GTK's simple context, not the user's input method.
+    simple: bool = false,
+    /// The context not in use: GTK's simple one once a password needed it, or
+    /// the user's meanwhile.
+    other: ?*anyopaque = null,
+    /// The surface has the keyboard focus, and so has the context in use.
+    focused: bool = false,
+    /// What gives GTK 4's context the keys.
+    controller: ?*anyopaque = null,
     /// Committed UTF-8 text queued for the next build.
     pending_text: std.ArrayList(u8) = .empty,
     /// The preedit notification the next build will apply.
@@ -37,6 +55,7 @@ pub const State = struct {
     field_before: u64 = 0,
 
     pub fn deinit(state: *State, gpa: std.mem.Allocator) void {
+        if (state.other) |im| gtk.api.g_object_unref(im);
         state.pending_text.deinit(gpa);
         state.frame_text.deinit(gpa);
         if (state.preedit) |str| gtk.api.g_free(str);
@@ -46,20 +65,38 @@ pub const State = struct {
 
 pub fn connect(s: *Surface) void {
     if (!gtk.v4) gtk.connect(s.area, "unrealize", @ptrCast(&onUnrealize), s);
-    gtk.connect(s.im, "commit", @ptrCast(&onCommit), s);
-    gtk.connect(s.im, "preedit-changed", @ptrCast(&onPreeditChanged), s);
+    listen(s, s.im);
+}
+
+fn listen(s: *Surface, im: *anyopaque) void {
+    gtk.connect(im, "commit", @ptrCast(&onCommit), s);
+    gtk.connect(im, "preedit-changed", @ptrCast(&onPreeditChanged), s);
 }
 
 fn onUnrealize(_: *gtk.Widget, data: ?*anyopaque) callconv(.c) void {
     const s: *Surface = @ptrCast(@alignCast(data.?));
-    gtk.v3.gtk_im_context_set_client_window(s.im, null);
+    setClient(s, false);
+}
+
+/// Tells the contexts where they type: GTK 4's widget, GTK 3's window once
+/// the area has one.
+pub fn setClient(s: *Surface, there: bool) void {
+    setClientOf(s, s.im, there);
+    if (s.ime_state.other) |im| setClientOf(s, im, there);
+}
+
+fn setClientOf(s: *Surface, im: *anyopaque, there: bool) void {
+    if (gtk.v4) {
+        gtk.v4api.gtk_im_context_set_client_widget(im, if (there) s.area else null);
+    } else gtk.v3.gtk_im_context_set_client_window(im, if (there) gtk.v3.gtk_widget_get_window(s.area) else null);
 }
 
 pub fn disconnect(s: *Surface) void {
     const match_data = 1 << 4;
-    _ = gtk.api.g_signal_handlers_disconnect_matched(s.im, match_data, 0, 0, null, null, s);
-    _ = gtk.api.g_signal_handlers_disconnect_matched(s.area, match_data, 0, 0, null, null, s);
-    if (gtk.v4) gtk.v4api.gtk_im_context_set_client_widget(s.im, null) else gtk.v3.gtk_im_context_set_client_window(s.im, null);
+    for ([_]?*anyopaque{ s.im, s.ime_state.other, s.area }) |object| {
+        _ = gtk.api.g_signal_handlers_disconnect_matched(object orelse continue, match_data, 0, 0, null, null, s);
+    }
+    setClient(s, false);
     s.ime_state.deinit(s.gpa);
 }
 
@@ -71,17 +108,25 @@ fn syncInputTarget(s: *Surface) void {
     state.pending_preedit = .none;
 }
 
-fn onPreeditChanged(_: *anyopaque, data: ?*anyopaque) callconv(.c) void {
+fn onPreeditChanged(im: *anyopaque, data: ?*anyopaque) callconv(.c) void {
     const s: *Surface = @ptrCast(@alignCast(data.?));
-    if (s.ime_state.ignoring_callbacks or !s.ctx.focus_is_text) return;
+    // A password field shows no draft. Were it given a pending accent, the
+    // draft would seem ended and the reset would lose the accent.
+    if (!heard(s, im) or !s.ctx.focus_is_text or s.ctx.focused_password) return;
     syncInputTarget(s);
     s.ime_state.pending_preedit = .changed;
     s.frame();
 }
 
-fn onCommit(_: *anyopaque, str: [*:0]const u8, data: ?*anyopaque) callconv(.c) void {
+fn onCommit(im: *anyopaque, str: [*:0]const u8, data: ?*anyopaque) callconv(.c) void {
     const s: *Surface = @ptrCast(@alignCast(data.?));
-    if (!s.ime_state.ignoring_callbacks) queueCommit(s, std.mem.span(str));
+    if (heard(s, im)) queueCommit(s, std.mem.span(str));
+}
+
+/// Not from a call of ours into GTK, nor from an input method that answers
+/// after a password field took its place.
+fn heard(s: *Surface, im: *anyopaque) bool {
+    return im == s.im and !s.ime_state.ignoring_callbacks;
 }
 
 fn queueCommit(s: *Surface, text: []const u8) void {
@@ -180,14 +225,21 @@ fn cancelPreedit(s: *Surface) bool {
     return true;
 }
 
+pub fn focusIn(s: *Surface) void {
+    s.ime_state.focused = true;
+    gtk.api.gtk_im_context_focus_in(s.im);
+}
+
 pub fn focusOut(s: *Surface) void {
     // Some IMs commit or clear the draft synchronously during focus_out.
     // The field already contains it.
     const state = &s.ime_state;
     const was = if (state.marked_field != null) mute(state) else state.ignoring_callbacks;
     defer state.ignoring_callbacks = was;
+    state.focused = false;
     gtk.api.gtk_im_context_focus_out(s.im);
     finishPreedit(s);
+    if (state.password) resetContext(s);
 }
 
 pub fn afterBuild(s: *Surface) void {
@@ -208,13 +260,67 @@ fn endDraft(s: *Surface) void {
         c.focused_text == null or current_field != id or c.focused_text.?.marked == null
     else
         false;
-    if (preedit_ended) finishPreedit(s);
+    if (preedit_ended) {
+        finishPreedit(s);
+        // The draft came as the view moved the focus, and the field that has it
+        // now took it. No input method knows it there: it is plain text.
+        if (c.edits.getPtr(current_field)) |e| e.marked = null;
+    }
+    // An accent still waiting shows no draft in a password. It must not wait
+    // for the next field's letter.
+    if (left_previous_field and s.ime_state.password) resetContext(s);
     if ((left_previous_field or preedit_ended) and c.input.window_active) {
         const was = mute(&s.ime_state);
         defer s.ime_state.ignoring_callbacks = was;
         gtk.api.gtk_im_context_focus_out(s.im);
         gtk.api.gtk_im_context_focus_in(s.im);
     }
+    syncPassword(s);
+}
+
+/// Tells the user's context whether the focused field is a password, and keeps
+/// input methods out of one. The field has already dropped its draft.
+fn syncPassword(s: *Surface) void {
+    const state = &s.ime_state;
+    const password = s.ctx.focused_password;
+    if (state.password == password) return;
+    const was = mute(state);
+    defer state.ignoring_callbacks = was;
+    state.password = password;
+    const user = if (state.simple) state.other.? else s.im;
+    const purpose: c_int = if (password) input_purpose_password else input_purpose_free_form;
+    gtk.api.g_object_set(user, "input-purpose", purpose, @as(?*anyopaque, null));
+    const simple = password and composes(user);
+    if (state.simple == simple) return;
+    if (state.other == null) {
+        state.other = gtk.api.gtk_im_context_simple_new();
+        listen(s, state.other.?);
+        setClientOf(s, state.other.?, true);
+    }
+    if (state.focused) gtk.api.gtk_im_context_focus_out(s.im);
+    state.simple = simple;
+    std.mem.swap(*anyopaque, &s.im, &state.other.?);
+    if (state.controller) |keys| gtk.v4api.gtk_event_controller_key_set_im_context(keys, s.im);
+    if (state.focused) gtk.api.gtk_im_context_focus_in(s.im);
+}
+
+const input_purpose_free_form = 0;
+const input_purpose_password = 8;
+
+/// Whether the user's module is an input method that would compose into a
+/// password: every one but GTK's own. Wayland's leaves it to the compositor,
+/// which knows the field's purpose, and shows its on-screen keyboard only there.
+fn composes(im: *anyopaque) bool {
+    const contextId = gtk.api.gtk_im_multicontext_get_context_id;
+    const id = std.mem.span(contextId(im) orelse id: {
+        // GTK 3 chooses a module as the context is first used.
+        gtk.api.gtk_im_context_reset(im);
+        break :id contextId(im) orelse return true;
+    });
+    for ([_][]const u8{ "wayland", "waylandgtk", "gtk-im-context-simple", "gtk-im-context-none", "cedilla" }) |own| {
+        if (std.mem.eql(u8, id, own)) return false;
+    }
+    return true;
 }
 
 const Offset = struct { x: c_int = 0, y: c_int = 0 };
