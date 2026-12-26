@@ -1,6 +1,7 @@
 //! Shared text-editing helpers for `textField` and `textArea`: word and
 //! line selection by click count and drag granularity, `.system` undo/redo
 //! shortcuts, and caret blink timing.
+const std = @import("std");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 const EditState = ctx_mod.EditState;
@@ -117,6 +118,41 @@ pub fn handleUndoShortcuts(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *tf
         return true;
     }
     return false;
+}
+
+/// Commit the draft in place. Track both ends of the IME's selection in
+/// output bytes as the filter drops or changes the width of each scalar.
+pub fn unmark(b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *tf.Result) void {
+    const mark = e.marked orelse return;
+    const range: @import("text_services.zig").ByteRange = .{ .start = mark[0], .end = mark[1] };
+    if (opts.filter == null or !range.validIn(b.text())) {
+        e.marked = null;
+        return;
+    }
+    const filter = opts.filter.?;
+    const draft = b.text()[range.start..range.end];
+    var it = (std.unicode.Utf8View.init(draft) catch return).iterator();
+    var mapped: std.ArrayList(u8) = .empty;
+    defer mapped.deinit(std.heap.c_allocator);
+    var anchor = range.start;
+    var caret = range.start;
+    while (it.nextCodepoint()) |cp| {
+        const kept = filter(cp) orelse continue;
+        var bytes: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(kept, &bytes) catch continue;
+        mapped.appendSlice(std.heap.c_allocator, bytes[0..len]) catch return;
+        if (range.start + it.i <= e.anchor) anchor += len;
+        if (range.start + it.i <= e.caret) caret += len;
+    }
+
+    // Finish the whole mapping before touching the live draft or selection.
+    if (!std.mem.eql(u8, draft, mapped.items)) {
+        if (b.replace(range.start, range.end, mapped.items) != mapped.items.len) return;
+        r.changed = true;
+    }
+    e.anchor = anchor;
+    e.caret = caret;
+    e.marked = null;
 }
 
 pub fn commitUndo(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *const tf.Result, took_text: bool, took_key: bool) void {

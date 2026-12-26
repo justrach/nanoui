@@ -227,3 +227,109 @@ test "deleting with the caret inside a cluster keeps the other side" {
 test {
     _ = @import("apple_key_commands.zig");
 }
+
+test "unmark filters only the draft and remaps its selection" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    b.set("[old]");
+    var e: EditState = .{ .anchor = 1, .caret = 4 };
+    const opts: Options = .{ .filter = digits };
+    var r: Result = .{};
+    apply(&b, &e, .{ .set_marked = .{ .text = "x５6", .sel_start = 1, .sel_len = 3 } }, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("[x５6]", b.text());
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("[56]", b.text());
+    try std.testing.expectEqual(@as(usize, 1), e.anchor);
+    try std.testing.expectEqual(@as(usize, 2), e.caret);
+    try std.testing.expect(e.marked == null and r.changed);
+}
+
+test "unmark removes a fully rejected composition but leaves surrounding text" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    b.set("12");
+    var e: EditState = .{ .anchor = 1, .caret = 1 };
+    const opts: Options = .{ .filter = digits };
+    var r: Result = .{};
+    apply(&b, &e, .{ .set_marked = .{ .text = "ab", .sel_start = 2, .sel_len = 0 } }, opts, .{ .write = noClip }, &r);
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("12", b.text());
+    try std.testing.expectEqual(@as(usize, 1), e.caret);
+    try std.testing.expectEqual(e.caret, e.anchor);
+    try std.testing.expect(e.marked == null and r.changed);
+}
+
+test "unmark commits a filtered composition as one undo step" {
+    const ui = @import("ui.zig");
+    const Field = struct {
+        buf: TextBuffer = .{},
+        fn view(s: *@This(), c: *ui.Context) void {
+            _ = ui.textField(c, &s.buf, .{ .filter = digits });
+        }
+    };
+    var field: Field = .{};
+    defer field.buf.deinit();
+    field.buf.set("42");
+    field.buf.focus();
+    var t: ui.Tester = undefined;
+    try t.init(std.testing.allocator, .init(&field, Field.view), .{});
+    defer t.deinit();
+    t.settle(0.1);
+    t.textOps(&.{.{ .command = .select_all }});
+    t.textOps(&.{.{ .set_marked = .{ .text = "x", .sel_start = 1, .sel_len = 0 } }});
+    t.textOps(&.{.{ .set_marked = .{ .text = "x５", .sel_start = 4, .sel_len = 0 } }});
+    try std.testing.expectEqualStrings("x５", field.buf.text());
+    t.textOps(&.{.unmark});
+    try std.testing.expectEqualStrings("5", field.buf.text());
+    try std.testing.expect(t.ctx.focused_text.?.marked == null);
+    try std.testing.expectEqual(@as(usize, 1), t.ctx.focused_text.?.caret);
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true }));
+    try std.testing.expectEqualStrings("42", field.buf.text());
+    try std.testing.expect(t.shortcut(.{ .key = 'z', .cmd = true, .shift = true }));
+    try std.testing.expectEqualStrings("5", field.buf.text());
+}
+
+test "unmark expands UTF-8 once and ignores a later unmark" {
+    const expand = struct {
+        fn map(cp: u21) ?u21 {
+            return if (cp == 'x') '界' else null;
+        }
+    }.map;
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    var e: EditState = .{};
+    var r: Result = .{};
+    const opts: Options = .{ .filter = expand };
+    const input: [512]u8 = @splat('x');
+    const expected: [512][3]u8 = @splat("界".*);
+    apply(&b, &e, .{ .set_marked = .{ .text = &input, .sel_start = 341, .sel_len = 1 } }, opts, .{ .write = noClip }, &r);
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings(std.mem.asBytes(&expected), b.text());
+    try std.testing.expectEqual(@as(usize, 1023), e.anchor);
+    try std.testing.expectEqual(@as(usize, 1026), e.caret);
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expect(!r.changed);
+    try std.testing.expectEqualStrings(std.mem.asBytes(&expected), b.text());
+}
+
+test "unmark after a final insert does not reapply the filter" {
+    const increment = struct {
+        fn map(cp: u21) ?u21 {
+            return cp + 1;
+        }
+    }.map;
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    var e: EditState = .{};
+    var r: Result = .{};
+    const opts: Options = .{ .filter = increment };
+    apply(&b, &e, .{ .set_marked = .{ .text = "a", .sel_start = 1, .sel_len = 0 } }, opts, .{ .write = noClip }, &r);
+    apply(&b, &e, .{ .insert = "b" }, opts, .{ .write = noClip }, &r);
+    r = .{};
+    apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
+    try std.testing.expectEqualStrings("c", b.text());
+    try std.testing.expect(!r.changed);
+}
