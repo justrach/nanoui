@@ -182,9 +182,10 @@ fn pointInSelection(c: *Context, s: []const u8, style: types.TextStyle, lines: [
 
 /// Fills bytes [lo, hi) line by line inside the scrolling box (`layout.zig` applies `-scroll_y`).
 fn spanRects(c: *Context, s: []const u8, style: types.TextStyle, lines: []const Line, lo: usize, hi: usize, lh: f32, scroll: f32, view_h: f32, color: types.Color, under: bool) void {
-    for (lines, 0..) |l, i| {
+    const first = lines_mod.firstVisible(lines.len, lh, scroll);
+    for (lines[first..], first..) |l, i| {
         const y = @as(f32, @floatFromInt(i)) * lh;
-        if (y + lh < scroll or y > scroll + view_h) continue;
+        if (y > scroll + view_h) break;
         if (hi <= l.start or lo > l.end or (lo == l.end and hi > lo and i + 1 < lines.len and lines[i + 1].start == l.end)) continue;
         const x0 = caretX(c, s, style, l, @max(lo, l.start));
         // Past the end of the line: its newline is selected too.
@@ -419,11 +420,13 @@ pub fn textArea(c: *Context, buffer: *tf.TextBuffer, opts: AreaOptions) tf.Resul
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
     if (focused and hi > lo) spanRects(c, s, style, lines, lo, hi, lh, e.scroll_y, view_h, opts.selection_color orelse th.accent.alpha(0.28), false);
+    const first = lines_mod.firstVisible(lines.len, lh, e.scroll_y);
     if (s.len == 0) {
         _ = c.leaf(.{ .absolute = true }, .{ .text = .{ .str = opts.placeholder, .style = style, .color = th.muted } }, null);
-    } else for (lines, 0..) |l, n| {
+    } else for (lines[first..], first..) |l, n| {
         const y = @as(f32, @floatFromInt(n)) * lh;
-        if (y + lh < e.scroll_y or y > e.scroll_y + view_h or l.end == l.start) continue;
+        if (y > e.scroll_y + view_h) break;
+        if (l.end == l.start) continue;
         _ = c.leaf(.{ .absolute = true, .offset = .{ .y = y } }, .{ .text = .{ .str = s[l.start..l.end], .style = style, .color = opts.color orelse th.text } }, null);
         if (focused) for (miss) |r| {
             if (r.end <= l.start or r.start >= l.end) continue;

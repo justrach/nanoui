@@ -61,9 +61,59 @@ pub fn drawn(style: types.TextStyle, color: types.Color) types.TextStyle {
 
 /// The line the caret at byte `at` is drawn on: at a wrap, the next one.
 pub fn lineOf(lines: []const Line, at: usize) usize {
-    var k: usize = 0;
-    while (k + 1 < lines.len and lines[k + 1].start <= at) k += 1;
-    return k;
+    var lo: usize = 0;
+    var hi = lines.len;
+    while (lo + 1 < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (lines[mid].start <= at) lo = mid else hi = mid;
+    }
+    return lo;
+}
+
+/// First row whose bottom touches the view. Compare the same rounded
+/// coordinates as drawing: dividing scroll by lh can skip an edge row.
+pub fn firstVisible(count: usize, lh: f32, scroll: f32) usize {
+    if (scroll <= lh) return 0;
+    var lo: usize = 0;
+    var hi = count;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const y = @as(f32, @floatFromInt(mid)) * lh;
+        if (y + lh < scroll) lo = mid + 1 else hi = mid;
+    }
+    return lo;
+}
+
+test "caret lookup matches a scan at wraps, empty lines and beyond the end" {
+    var lines: [129]Line = undefined;
+    var start: usize = 0;
+    for (&lines, 0..) |*l, i| {
+        const end = start + i % 7;
+        l.* = .{ .start = start, .end = end, .stop = end };
+        start = end + i % 2;
+    }
+    for (0..start + 2) |at| {
+        var expected: usize = 0;
+        for (lines, 0..) |line, i| {
+            if (line.start > at) break;
+            expected = i;
+        }
+        try std.testing.expectEqual(expected, lineOf(&lines, at));
+    }
+}
+
+test "first visible row matches a scan at fractional heights and scroll positions" {
+    const count = 301;
+    for ([_]f32{ 12, 17.3, 22.625 }) |lh| {
+        for (0..count + 1) |row| {
+            const top = @as(f32, @floatFromInt(row)) * lh;
+            for ([_]f32{ top, top + 0.25, top + lh }) |scroll| {
+                var expected: usize = 0;
+                while (expected < count and @as(f32, @floatFromInt(expected)) * lh + lh < scroll) expected += 1;
+                try std.testing.expectEqual(expected, firstVisible(count, lh, scroll));
+            }
+        }
+    }
 }
 
 /// The caret's x in its line. A line's `end` leaves its trailing spaces out
@@ -145,9 +195,10 @@ pub fn draw(c: *Context, id: u64, s: []const u8, e: *EditState, style: types.Tex
     _ = c.leaf(.{ .width = .{ .px = 1 }, .height = .{ .px = total } }, .none, null);
     const lo = @min(e.caret, e.anchor);
     const hi = @max(e.caret, e.anchor);
-    for (lines, 0..) |l, row| {
+    const first = firstVisible(lines.len, lh, e.scroll_y);
+    for (lines[first..], first..) |l, row| {
         const y = @as(f32, @floatFromInt(row)) * lh;
-        if (y + lh < e.scroll_y or y > e.scroll_y + view_h) continue;
+        if (y > e.scroll_y + view_h) break;
         if (focused and hi > lo and hi >= l.start and lo <= l.stop) {
             const x0 = caretX(c, s, style, l, @max(lo, l.start));
             // A selection across the line's end covers a space's width past it.

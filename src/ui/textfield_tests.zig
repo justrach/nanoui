@@ -58,6 +58,39 @@ test "composition, selection, commands" {
     try std.testing.expectEqualStrings("", b.text());
 }
 
+test "line commands use the caret's paragraph only in multiline fields" {
+    var b: TextBuffer = .{};
+    defer b.deinit();
+    for ([_]bool{ false, true }) |multi| {
+        const opts: Options = .{ .multiline = multi };
+        var e: EditState = .{ .caret = 5, .anchor = 5 };
+        var r: Result = .{};
+        b.set("a\n界b\nc");
+        const start: usize = if (multi) 2 else 0;
+        const end: usize = if (multi) 6 else b.text().len;
+        apply(&b, &e, .{ .command = .select_line_start }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(start, e.caret);
+        try std.testing.expectEqual(5, e.anchor);
+        apply(&b, &e, .{ .command = .move_line_end }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(end, e.caret);
+        try std.testing.expectEqual(end, e.anchor);
+        apply(&b, &e, .{ .command = .move_line_start }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(start, e.anchor);
+        apply(&b, &e, .{ .command = .select_line_end }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqual(end, e.caret);
+        try std.testing.expectEqual(start, e.anchor);
+        apply(&b, &e, .{ .command = .delete_to_line_end }, opts, .{ .write = noClip }, &r);
+        try std.testing.expectEqualStrings(if (multi) "a\n\nc" else "", b.text());
+        if (multi) {
+            // At a boundary the adjacent newline itself goes away.
+            apply(&b, &e, .{ .command = .delete_to_line_start }, opts, .{ .write = noClip }, &r);
+            apply(&b, &e, .{ .command = .delete_to_line_end }, opts, .{ .write = noClip }, &r);
+            try std.testing.expectEqualStrings("ac", b.text());
+            try std.testing.expectEqual(1, e.caret);
+        }
+    }
+}
+
 test "a suggestion is taken with → at the end" {
     var b: TextBuffer = .{};
     defer b.deinit();
@@ -313,6 +346,23 @@ test "unmark expands UTF-8 once and ignores a later unmark" {
     apply(&b, &e, .unmark, opts, .{ .write = noClip }, &r);
     try std.testing.expect(!r.changed);
     try std.testing.expectEqualStrings(std.mem.asBytes(&expected), b.text());
+}
+
+test "filtering on the stack and spilling preserve the same reversed selection" {
+    const prefix: [1023]u8 = @splat('7');
+    for ([_]usize{ 0, 1022, 1023 }) |n| {
+        var input: [prefix.len + "x５6".len]u8 = undefined;
+        @memcpy(input[0..n], prefix[0..n]);
+        @memcpy(input[n..][0.."x５6".len], "x５6");
+        var mapped: textedit.Filtered = .{};
+        defer mapped.deinit();
+        var sel = [2]usize{ n + "x５6".len, n + 1 };
+        const text = try mapped.map(digits, input[0 .. n + "x５6".len], &sel);
+        try std.testing.expectEqualStrings(prefix[0..n], text[0..n]);
+        try std.testing.expectEqualStrings("56", text[n..]);
+        try std.testing.expectEqual([2]usize{ n + 2, n }, sel);
+        try std.testing.expectEqual(n + 2 > mapped.scratch.len, mapped.spill.capacity != 0);
+    }
 }
 
 test "unmark after a final insert does not reapply the filter" {
