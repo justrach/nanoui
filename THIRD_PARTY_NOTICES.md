@@ -36,7 +36,7 @@ curve, and the backdrop, averaged and blurred. It's under the same license.
 ## GPUI
 
 nanoui's native UI follows designs from
-[GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), part of
+[GPUI](https://github.com/zed-industries/gpui), part of
 Zed, Copyright 2022–2025 Zed Industries, Inc.:
 - elements styled by method chains (`src/ui/div.zig`);
 - the virtualized `uniform_list` (`src/ui/list.zig`);
