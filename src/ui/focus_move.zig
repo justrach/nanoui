@@ -282,3 +282,25 @@ test "pick: reaches a box past the first few hundred" {
     // From box 300 (id 301), down is box 301: one a capped list would drop.
     try testing.expectEqual(@as(?u64, 302), pick(cands[300].rect, &cands, .down));
 }
+
+const Level = struct {
+    v: f32 = 0.5,
+    fn view(s: *Level, c: *ui.Context) void {
+        _ = ui.slider(c, &s.v, .{ .focusable = true });
+    }
+};
+
+test "a focused slider steps with Left and Right, from a remote or a keyboard" {
+    var s: Level = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&s, Level.view), .{});
+    defer t.deinit();
+    t.frame();
+    try testing.expect(move(&t.ctx, .down));
+    t.frame();
+    try testing.expect(t.shortcut(.{ .key = ui.Shortcut.right }));
+    try testing.expectApproxEqAbs(@as(f32, 0.6), s.v, 0.001);
+    t.key(.left);
+    t.key(.left);
+    try testing.expectApproxEqAbs(@as(f32, 0.4), s.v, 0.001);
+}
