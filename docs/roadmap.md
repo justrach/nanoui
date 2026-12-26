@@ -1,11 +1,17 @@
 # nanoui Roadmap
 
-Baseline: **[`v0.16.2`](https://github.com/justrach/nanoui/releases/tag/v0.16.2)** (2026-12-24).
+Baseline: **[`v0.16.3`](https://github.com/justrach/nanoui/releases/tag/v0.16.3)** (2026-12-26).
 See [Benchmarks](benchmarks.md) for macOS, iOS, iPadOS, CPU-raster, and Linux numbers (measured on `v0.14.7`–`v0.14.8`), [CLI Reference](cli.md) for `nui` workflows, [docs/ios.md](ios.md) for iOS/iPadOS bundling, [docs/android.md](android.md) for Android details, and the [platform matrix](platform-matrix.md) for which host has each feature today.
 
 ---
 
 ## Shipped Recently
+
+### `v0.16.3` (2026-12-26)
+
+- **Text input:** filtered pastes and replacements keep all accepted text past 1,024 bytes. Input methods that finish composition with `unmark` now apply the filter once and preserve the selection. Thanks to [@mabrahamsen](https://github.com/mabrahamsen) for [#603](https://github.com/justrach/nanoui/pull/603) and [#605](https://github.com/justrach/nanoui/pull/605).
+- **Long edits:** typing no longer scans the paragraph for line boundaries. Multiline fields and text areas find the caret by binary search and draw only the visible rows. Short filtered compositions use stack storage.
+- **Linux and fonts:** GTK 4 releases OpenGL resources when a window closes. The built-in font matcher prefers normal-width faces and remembers widths in its on-disk index. Thanks to [@Zakkaus](https://github.com/Zakkaus) for [#600](https://github.com/justrach/nanoui/pull/600) and [#601](https://github.com/justrach/nanoui/pull/601).
 
 ### `v0.16.2` (2026-12-24)
 

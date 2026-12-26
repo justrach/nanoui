@@ -120,8 +120,44 @@ pub fn handleUndoShortcuts(c: *Context, b: *tf.TextBuffer, e: *EditState, r: *tf
     return false;
 }
 
-/// Commit the draft in place. Track both ends of the IME's selection in
-/// output bytes as the filter drops or changes the width of each scalar.
+/// One filtered edit. Keep short results on the stack, even for an IME
+/// commit. Build the entire result before touching the live buffer.
+pub const Filtered = struct {
+    scratch: [1024]u8 = undefined,
+    spill: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(out: *Filtered) void {
+        out.spill.deinit(std.heap.c_allocator);
+    }
+
+    /// Map each scalar once. Selection offsets are relative to the input
+    /// (then output) so dropping or widening a scalar moves both ends.
+    pub inline fn map(out: *Filtered, filter: *const fn (u21) ?u21, input: []const u8, selection: ?*[2]usize) ![]const u8 {
+        var it = (try std.unicode.Utf8View.init(input)).iterator();
+        var ends = [2]usize{ 0, 0 };
+        var n: usize = 0;
+        while (it.nextCodepoint()) |cp| {
+            const kept = filter(cp) orelse continue;
+            var bytes: [4]u8 = undefined;
+            const len = std.unicode.utf8Encode(kept, &bytes) catch continue;
+            if (n + len <= out.scratch.len) {
+                @memcpy(out.scratch[n..][0..len], bytes[0..len]);
+            } else {
+                if (out.spill.items.len == 0) try out.spill.appendSlice(std.heap.c_allocator, out.scratch[0..n]);
+                try out.spill.appendSlice(std.heap.c_allocator, bytes[0..len]);
+            }
+            n += len;
+            if (selection) |sel| {
+                if (it.i <= sel[0]) ends[0] = n;
+                if (it.i <= sel[1]) ends[1] = n;
+            }
+        }
+        if (selection) |sel| sel.* = ends;
+        return if (n <= out.scratch.len) out.scratch[0..n] else out.spill.items;
+    }
+};
+
+/// Commit the draft in place, preserving the IME's selection.
 pub fn unmark(b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *tf.Result) void {
     const mark = e.marked orelse return;
     const range: @import("text_services.zig").ByteRange = .{ .start = mark[0], .end = mark[1] };
@@ -129,29 +165,17 @@ pub fn unmark(b: *tf.TextBuffer, e: *EditState, opts: tf.Options, r: *tf.Result)
         e.marked = null;
         return;
     }
-    const filter = opts.filter.?;
     const draft = b.text()[range.start..range.end];
-    var it = (std.unicode.Utf8View.init(draft) catch return).iterator();
-    var mapped: std.ArrayList(u8) = .empty;
-    defer mapped.deinit(std.heap.c_allocator);
-    var anchor = range.start;
-    var caret = range.start;
-    while (it.nextCodepoint()) |cp| {
-        const kept = filter(cp) orelse continue;
-        var bytes: [4]u8 = undefined;
-        const len = std.unicode.utf8Encode(kept, &bytes) catch continue;
-        mapped.appendSlice(std.heap.c_allocator, bytes[0..len]) catch return;
-        if (range.start + it.i <= e.anchor) anchor += len;
-        if (range.start + it.i <= e.caret) caret += len;
-    }
-
-    // Finish the whole mapping before touching the live draft or selection.
-    if (!std.mem.eql(u8, draft, mapped.items)) {
-        if (b.replace(range.start, range.end, mapped.items) != mapped.items.len) return;
+    var selection = [2]usize{ e.anchor -| range.start, e.caret -| range.start };
+    var mapped: Filtered = .{};
+    defer mapped.deinit();
+    const text = mapped.map(opts.filter.?, draft, &selection) catch return;
+    if (!std.mem.eql(u8, draft, text)) {
+        if (b.replace(range.start, range.end, text) != text.len) return;
         r.changed = true;
     }
-    e.anchor = anchor;
-    e.caret = caret;
+    e.anchor = range.start + selection[0];
+    e.caret = range.start + selection[1];
     e.marked = null;
 }
 
