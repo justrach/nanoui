@@ -593,7 +593,7 @@ notices; see [third-party notices](THIRD_PARTY_NOTICES.md). `apps/nanocua` keeps
 
 ## Credits
 
-nanoui stands on [mygo](https://github.com/egoist/mygo), [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), [gpui-motion](https://github.com/1bye/gpui-motion) and [GPUI Kit](https://github.com/longbridge/gpui-component). Details are in [docs/credits.md](docs/credits.md).
+nanoui stands on [mygo](https://github.com/egoist/mygo), [GPUI](https://github.com/zed-industries/gpui), [gpui-motion](https://github.com/1bye/gpui-motion) and [GPUI Kit](https://github.com/longbridge/gpui-component). Details are in [docs/credits.md](docs/credits.md).
 
 <p align="center"><sub>Built in Zig 0.17 · <a href="https://discord.gg/EmTpv7rmTA">Discord</a> · <a href="AGENTS.md">AGENTS.md</a> · <a href="docs/benchmarks.md">benchmarks</a> · <a href="docs/roadmap.md">roadmap</a> · <a href="LICENSE">MIT</a> · <a href="THIRD_PARTY_NOTICES.md">third-party notices</a></sub></p>
 
