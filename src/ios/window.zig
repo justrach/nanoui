@@ -83,6 +83,8 @@ pub const Window = struct {
     title: [256:0]u8 = @splat(0),
 
     pub fn create(app: *App, options: Options) !*Window {
+        // tvOS has no WebKit: a TV's windows are native UI.
+        if (@import("builtin").os.tag == .tvos and options.content == .page) return error.PagesUnsupported;
         const self = try app.gpa.create(Window);
         self.* = .{
             .app = app,
@@ -112,7 +114,7 @@ pub const Window = struct {
         self.controller = vc;
         objc.msg(void, vc, "setModalPresentationStyle:", .{@as(objc.NSInteger, 0)}); // full screen
         objc.msg(void, vc, "setTitle:", .{objc.nsString(std.mem.sliceTo(&self.title, 0))});
-        const view = self.view orelse return self.realizePage(vc);
+        const view = self.view orelse return if (@import("builtin").os.tag == .tvos) {} else self.realizePage(vc);
         self.surface = Surface.create(self, view, self.theme, self.full_bleed) catch |err| {
             std.log.err("nanoui: window: {s}", .{@errorName(err)});
             return;

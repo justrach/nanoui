@@ -10,7 +10,7 @@
 //!     if (try kv.get(gpa, "starred")) |v| { defer gpa.free(v); ... }
 const std = @import("std");
 const builtin = @import("builtin");
-const apple = builtin.os.tag == .ios or builtin.os.tag == .macos;
+const apple = builtin.os.tag == .ios or builtin.os.tag == .tvos or builtin.os.tag == .macos;
 const objc = if (apple) @import("../objc.zig") else struct {};
 
 pub const Store = struct {

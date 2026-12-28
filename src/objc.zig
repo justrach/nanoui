@@ -9,7 +9,7 @@ const builtin = @import("builtin");
 
 /// UIKit (iOS), not AppKit: the few classes the shared Apple code names
 /// differ (`UIFont` for `NSFont`, `UIImage` for `NSImage`).
-pub const uikit = @import("builtin").os.tag == .ios;
+pub const uikit = @import("builtin").os.tag == .ios or @import("builtin").os.tag == .tvos;
 /// The system font class, toll-free bridged with CTFont on both.
 pub const font_class: [:0]const u8 = if (uikit) "UIFont" else "NSFont";
 

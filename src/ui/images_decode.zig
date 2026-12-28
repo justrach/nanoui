@@ -13,7 +13,7 @@ const Info = images.Info;
 const Decoded = images.Decoded;
 const Source = images.Source;
 
-const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios);
+const portable = build_options.portable or !(builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos);
 const imageio = if (portable) void else @import("image.zig");
 
 /// Larger pictures are refused rather than copied (64 megapixels).

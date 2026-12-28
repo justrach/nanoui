@@ -262,7 +262,11 @@ test "navigation_policy authorizes initial request, cancels redirects and subfra
     const req0 = srv.copyReq(0).?;
     defer gpa.free(req0);
     try testing.expect(std.mem.indexOf(u8, req0, "X-Policy-Token: ok") != null or std.mem.indexOf(u8, req0, "x-policy-token: ok") != null);
-    platform.runFor(0.25);
+    // The server counts a request before it answers it: the page has yet to
+    // arrive, and its frame to ask the policy.
+    const frame_end = clock.now() + 5.0;
+    while (state.denied_hits == 0 and clock.now() < frame_end) platform.runFor(0.01);
+    platform.runFor(0.15);
     try testing.expect(state.saw_main);
     try testing.expect(state.denied_hits >= 1);
     if (mac) try testing.expect(state.saw_subframe);

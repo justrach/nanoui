@@ -1,6 +1,8 @@
-//! iOS app bundles from build.zig: an executable and its Info.plist in a
-//! `Name.app` folder, which the Simulator installs as is and a device
-//! installs once signed. nanoui's build.zig bundles its examples with it,
+//! iOS and tvOS app bundles from build.zig: an executable and its
+//! Info.plist in a `Name.app` folder, which the Simulator installs as is
+//! and a device installs once signed. The target says which: an Apple TV's
+//! (`aarch64-tvos`, `aarch64-tvos-simulator`) gets tvOS's plist, tools and
+//! its catalog's brand assets (the icon's layers and the Top Shelf image). nanoui's build.zig bundles its examples with it,
 //! and exports it for apps (`@import("nanoui").ios.app(b, exe, .{...})`).
 const std = @import("std");
 
@@ -26,6 +28,12 @@ pub const Options = struct {
     /// `app_icon` set becomes the icon, the rest `Assets.car`.
     assets: ?std.Build.LazyPath = null,
     app_icon: []const u8 = "AppIcon",
+    /// tvOS: the catalog's brand assets (`.brandassets`), Xcode's name by
+    /// default: the layered icons and the Top Shelf image (`Top Shelf Image`,
+    /// `Top Shelf Image Wide`), which the Home screen shows over the app's
+    /// row while it is in the top row. A dynamic Top Shelf is an extension
+    /// (`extensions`: a TV Services `.appex`).
+    brand_assets: []const u8 = "App Icon & Top Shelf Image",
     /// Files the app reads from its bundle (fonts, sounds, a privacy
     /// manifest), by the name they have there.
     resources: []const Part = &.{},
@@ -93,11 +101,13 @@ fn finished(b: *std.Build, made: std.Build.LazyPath, target: std.Target, opts: O
     if (opts.sign) |s| run.addFileArg(s.profile) else run.addArg("");
     if (opts.entitlements) |e| run.addFileArg(e) else run.addArg("");
     if (opts.assets) |catalog| {
-        const simulator = target.abi == .simulator;
+        const p = platform(target);
         const min = target.os.version_range.semver.min;
         const actool = b.addSystemCommand(&.{ "xcrun", "actool", "--notices", "--warnings", "--errors", "--output-format", "human-readable-text" });
-        actool.addArgs(&.{ "--platform", if (simulator) "iphonesimulator" else "iphoneos", "--minimum-deployment-target", b.fmt("{d}.{d}", .{ min.major, min.minor }) });
-        actool.addArgs(&.{ "--target-device", "iphone", "--target-device", "ipad", "--app-icon", opts.app_icon, "--output-partial-info-plist" });
+        actool.addArgs(&.{ "--platform", p.sdk, "--minimum-deployment-target", b.fmt("{d}.{d}", .{ min.major, min.minor }) });
+        if (p.tv) {
+            actool.addArgs(&.{ "--target-device", "tv", "--app-icon", opts.brand_assets, "--output-partial-info-plist" });
+        } else actool.addArgs(&.{ "--target-device", "iphone", "--target-device", "ipad", "--app-icon", opts.app_icon, "--output-partial-info-plist" });
         const partial = actool.addOutputFileArg("partial.plist");
         actool.addArg("--compile");
         const compiled = actool.addOutputDirectoryArg("compiled");
@@ -147,7 +157,8 @@ fn buildProgram(b: *std.Build, exe: *std.Build.Step.Compile, want_symbols: bool)
         return .{ .bin = stamped(b, exe, stripped(b, exe, exe.getEmittedBin(), symbols)), .dsym = if (symbols) |s| s.path else null };
     }
     const min = target.os.version_range.semver.min;
-    const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "iphoneos", "clang", "-target", b.fmt("arm64-apple-ios{d}.{d}", .{ min.major, min.minor }) });
+    const plat = platform(target);
+    const link = b.addSystemCommand(&.{ "xcrun", "-sdk", plat.sdk, "clang", "-target", b.fmt("arm64-apple-{s}{d}.{d}", .{ plat.triple, min.major, min.minor }) });
     if (collect_symbols) {
         // Keep the DWARF of each member. Zig can lose it when combining C
         // and Zig modules into the single object used by the usual link.
@@ -206,18 +217,43 @@ fn dsym(b: *std.Build, exe: *std.Build.Step.Compile, linked: std.Build.LazyPath)
 /// built with an earlier one: on iOS 27.1, the iPhone Duo's full inner
 /// screen (a narrower window without it) and its fold's reserved regions.
 fn stamped(b: *std.Build, exe: *std.Build.Step.Compile, bin: std.Build.LazyPath) std.Build.LazyPath {
-    const min = exe.root_module.resolved_target.?.result.os.version_range.semver.min;
+    const target = exe.root_module.resolved_target.?.result;
+    const min = target.os.version_range.semver.min;
+    const p = platform(target);
     const run = b.addSystemCommand(&.{
         "sh",    "-c",
         \\set -e
-        \\sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-        \\xcrun vtool -set-build-version iossim "$1" "$sdk" -replace -output "$3" "$2" 2>/dev/null
+        \\sdk="$(xcrun --sdk "$4" --show-sdk-version)"
+        \\xcrun vtool -set-build-version "$5" "$1" "$sdk" -replace -output "$3" "$2" 2>/dev/null
         \\codesign -f -s - "$3" 2>/dev/null
         ,
         "stamp", b.fmt("{d}.{d}", .{ min.major, min.minor }),
     });
     run.addFileArg(bin);
-    return run.addOutputFileArg(exe.name);
+    const out = run.addOutputFileArg(exe.name);
+    // vtool has a name for the iOS Simulator but none for tvOS's: its
+    // number, PLATFORM_TVOSSIMULATOR (mach-o/loader.h), does.
+    run.addArgs(&.{ p.sdk, if (p.tv) "8" else "iossim" });
+    return out;
+}
+
+/// What Xcode's tools call the target's platform.
+pub const Platform = struct {
+    tv: bool,
+    /// The SDK (`xcrun --sdk`, actool's `--platform`).
+    sdk: []const u8,
+    /// Info.plist's `CFBundleSupportedPlatforms`.
+    plist: []const u8,
+    /// clang's `-target arm64-apple-<triple><version>`.
+    triple: []const u8,
+};
+
+pub fn platform(target: std.Target) Platform {
+    const sim = target.abi == .simulator;
+    return if (target.os.tag == .tvos)
+        .{ .tv = true, .sdk = if (sim) "appletvsimulator" else "appletvos", .plist = if (sim) "AppleTVSimulator" else "AppleTVOS", .triple = "tvos" }
+    else
+        .{ .tv = false, .sdk = if (sim) "iphonesimulator" else "iphoneos", .plist = if (sim) "iPhoneSimulator" else "iPhoneOS", .triple = "ios" };
 }
 
 /// A release's program without its local symbols (about a tenth of it),
@@ -246,6 +282,7 @@ pub fn runInSimulator(b: *std.Build, bundle: std.Build.LazyPath, opts: Options, 
 /// The Info.plist: a full screen app (a launch screen), scenes from code
 /// (nanoui's scene delegate), ProMotion's 120 Hz, every orientation.
 pub fn infoPlist(b: *std.Build, exe_name: []const u8, target: std.Target, opts: Options) []const u8 {
+    if (platform(target).tv) return tvInfoPlist(b, exe_name, target, opts);
     const simulator = target.abi == .simulator;
     const min = target.os.version_range.semver.min;
     return b.fmt(
@@ -298,6 +335,39 @@ pub fn infoPlist(b: *std.Build, exe_name: []const u8, target: std.Target, opts: 
         if (opts.location_usage) |why| b.fmt("  <key>NSLocationWhenInUseUsageDescription</key><string>{s}</string>", .{escaped(b, why)}) else "",
         opts.info,
     });
+}
+
+/// tvOS's Info.plist: the TV family, its light or dark look followed, no
+/// orientations or files to share; scenes from code as on iOS.
+fn tvInfoPlist(b: *std.Build, exe_name: []const u8, target: std.Target, opts: Options) []const u8 {
+    const min = target.os.version_range.semver.min;
+    return b.fmt(
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        \\<plist version="1.0">
+        \\<dict>
+        \\  <key>CFBundleDevelopmentRegion</key><string>en</string>
+        \\  <key>CFBundleExecutable</key><string>{s}</string>
+        \\  <key>CFBundleIdentifier</key><string>{s}</string>
+        \\  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+        \\  <key>CFBundleName</key><string>{s}</string>
+        \\  <key>CFBundleDisplayName</key><string>{s}</string>
+        \\  <key>CFBundlePackageType</key><string>APPL</string>
+        \\  <key>CFBundleShortVersionString</key><string>{s}</string>
+        \\  <key>CFBundleVersion</key><string>{s}</string>
+        \\  <key>CFBundleSupportedPlatforms</key><array><string>{s}</string></array>
+        \\  <key>LSRequiresIPhoneOS</key><true/>
+        \\  <key>MinimumOSVersion</key><string>{d}.{d}</string>
+        \\  <key>UIDeviceFamily</key><array><integer>3</integer></array>
+        \\  <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
+        \\  <key>UIUserInterfaceStyle</key><string>Automatic</string>
+        \\  <key>UIApplicationSceneManifest</key>
+        \\  <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+        \\{s}
+        \\</dict>
+        \\</plist>
+        \\
+    , .{ exe_name, opts.id, opts.name, opts.name, opts.version, opts.version, platform(target).plist, min.major, min.minor, opts.info });
 }
 
 /// `text` with XML's special characters escaped, for a plist string.

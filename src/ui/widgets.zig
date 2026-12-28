@@ -284,7 +284,9 @@ pub const ButtonOptions = struct {
     icon: []const u8 = "",
     /// Enabled buttons can take Tab focus and activate with Return or Space.
     /// Visible keyboard focus uses the configured `Context.focus_ring`.
-    focusable: bool = false,
+    /// On tvOS they do unless told not to: the remote reaches only what
+    /// takes the focus.
+    focusable: bool = @import("builtin").os.tag == .tvos,
 };
 
 pub fn button(c: *Context, title: []const u8, opts: ButtonOptions) Interaction {
@@ -440,6 +442,10 @@ pub const SliderOptions = struct {
     width: types.Length = .{ .px = 200 },
     /// What VoiceOver calls it ("Volume"); the text left of it otherwise.
     label: []const u8 = "",
+    /// Tab (or a remote) reaches it, and while it has the focus Left and
+    /// Right step it a tenth of its range. On tvOS it does unless told not
+    /// to: the remote reaches only what takes the focus.
+    focusable: bool = @import("builtin").os.tag == .tvos,
 };
 
 /// A slider over `value`; returns true while it changes it.
@@ -448,12 +454,22 @@ pub fn slider(c: *Context, value: *f32, opts: SliderOptions) bool {
     const knob: f32 = 18;
     const i = c.open(.{ .direction = .row, .width = opts.width, .height = .{ .px = 22 }, .align_items = .center, .control = true }, null);
     defer c.end();
-    const it = c.interact(i, .{});
+    const it = c.interact(i, .{ .focusable = opts.focusable });
     // VoiceOver reads it, and swipes step it a tenth of its range.
     const range = opts.max - opts.min;
+    var changed = false;
+    const key_step: i32 = if (!it.focused) 0 else if (c.shortcut(.{ .key = ctx_mod.Shortcut.left })) -1 else if (c.shortcut(.{ .key = ctx_mod.Shortcut.right })) 1 else if (c.input.key == .left) -1 else if (c.input.key == .right) 1 else 0;
+    if (key_step != 0) {
+        c.input.key = null;
+        const v = std.math.clamp(value.* + @as(f32, @floatFromInt(key_step)) * range / 10, opts.min, opts.max);
+        if (v != value.*) {
+            value.* = v;
+            changed = true;
+        }
+        c.changed = true;
+    }
     const shown = if (opts.min == 0 and opts.max == 1) c.print("{d:.0}%", .{value.* * 100}) else c.print("{d:.1}", .{value.*});
     c.adjustable(i, .{ .label = opts.label, .value = shown });
-    var changed = false;
     if (it.a11y_step != 0) {
         const v = std.math.clamp(value.* + @as(f32, @floatFromInt(it.a11y_step)) * range / 10, opts.min, opts.max);
         if (v != value.*) {
@@ -483,6 +499,7 @@ pub fn slider(c: *Context, value: *f32, opts: SliderOptions) bool {
         .shadow = .{ .color = .{ .a = 0.2 + 0.1 * hover }, .blur = 3 + 2 * hover, .y = 1 },
     }, .none, null);
     _ = c.leaf(.{ .grow = 1 - t, .height = .{ .px = 4 }, .radius = 2, .background = th.track }, .none, null);
+    focusRingOutside(c, i, it, 11);
     return changed;
 }
 

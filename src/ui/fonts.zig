@@ -146,13 +146,13 @@ extern "c" const UIFontDescriptorSystemDesignSerif: objc.Object;
 /// `base` in the system's rounded design (SF Rounded), released; `base`
 /// itself where the face has none (a named family).
 pub fn rounded(base: cf.CTFontRef) cf.CTFontRef {
-    return withDesign(base, if (builtin.os.tag == .ios) UIFontDescriptorSystemDesignRounded else NSFontDescriptorSystemDesignRounded);
+    return withDesign(base, if (builtin.os.tag == .ios or builtin.os.tag == .tvos) UIFontDescriptorSystemDesignRounded else NSFontDescriptorSystemDesignRounded);
 }
 
 /// `base` in the system's serif design (New York), released; `base`
 /// itself where the face has none.
 pub fn serif(base: cf.CTFontRef) cf.CTFontRef {
-    return withDesign(base, if (builtin.os.tag == .ios) UIFontDescriptorSystemDesignSerif else NSFontDescriptorSystemDesignSerif);
+    return withDesign(base, if (builtin.os.tag == .ios or builtin.os.tag == .tvos) UIFontDescriptorSystemDesignSerif else NSFontDescriptorSystemDesignSerif);
 }
 
 fn withDesign(base: cf.CTFontRef, design: objc.Object) cf.CTFontRef {

@@ -7,7 +7,7 @@ const gpu = @import("gpu.zig");
 const ctx_mod = @import("context.zig");
 const Context = ctx_mod.Context;
 
-const apple = builtin.os.tag == .macos or builtin.os.tag == .ios;
+const apple = builtin.os.tag == .macos or builtin.os.tag == .ios or builtin.os.tag == .tvos;
 
 /// Handle for the host's shared GPUDevice, resolved by JavaScript's object table.
 pub fn webgpuDevice() u32 {
