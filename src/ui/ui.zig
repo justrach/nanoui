@@ -34,6 +34,8 @@ pub const FrameLog = frame_log.FrameLog;
 pub const Surface = if (@import("builtin").os.tag == .macos) @import("surface.zig").Surface else void;
 pub const KeysReleased = if (@import("builtin").os.tag == .macos) @import("surface.zig").KeysReleased else void;
 pub const Shortcut = ctx_mod.Shortcut;
+/// A named key that is not text, as `Context.input.key` holds it.
+pub const Key = ctx_mod.Key;
 /// The Edit menu's Undo and Redo for a view's own steps (`Context.offerUndo`).
 pub const UndoOffer = @import("undo_offer.zig").UndoOffer;
 pub const UndoStep = @import("undo_offer.zig").UndoStep;
@@ -539,6 +541,7 @@ test {
     _ = @import("tests_input.zig");
     _ = @import("tests_key_up.zig");
     _ = @import("tests_backtab.zig");
+    _ = @import("tests_key_type.zig");
     _ = @import("tests_shortcut_digit.zig");
     _ = @import("tests_toggle_focus.zig");
     _ = @import("retain.zig");
