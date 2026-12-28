@@ -449,3 +449,19 @@ test "view font defaults survive a live palette change" {
     const system = t.text.width("ab", .{ .size = 10, .system_font = true });
     try testing.expectApproxEqAbs(system, fallback, 0.01);
 }
+
+test "a font registered after text was measured is used once fonts sync" {
+    var s: Blank = .{};
+    var t = try tester(&s);
+    defer t.deinit();
+    const style: ui.TextStyle = .{ .size = 20, .family = "Registered Late" };
+    t.text.syncFonts();
+    const before = t.text.width("abcd", style);
+    // `registerFont` keeps the caller's bytes for the process: never freed.
+    const bytes = try testfont.build(std.heap.page_allocator, .{ .family = "Registered Late", .advance = 500, .ranges = &.{.{ 0x20, 0x7e }} });
+    try testing.expect(ui.registerFont(bytes));
+    t.text.syncFonts();
+    // 20px at half an em each, where the fallback measured otherwise.
+    try testing.expect(@abs(before - 40) > 0.5);
+    try testing.expectApproxEqAbs(@as(f32, 40), t.text.width("abcd", style), 0.01);
+}

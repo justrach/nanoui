@@ -32,14 +32,15 @@ const State = struct {
 const state = @import("../rt_state.zig").Shared(State, "fonts", .{}).get;
 
 /// Registers the font file `bytes` (kept by the caller: an `@embedFile`).
-/// False if it can't be read or too many are registered. Register fonts
-/// before the windows that use them.
+/// False if it can't be read or too many are registered. A font registered
+/// after text was drawn is used from the next frame: what was shaped goes.
 pub fn register(bytes: []const u8) bool {
     const s = state();
     if (s.count == s.fonts.len) return false;
     if (!portable and !@import("fonts.zig").registerData(bytes)) return false;
     s.fonts[s.count] = bytes;
     s.count += 1;
+    s.generation += 1;
     s.unscoped_generation += 1;
     return true;
 }

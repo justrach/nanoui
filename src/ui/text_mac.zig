@@ -90,6 +90,8 @@ pub const TextSystem = struct {
     shaping: ?*stacks.Stack = null,
     /// `font_registry.generation` when the caches were last good.
     fonts_seen: u64 = 0,
+    /// `registry.unscopedGeneration()` as of the last `syncFonts`.
+    unscoped_seen: u64 = 0,
     /// The fast path's cached shaping of printable ASCII, by style key and run-font id.
     tables: std.AutoHashMapUnmanaged(FontKey, *shaper.Table) = .empty,
     font_tables: std.AutoHashMapUnmanaged(u16, *shaper.Table) = .empty,
@@ -205,12 +207,18 @@ pub const TextSystem = struct {
     }
 
     /// Fonts came or went (`ui.registerFontFace`): family stacks and shaped runs
-    /// go, while `run_fonts`, `tables`, `installed` and `atlas` stay warm.
+    /// go, while `run_fonts`, `tables`, `installed` and `atlas` stay warm. A
+    /// font registered for the process (`ui.registerFont`, or a face of a
+    /// family without '@') can install a family that was missing, so
+    /// `installed` goes too.
     pub fn syncFonts(self: *TextSystem) void {
         if (self.fonts_seen == registry.generation()) return;
         self.fonts_seen = registry.generation();
+        const process_fonts = self.unscoped_seen != registry.unscopedGeneration();
+        self.unscoped_seen = registry.unscopedGeneration();
         if (self.run_fonts.items.len > 4096) return self.dropCaches();
-        if (registry.onlyScopedAt()) {
+        if (process_fonts) self.installed.clear();
+        if (!process_fonts and registry.onlyScopedAt()) {
             self.evictScopedFonts();
             return;
         }
