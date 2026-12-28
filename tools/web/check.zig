@@ -1,5 +1,6 @@
 //! Compile-only foundation for the browser renderer. The exported probe
-//! exercises layout, input, painting and CPU readback without App/Window.
+//! exercises layout, input, painting, CPU readback and fonts brought at run
+//! time, without App/Window.
 //! It can also be invoked by a WASI reactor host; zero means success.
 const std = @import("std");
 const ui = @import("nanoui").ui;
@@ -31,5 +32,8 @@ fn check() !u32 {
     const pixels = try t.render(gpa);
     defer pixels.deinit(gpa);
     if (pixels.width != 720 or pixels.height != 600) return 3;
+    // A face brought at run time goes through the WOFF2 and Brotli decoders,
+    // which must build for wasm32; bytes that are no font are refused.
+    if (ui.registerFontFace(gpa, .{ .family = "web check", .bytes = "not a font" })) |_| return 4 else |_| {}
     return 0;
 }
