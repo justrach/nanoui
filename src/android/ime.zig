@@ -24,9 +24,11 @@ var edit_mode: ?ime_mode.Mode = null;
 /// The read request identifies the caller even across focus changes.
 pub const ReadId = usize;
 pub const Selection = ime_sync_model.Selection;
-/// The EditText's committed text, and its selection in that text (null:
-/// none, or a failed read).
-const Read = struct { id: ReadId, text: ?[]u8, selection: ?Selection = null };
+/// The EditText's text, the bytes of it the IME is composing, and its
+/// selection in that text (null: none, or a failed read). `takeRead`
+/// settles it against the field (`ime_sync_model.settleRead`), so the read
+/// it returns has no `run`.
+const Read = struct { id: ReadId, text: ?[]u8, run: ?[2]usize = null, selection: ?Selection = null };
 var next_read: ReadId = 0; // app thread only
 var result_mutex: std.c.pthread_mutex_t = .{};
 var read_slot: ?Read = null;
@@ -109,11 +111,12 @@ fn readEdit(env: jni.Env, read: *Read) void {
     defer frame.pop();
     const editable = jni.call(env, edit, "getText", "()Landroid/text/Editable;", &.{}) orelse return;
     const run = composing(env, editable);
-    const text = committed(env, editable, run) orelse return;
+    const text = (jni.toString(env, c_alloc, editable) catch return) orelse return;
     read.text = text;
+    read.run = ime_sync_model.runBytes(text, run);
     const anchor = jni.call(env, edit, "getSelectionStart", "()I", &.{}) orelse return;
     const caret = jni.call(env, edit, "getSelectionEnd", "()I", &.{}) orelse return;
-    read.selection = ime_sync_model.readSelection(text, anchor, caret, run);
+    read.selection = ime_sync_model.readSelection(text, anchor, caret);
 }
 
 fn exchangeRead(replacement: ?Read) ?Read {
@@ -138,41 +141,27 @@ fn composing(env: jni.Env, editable: jni.Object) ?[2]i32 {
     return .{ cs, ce };
 }
 
-/// The EditText's text without the composing run: only committed text
-/// reaches the field, so tapping a candidate shows the Chinese at once,
-/// not the pinyin it was typed as.
-fn committed(env: jni.Env, editable: jni.Object, run: ?[2]i32) ?[]u8 {
-    const cs, const ce = run orelse return jni.toString(env, c_alloc, editable) catch null;
-    const len = jni.call(env, editable, "length", "()I", &.{}) orelse return null;
-    const a = textOf(env, editable, 0, cs) orelse return null;
-    defer c_alloc.free(a);
-    const b = textOf(env, editable, ce, len) orelse return null;
-    defer c_alloc.free(b);
-    const out = c_alloc.alloc(u8, a.len + b.len) catch return null;
-    @memcpy(out[0..a.len], a);
-    @memcpy(out[a.len..], b);
-    return out;
-}
-
 /// The IME's composing span on `editable`: a start or end offset (in the
 /// Editable's own units), -1 when nothing is composing.
 fn composingEdge(env: jni.Env, editable: jni.Object, name: [*:0]const u8) i32 {
     return jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", name, "(Landroid/text/Spannable;)I", &.{jni.ref(editable)}) orelse -1;
 }
 
-/// `editable[a..b]`, as UTF-8 in `c_alloc`'s memory.
-fn textOf(env: jni.Env, editable: jni.Object, a: i32, b: i32) ?[]u8 {
-    const cs = jni.call(env, editable, "subSequence", "(II)Ljava/lang/CharSequence;", &.{ jni.int(a), jni.int(b) }) orelse return null;
-    defer jni.deleteLocal(env, cs);
-    return jni.toString(env, c_alloc, cs) catch null;
-}
-
-/// Only the caller with the matching request takes ownership of the text.
-pub fn takeRead(id: ReadId) ?Read {
+/// Only the caller with the matching request takes ownership of the text,
+/// settled against the field's text (`mirror`, `ime_sync_model.settleRead`):
+/// new letters the IME composes stay out until they are committed.
+pub fn takeRead(id: ReadId, mirror: []const u8) ?Read {
     const read = exchangeRead(null) orelse return null;
-    if (read.id == id) return read;
-    discardRead(read);
-    return null;
+    if (read.id != id) {
+        discardRead(read);
+        return null;
+    }
+    const full = read.text orelse return read;
+    defer c_alloc.free(full);
+    // Out of memory reads as a failed read: the caller asks again.
+    const settled = ime_sync_model.settleRead(c_alloc, mirror, full, read.run, read.selection) catch
+        return .{ .id = id, .text = null };
+    return .{ .id = id, .text = settled.text, .selection = settled.selection };
 }
 
 /// Has Java's thread put `text` into the EditText, with `selection` (UTF-8
@@ -261,14 +250,15 @@ fn applyWrite(w: *const Write, env: jni.Env) bool {
 }
 
 /// The field moved its selection over the text the EditText holds: the
-/// EditText's selection follows. A run the IME is composing (not yet in the
-/// field) is committed where it is first, as Android's own fields do when a
-/// tap moves the caret, and the next read brings it to the field. Text the
-/// IME has typed since the field last read it (a tap right after quick
-/// typing) stays, and the selection is moved onto it (`rebase`).
+/// EditText's selection follows. A run the IME is composing is committed
+/// where it is first, as Android's own fields do when a tap moves the
+/// caret, and the next read brings it to the field. Text the IME holds
+/// that the field does not (a run of new letters, or text typed since the
+/// field last read it) stays, and the selection is moved onto it
+/// (`rebase`): a caret at a run's start goes after the run.
 fn moveSelection(w: *const Write, env: jni.Env, current: jni.Object) bool {
     const run = composing(env, current);
-    const text = committed(env, current, run) orelse return false;
+    const text = (jni.toString(env, c_alloc, current) catch return false) orelse return false;
     defer c_alloc.free(text);
     // Not a boundary (never, from `rebase`): skip, rather than fail and have
     // the field's whole text written over the IME's.
@@ -276,9 +266,7 @@ fn moveSelection(w: *const Write, env: jni.Env, current: jni.Object) bool {
     const caret = selectionOffset(text, ime_sync_model.rebase(w.text, text, w.selection.caret)) orelse return true;
     if (run != null)
         _ = jni.callStatic(env, "android/view/inputmethod/BaseInputConnection", "removeComposingSpans", "(Landroid/text/Spannable;)V", &.{jni.ref(current)}) orelse return false;
-    const a = ime_sync_model.withRun(anchor, run);
-    const c = ime_sync_model.withRun(caret, run);
-    _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(a), jni.int(c) }) orelse return false;
+    _ = jni.call(env, edit, "setSelection", "(II)V", &.{ jni.int(anchor), jni.int(caret) }) orelse return false;
     // The IME's own idea of what it composes goes with the run.
     if (run == null) return true;
     const owner = activity.activity orelse return false;
@@ -308,14 +296,28 @@ test "Android selection uses UTF-16 offsets for CJK and emoji" {
 test "Android IME discards retired focus reads and reports failed reads" {
     const testing = std.testing;
     discardRead(exchangeRead(.{ .id = 1, .text = try c_alloc.dupe(u8, "old field") }));
-    try testing.expect(takeRead(2) == null);
+    try testing.expect(takeRead(2, "") == null);
     discardRead(exchangeRead(.{ .id = 2, .text = null }));
-    const failed = takeRead(2) orelse return error.TestUnexpectedResult;
+    const failed = takeRead(2, "") orelse return error.TestUnexpectedResult;
     try testing.expect(failed.text == null);
     discardRead(exchangeRead(.{ .id = 3, .text = try c_alloc.dupe(u8, "current field") }));
-    const current = takeRead(3) orelse return error.TestUnexpectedResult;
+    const current = takeRead(3, "") orelse return error.TestUnexpectedResult;
     defer discardRead(current);
     try testing.expectEqualStrings("current field", current.text.?);
+}
+
+test "Android IME read keeps the field's text under a run marked over it" {
+    const testing = std.testing;
+    discardRead(exchangeRead(.{
+        .id = 4,
+        .text = try c_alloc.dupe(u8, "absentfixture"),
+        .run = .{ 0, 1 },
+        .selection = ime_sync_model.caretAt(13),
+    }));
+    const read = takeRead(4, "absentfixture") orelse return error.TestUnexpectedResult;
+    defer discardRead(read);
+    try testing.expectEqualStrings("absentfixture", read.text.?);
+    try testing.expectEqual(@as(?Selection, ime_sync_model.caretAt(13)), read.selection);
 }
 
 test "Android IME distinguishes failed writes from retired focus results" {
