@@ -1,9 +1,11 @@
 // DOM projection of the current Zig frame. The canvas owns layout and paint.
 const button = new Set(["button", "tab", "checkbox", "switch_toggle", "radio_button", "row", "option", "menu_button", "link"]);
-const roles = { checkbox: "checkbox", switch_toggle: "switch", radio_button: "radio", tab: "tab", option: "option", link: "link", menu_button: "button", progress_indicator: "progressbar" };
+const roles = { slider: "slider", checkbox: "checkbox", switch_toggle: "switch", radio_button: "radio", tab: "tab", option: "option", link: "link", menu_button: "button", progress_indicator: "progressbar" };
 const containers = new Set(["list", "listbox"]);
 const tagFor = (item, combobox) => item.role === "text_field" ? (item.password || combobox ? "input" : "textarea") :
-  containers.has(item.role) ? "div" : button.has(item.role) ? "button" : "span";
+  containers.has(item.role) || (item.role === "slider" && item.adjustable) ? "div" : button.has(item.role) ? "button" : "span";
+// The actions `nanoui_web_access` takes, by number.
+const action = { focus: 0, activate: 1, increment: 2, decrement: 3 };
 let nextProjection = 0;
 const isEditor = node => node?.tagName === "TEXTAREA" || node?.tagName === "INPUT";
 
@@ -54,11 +56,22 @@ export function createSemantics(canvas, send, pickFile) {
         if (file) {
           if (node.getAttribute("aria-disabled") !== "true") pickFile(id, file);
         }
-        else send(["access", id, true]);
+        else send(["access", id, action.activate]);
+      });
+    }
+    // An adjustable control steps with the arrow keys, as screen readers
+    // drive a slider; Zig moves it by its own step.
+    if (tag === "div" && item.role === "slider") {
+      node.addEventListener("keydown", e => {
+        const step = e.key === "ArrowRight" || e.key === "ArrowUp" ? action.increment :
+          e.key === "ArrowLeft" || e.key === "ArrowDown" ? action.decrement : null;
+        if (step == null || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        send(["access", id, step]);
       });
     }
     if (tag !== "span") node.addEventListener("focus", () => {
-      if (!reconciling) send(["access", id, false]);
+      if (!reconciling) send(["access", id, action.focus]);
     });
     if (tag === "textarea" || tag === "input") {
       let composing = false;
@@ -195,6 +208,9 @@ export function createSemantics(canvas, send, pickFile) {
           const role = combobox ? "combobox" : item.role === "list" ? "group" : item.role === "listbox" ? "listbox" : roles[item.role];
           if (role) node.setAttribute("role", role);
           else node.removeAttribute("role");
+          if (item.role === "slider" && item.value) {
+            if (node.getAttribute("aria-valuetext") !== item.value) node.setAttribute("aria-valuetext", item.value);
+          } else node.removeAttribute("aria-valuetext");
           if (item.role === "progress_indicator" && item.progress_percent != null) {
             const value = String(item.progress_percent);
             if (node.getAttribute("aria-valuenow") !== value) node.setAttribute("aria-valuenow", value);
@@ -227,6 +243,7 @@ export function createSemantics(canvas, send, pickFile) {
             node.setAttribute("aria-activedescendant", domId(BigInt(descendant.id)));
           else node.removeAttribute("aria-activedescendant");
           if (item.role === "option" && popups.has(item.container)) node.tabIndex = -1;
+          else if (item.role === "slider" && item.adjustable) node.tabIndex = 0;
           else node.removeAttribute("tabindex");
         }
       }
