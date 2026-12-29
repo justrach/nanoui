@@ -92,7 +92,7 @@ pub fn seal(c: *Context) void {
     };
     for (docs) |*doc| {
         const id = doc.element_id;
-        const index = nodeOf(c, id) orelse continue;
+        const index = c.nodeIndex(id) orelse continue;
         const secret = isSecret(c, id, index, doc.services);
         if (secret) doc.* = redacted(id);
         if (!described(c, id)) c.addA11y(index, .text_field, "", "", false, true);
@@ -336,11 +336,6 @@ fn within(c: *const Context, index: u32, outer: u32) bool {
     var at = index;
     while (at != ctx_mod.none and at < c.nodes.items.len) : (at = c.nodes.items[at].parent) if (at == outer) return true;
     return false;
-}
-
-fn nodeOf(c: *const Context, id: u64) ?u32 {
-    for (c.nodes.items, 0..) |n, i| if (n.id == id) return @intCast(i);
-    return null;
 }
 
 /// A password editor's document: that it is there, and nothing of its text,

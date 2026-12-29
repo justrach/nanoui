@@ -240,6 +240,7 @@ pub fn warmMaps(c: *Context) void {
     c.anims.ensureTotalCapacity(c.gpa, 512) catch {};
     c.scroll.ensureTotalCapacity(c.gpa, 64) catch {};
     c.scroll_x.ensureTotalCapacity(c.gpa, 32) catch {};
+    c.scroll_x_max.ensureTotalCapacity(c.gpa, 32) catch {};
     c.overscroll.ensureTotalCapacity(c.gpa, 64) catch {};
     c.scrollbars.ensureTotalCapacity(c.gpa, 64) catch {};
     c.scroll_max.ensureTotalCapacity(c.gpa, 64) catch {};

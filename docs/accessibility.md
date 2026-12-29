@@ -212,3 +212,22 @@ none. `RangeFromAnnotation` fails with `E_INVALIDARG`: no element is an
 annotation of the text. `UIA_CaretPositionAttributeId` is `caretPosition`'s and
 `UIA_CaretBidiModeAttributeId` is `CaretBidiMode_LTR`, as nanoui's own text
 lays every line out left to right; both only for the focused text.
+
+## Scroll boxes (`access_scroll`)
+
+`Context.a11yScroll(id, dir)` moves scroll box `id` a page left, right,
+up or down, as VoiceOver's three-finger swipe, TalkBack's scroll actions
+and UI Automation's ScrollPattern ask. A page is the box's inner length
+less a strip of up to 40 points that stays in view. It reads the last
+frame's layout and changes the offset at once, unlike the requests above
+that wait for the next frame's input: true when the box moved, and the
+host draws a frame; false when the box does not scroll that way or is at
+that end, which the screen reader announces. The next layout clamps the
+offset and redraws, and a page up stops a `follow_end` box following.
+
+`Context.reveal(id)` scrolls every box around `id`, across and down, until
+it is in view: what a host does when the screen reader's focus moves to
+an element scrolled out of sight. SDL's D-pad focus uses it.
+
+No host calls `a11yScroll` yet, and scroll boxes are not items in the
+tree, so a screen reader cannot name one (`tools/platform_matrix.zig`).
