@@ -28,8 +28,18 @@ pub fn isAbsoluteUtf8Path(path: []const u8) bool {
     if (path.len == 0 or path.len >= std.Io.Dir.max_path_bytes) return false;
     if (std.mem.indexOfScalar(u8, path, 0) != null) return false;
     if (!std.unicode.utf8ValidateSlice(path)) return false;
-    if (builtin.os.tag == .windows) return std.fs.path.isAbsolute(path);
+    if (builtin.os.tag == .windows) return windowsAbsolute(path);
     return path.len >= 2 and path[0] == '/';
+}
+
+/// A drive's, a share's or a device's path. Rooted (`\dir`) and
+/// drive-relative (`C:dir`) paths depend on the current drive and
+/// directory, and Windows' file lists (CF_HDROP) take neither.
+pub fn windowsAbsolute(path: []const u8) bool {
+    return switch (std.fs.path.getWin32PathType(u8, path)) {
+        .drive_absolute, .unc_absolute, .local_device => true,
+        else => false,
+    };
 }
 
 /// RFC 2483 `text/uri-list` of `file://` URLs. Caller owns the returned bytes.
@@ -125,6 +135,15 @@ test "text/uri-list encodes spaces and non-ASCII file names" {
         "file:///tmp/first%20export.txt\r\nfile:///tmp/%E7%AC%AC%E4%BA%8C%20export.txt\r\n",
         list,
     );
+}
+
+test "Windows paths are absolute only with a drive or a share" {
+    try std.testing.expect(windowsAbsolute("C:\\tmp\\a.txt"));
+    try std.testing.expect(windowsAbsolute("\\\\server\\share\\a.txt"));
+    try std.testing.expect(windowsAbsolute("\\\\?\\C:\\tmp\\a.txt"));
+    try std.testing.expect(!windowsAbsolute("\\tmp\\a.txt"));
+    try std.testing.expect(!windowsAbsolute("/tmp/a.txt"));
+    try std.testing.expect(!windowsAbsolute("C:tmp\\a.txt"));
 }
 
 test "gesture ids are unique for successive presses" {

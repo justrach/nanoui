@@ -111,12 +111,9 @@ pub fn readFiles(gpa: Allocator) !?[][]u8 {
     }
     for (0..count) |i| {
         const path = try @import("drop_files.zig").readPath(gpa, hdrop, @intCast(i)) orelse continue;
-        switch (std.fs.path.getWin32PathType(u8, path)) {
-            .drive_absolute, .unc_absolute, .local_device => {},
-            else => {
-                gpa.free(path);
-                continue;
-            },
+        if (!@import("../page_file_drag.zig").windowsAbsolute(path)) {
+            gpa.free(path);
+            continue;
         }
         errdefer gpa.free(path);
         try paths.append(gpa, path);
