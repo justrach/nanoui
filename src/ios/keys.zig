@@ -353,18 +353,7 @@ fn handle(s: *Surface, key: objc.Object) bool {
     setModifiers(s, objc.msg(objc.NSInteger, key, "modifierFlags", .{}));
     const special = keyOf(objc.msg(objc.NSInteger, key, "keyCode", .{}));
     const focused = s.ctx.focused_text != null;
-    const base: u21 = if (special) |k| switch (k) {
-        .up => ui.Shortcut.up,
-        .down => ui.Shortcut.down,
-        .left => ui.Shortcut.left,
-        .right => ui.Shortcut.right,
-        .tab => ui.Shortcut.tab,
-        .escape => ui.Shortcut.escape,
-        .enter => ui.Shortcut.enter,
-        .page_up => ui.Shortcut.page_up,
-        .page_down => ui.Shortcut.page_down,
-        else => 0,
-    } else firstChar(objc.fromNSString(objc.msg(?objc.Object, key, "charactersIgnoringModifiers", .{})));
+    const base: u21 = if (special) |k| ui.Shortcut.forKey(k) orelse 0 else firstChar(objc.fromNSString(objc.msg(?objc.Object, key, "charactersIgnoringModifiers", .{})));
     // As on the Mac: combinations, and the keys that move between things.
     const moves = base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.page_up or base == ui.Shortcut.page_down or base == ui.Shortcut.tab or base == ui.Shortcut.escape;
     if (base != 0 and (in.cmd or in.ctrl or (in.alt and !focused) or moves)) {

@@ -63,18 +63,7 @@ pub fn keyPress(s: *Surface, keyval: c_uint, state: c_uint, e: ?*gtk.Event) bool
     const key = keyOf(keyval);
     if (ime.keyBefore(s, if (editing) e else null, key == .escape)) return true;
     // Key combinations go to the menus' accelerators, then the view.
-    const special: ?u21 = if (key) |k| switch (k) {
-        .up => ui.Shortcut.up,
-        .down => ui.Shortcut.down,
-        .left => ui.Shortcut.left,
-        .right => ui.Shortcut.right,
-        .tab => ui.Shortcut.tab,
-        .escape => ui.Shortcut.escape,
-        .enter => ui.Shortcut.enter,
-        .page_up => ui.Shortcut.page_up,
-        .page_down => ui.Shortcut.page_down,
-        else => null,
-    } else null;
+    const special: ?u21 = if (key) |k| ui.Shortcut.forKey(k) else null;
     const cp: u21 = @intCast(g.gdk_keyval_to_unicode(keyval));
     const base: u21 = special orelse if (cp < 128) std.ascii.toLower(@intCast(cp)) else cp;
     if (base != 0 and (ctrl or alt or (special != null and (base == ui.Shortcut.up or base == ui.Shortcut.down or base == ui.Shortcut.page_up or base == ui.Shortcut.page_down or base == ui.Shortcut.tab or base == ui.Shortcut.escape)))) {
@@ -142,4 +131,9 @@ test "Linux keyOf maps Insert and keypad Insert/Delete keysyms" {
     try std.testing.expectEqual(@as(?ctx_mod.Key, .delete), keyOf(0xff9f));
     try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb6));
     try std.testing.expectEqual(@as(?ctx_mod.Key, null), keyOf(0xffb7));
+}
+
+test "Linux combinations with Home and End reach shortcuts" {
+    try std.testing.expectEqual(@as(?u21, ui.Shortcut.home), ui.Shortcut.forKey(keyOf(0xff50).?));
+    try std.testing.expectEqual(@as(?u21, ui.Shortcut.end), ui.Shortcut.forKey(keyOf(0xff57).?));
 }

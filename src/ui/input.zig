@@ -51,6 +51,25 @@ pub const Shortcut = struct {
         return if (cp < 128) std.ascii.toLower(@intCast(cp)) else cp;
     }
 
+    /// The shortcut key for a named key (`up`, `home`, `enter` and the like);
+    /// null for the keys that edit text and the function keys.
+    pub fn forKey(k: Key) ?u21 {
+        return switch (k) {
+            .up => up,
+            .down => down,
+            .left => left,
+            .right => right,
+            .tab => tab,
+            .escape => escape,
+            .enter => enter,
+            .page_up => page_up,
+            .page_down => page_down,
+            .home => home,
+            .end => end,
+            else => null,
+        };
+    }
+
     /// A combination as scripts write it: `cmd+shift+n`, `cmd+enter`,
     /// `escape`, `ctrl+tab`, `cmd+1`, `alt+up`.
     pub fn parse(text: []const u8) ?Shortcut {

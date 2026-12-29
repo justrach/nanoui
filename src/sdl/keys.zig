@@ -30,24 +30,6 @@ pub fn keyOf(sym: i32) ?Key {
     };
 }
 
-/// The shortcut's key for a named key (`Shortcut.up` and the like).
-pub fn shortcutKey(k: Key) ?u21 {
-    return switch (k) {
-        .up => Shortcut.up,
-        .down => Shortcut.down,
-        .left => Shortcut.left,
-        .right => Shortcut.right,
-        .tab => Shortcut.tab,
-        .escape => Shortcut.escape,
-        .enter => Shortcut.enter,
-        .page_up => Shortcut.page_up,
-        .page_down => Shortcut.page_down,
-        .home => Shortcut.home,
-        .end => Shortcut.end,
-        else => null,
-    };
-}
-
 pub const Mods = struct {
     shift: bool = false,
     ctrl: bool = false,
@@ -90,7 +72,7 @@ pub const Editing = enum { none, line, lines };
 pub fn press(sym: i32, mods: Mods, editing: Editing, dpad: bool) Press {
     if (keyOf(sym)) |k| {
         var p: Press = .{ .key = k, .shift = mods.shift };
-        if (shortcutKey(k)) |sk| if (offered(k, mods, dpad and editing == .none)) {
+        if (Shortcut.forKey(k)) |sk| if (offered(k, mods, dpad and editing == .none)) {
             p.shortcut = .{ .key = sk, .ctrl = mods.ctrl, .alt = mods.alt, .shift = mods.shift, .cmd = mods.cmd };
         };
         p.move = if (!dpad or editing == .lines) null else switch (k) {
