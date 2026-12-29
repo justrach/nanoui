@@ -205,6 +205,24 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "a11y page scroll reaches the host",
+        .why = "Context.a11yScroll pages a scroll box from the last layout; no host's screen reader bridge calls it yet, and scroll boxes are not items in the tree",
+        .macos = .no,
+        .ios = .no,
+        .linux = .no,
+        .windows = .no,
+        .android = .no,
+        .web = .no,
+        .evidence = &.{
+            .{ .path = "src/ui/access_scroll.zig", .needle = "pub fn scroll(", .want = .present },
+            .{ .path = "src/ui/a11y.zig", .needle = "a11yScroll", .want = .absent },
+            .{ .path = "src/ios/access.zig", .needle = "a11yScroll", .want = .absent },
+            .{ .path = "src/android/access.zig", .needle = "a11yScroll", .want = .absent },
+            .{ .path = "src/windows/automation.zig", .needle = "a11yScroll", .want = .absent },
+            .{ .path = "src/web/interaction.zig", .needle = "a11yScroll", .want = .absent },
+        },
+    },
+    .{
         .name = "Android IME selection range",
         .android = .yes,
         .evidence = &.{

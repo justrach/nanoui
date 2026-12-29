@@ -393,11 +393,7 @@ pub fn revealCaret(c: *Context, bottom: f32) bool {
     const r = f.caret_rect;
     const over = r.y + r.h + 12 - bottom;
     if (r.h <= 0 or over <= 0.5) return false;
-    var i: u32 = none;
-    for (c.nodes.items, 0..) |n, k| if (n.id == f.id) {
-        i = @intCast(k);
-        break;
-    };
+    var i = c.nodeIndex(f.id) orelse return false;
     while (i != none) : (i = c.nodes.items[i].parent) {
         const n = c.nodes.items[i];
         if (!n.style.scroll) continue;
