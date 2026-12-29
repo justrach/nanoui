@@ -6,34 +6,19 @@ const w = @import("win32.zig");
 const ui = @import("../ui/ui.zig");
 const App = @import("app.zig").App;
 
-const DROPFILES = extern struct {
-    p_files: u32,
-    pt: w.POINT,
-    f_nc: w.BOOL,
-    f_wide: w.BOOL,
-};
+const formats = @import("clipboard_formats.zig");
 
-/// The shell's HDROP layout: DROPFILES, then null-terminated UTF-16 paths,
-/// with one more null to end the list. The receiver's DragFinish owns it next.
+/// The shell's HDROP layout (`clipboard_formats.writeDropFiles`), dropped at
+/// `point`. The receiver's DragFinish owns it next.
 pub fn makeHDrop(paths: []const []const u8, point: w.POINT) !w.HDROP {
-    var units: usize = 1;
-    for (paths) |path| units += (try std.unicode.calcUtf16LeLen(path)) + 1;
-    const mem = w.GlobalAlloc(w.GMEM_MOVEABLE, @sizeOf(DROPFILES) + units * 2) orelse return error.GlobalAlloc;
+    const len = try formats.dropFilesLen(paths);
+    const mem = w.GlobalAlloc(w.GMEM_MOVEABLE, len) orelse return error.GlobalAlloc;
     errdefer _ = w.GlobalFree(mem);
-    const raw: [*]u8 = @ptrCast(@alignCast(w.GlobalLock(mem) orelse return error.GlobalLock));
-    const header: *DROPFILES = @ptrCast(@alignCast(raw));
-    header.* = .{ .p_files = @sizeOf(DROPFILES), .pt = point, .f_nc = 0, .f_wide = 1 };
-    var at: usize = @sizeOf(DROPFILES);
-    for (paths) |path| {
-        const n = std.unicode.calcUtf16LeLen(path) catch unreachable;
-        const dst: [*]u16 = @ptrCast(@alignCast(raw + at));
-        _ = std.unicode.utf8ToUtf16Le(dst[0..n], path) catch unreachable;
-        dst[n] = 0;
-        at += (n + 1) * 2;
-    }
-    const end: [*]u16 = @ptrCast(@alignCast(raw + at));
-    end[0] = 0;
-    _ = w.GlobalUnlock(mem);
+    const raw: [*]align(8) u8 = @ptrCast(@alignCast(w.GlobalLock(mem) orelse return error.GlobalLock));
+    defer _ = w.GlobalUnlock(mem);
+    formats.writeDropFiles(raw[0..len], paths);
+    const header: *w.DROPFILES = @ptrCast(raw);
+    header.pt = point;
     return @ptrCast(mem);
 }
 

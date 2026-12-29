@@ -80,6 +80,30 @@ pub const Demo = struct {
         _ = c.shortcut(paste_key);
     }
 
+    /// What the preview shows, as content to write; null when it shows none.
+    fn shown(s: *const Demo) ?clipboard.Content {
+        return switch (s.preview) {
+            .text => |text| .{ .text = text },
+            .image => |bytes| .{ .png = bytes },
+            .files => |paths| .{ .files = paths },
+            .empty, .notice => null,
+        };
+    }
+
+    /// Puts what the preview shows back on the clipboard, as one write.
+    fn copyBack(s: *Demo) void {
+        const content = s.shown() orelse return;
+        clipboard.write(s.gpa, content) catch |err| {
+            s.status = switch (err) {
+                error.Unsupported => "Not supported here",
+                else => "Could not copy",
+            };
+            return;
+        };
+        s.generation = clipboard.changeCount();
+        s.status = "Copied back";
+    }
+
     fn failed(s: *Demo) void {
         s.show(.{ .notice = "Could not read the clipboard" });
     }
@@ -138,6 +162,18 @@ pub const Demo = struct {
             }
             ui.divider(c);
             s.drawPreview(c);
+            {
+                const bar = ui.div(c).row().wFull().itemsCenter();
+                defer bar.end();
+                ui.spacer(c);
+                const copy = ui.button(c, "Copy back", .{
+                    .icon = "square.on.square",
+                    .size = 13,
+                    .focusable = true,
+                    .disabled = s.shown() == null,
+                });
+                if (copy.clicked) s.copyBack();
+            }
         }
         {
             const footer = ui.div(c).row().wFull().itemsCenter().gap(10);

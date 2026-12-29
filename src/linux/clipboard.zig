@@ -75,6 +75,11 @@ pub fn writeText(text: []const u8) void {
         defer std.heap.c_allocator.free(buf);
         gtk.v4api.gdk_clipboard_set_text(b, buf);
     } else gtk.v3.gtk_clipboard_set_text(b, text.ptr, @intCast(text.len));
+    noteWrite(b, before);
+}
+
+/// Counts this process's own write to `b`, made when the count was `before`.
+fn noteWrite(b: Obj, before: isize) void {
     // GTK 3 on Wayland may not notify the owner of its own writes.
     if (b != observed or changes != before) return;
     changes +%= 1;
@@ -83,6 +88,143 @@ pub fn writeText(text: []const u8) void {
         pending_writes +|= 1;
     }
 }
+
+const file_uris = @import("../page_file_drag.zig");
+pub const Content = @import("../clipboard_content.zig").Content;
+pub const WriteError = @import("../clipboard_content.zig").WriteError;
+
+/// Puts `content` on the clipboard, replacing what was there: its image as
+/// image/png, its files as text/uri-list and as file managers' own copy
+/// (x-special/gnome-copied-files), its text as UTF-8 under the usual text
+/// types (`text/plain` among them). A clipboard manager may keep it after the app quits.
+/// Content that is not `valid` leaves the clipboard as it was. `gpa` goes
+/// unused: GTK 3 frees what it serves from its own callback, after this
+/// returns, so the offer is the C allocator's.
+pub fn write(gpa: Allocator, content: Content) WriteError!void {
+    _ = gpa;
+    if (!content.valid()) return error.InvalidContent;
+    const b = board() orelse return error.Refused;
+    const offer = try Offer.make(content);
+    const before = changes;
+    if (!(if (gtk.v4) offer.set4(b) else offer.set3(b))) return error.Refused;
+    noteWrite(b, before);
+}
+
+/// What a write offers. GTK 3 serves each paste from it until another
+/// owner takes the clipboard, then releases it; GTK 4 copies it at once.
+/// Every part is the C allocator's: GTK 3 frees the offer from its own
+/// callback, after `write` has returned.
+const Offer = struct {
+    png: ?[]u8 = null,
+    uris: ?[]u8 = null,
+    copied: ?[]u8 = null,
+    /// NUL-terminated for GTK 4's string value.
+    text: ?[:0]u8 = null,
+    /// GTK 3's calls, loaded once by `set3` for every paste after it.
+    api3: ?native.Write3 = null,
+
+    const c = std.heap.c_allocator;
+    /// G_TYPE_STRING, a fundamental type: G_TYPE_MAKE_FUNDAMENTAL (16).
+    const g_type_string: usize = 16 << 2;
+    const png_part = 0;
+    const uris_part = 1;
+    const copied_part = 2;
+    const text_part = 3;
+
+    fn make(content: Content) !*Offer {
+        const self = try c.create(Offer);
+        self.* = .{};
+        errdefer self.free();
+        if (content.png) |png| self.png = try c.dupe(u8, png);
+        if (content.files.len != 0) {
+            self.uris = try file_uris.uriList(c, content.files);
+            self.copied = try file_uris.gnomeCopiedFiles(c, content.files);
+        }
+        if (content.text) |text| self.text = try c.dupeSentinel(u8, text, 0);
+        return self;
+    }
+
+    fn free(self: *Offer) void {
+        inline for (.{ self.png, self.uris, self.copied, self.text }) |piece| if (piece) |bytes| c.free(bytes);
+        c.destroy(self);
+    }
+
+    fn part(self: *const Offer, which: c_uint) ?[]const u8 {
+        return switch (which) {
+            png_part => self.png,
+            uris_part => self.uris,
+            copied_part => self.copied,
+            text_part => self.text,
+            else => null,
+        };
+    }
+
+    fn supply(_: Obj, selection: Obj, which: c_uint, data: ?Obj) callconv(.c) void {
+        const self: *Offer = @ptrCast(@alignCast(data orelse return));
+        const api = self.api3 orelse return;
+        const bytes = self.part(which) orelse return;
+        if (which == text_part) {
+            _ = api.gtk_selection_data_set_text(selection, bytes.ptr, @intCast(bytes.len));
+        } else api.gtk_selection_data_set(selection, api.gtk_selection_data_get_target(selection), 8, bytes.ptr, @intCast(bytes.len));
+    }
+
+    fn release(_: Obj, data: ?Obj) callconv(.c) void {
+        const self: *Offer = @ptrCast(@alignCast(data orelse return));
+        self.free();
+    }
+
+    /// Consumes the offer: GTK 3 owns it once this succeeds, and it is
+    /// freed here on failure.
+    fn set3(self: *Offer, b: Obj) bool {
+        const api = native.load(native.Write3) orelse {
+            self.free();
+            return false;
+        };
+        self.api3 = api;
+        var targets: [8]native.Target = undefined;
+        var n: usize = 0;
+        if (self.png != null) add(&targets, &n, "image/png", png_part);
+        if (self.uris != null) add(&targets, &n, "text/uri-list", uris_part);
+        if (self.copied != null) add(&targets, &n, "x-special/gnome-copied-files", copied_part);
+        if (self.text != null) for ([_][*:0]const u8{ "UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING", "TEXT" }) |name| add(&targets, &n, name, text_part);
+        // On failure GTK ignores the callbacks: the offer is still ours.
+        if (api.gtk_clipboard_set_with_data(b, &targets, @intCast(n), supply, release, self) == 0) {
+            self.free();
+            return false;
+        }
+        api.gtk_clipboard_set_can_store(b, &targets, @intCast(n));
+        return true;
+    }
+
+    fn add(targets: *[8]native.Target, n: *usize, name: [*:0]const u8, which: c_uint) void {
+        targets[n.*] = .{ .name = name, .info = which };
+        n.* += 1;
+    }
+
+    /// Consumes the offer: GTK 4's providers hold their own copies.
+    fn set4(self: *Offer, b: Obj) bool {
+        defer self.free();
+        const api = native.load(native.Write4) orelse return false;
+        var providers: [4]Obj = undefined;
+        var n: usize = 0;
+        const mimes = [_][*:0]const u8{ "image/png", "text/uri-list", "x-special/gnome-copied-files" };
+        for (mimes, 0..) |format, which| {
+            const bytes = self.part(@intCast(which)) orelse continue;
+            const data = api.g_bytes_new(bytes.ptr, bytes.len);
+            defer api.g_bytes_unref(data);
+            providers[n] = api.gdk_content_provider_new_for_bytes(format, data);
+            n += 1;
+        }
+        if (self.text) |text| {
+            providers[n] = api.gdk_content_provider_new_typed(g_type_string, text.ptr);
+            n += 1;
+        }
+        // The union takes the providers.
+        const all = api.gdk_content_provider_new_union(&providers, n);
+        defer gtk.api.g_object_unref(all);
+        return api.gdk_clipboard_set_content(b, all) != 0;
+    }
+};
 
 fn pixbuf(b: Obj) ?Obj {
     if (!gtk.v4) {

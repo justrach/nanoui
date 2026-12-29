@@ -31,6 +31,36 @@ pub const clipboard = struct {
         objc.msg(void, board(), "setString:", .{objc.nsString(text)});
     }
 
+    pub const Content = @import("../clipboard_content.zig").Content;
+    pub const WriteError = @import("../clipboard_content.zig").WriteError;
+
+    /// Puts `content` on the clipboard, replacing what was there: its text,
+    /// image and first file's URL on one item, each further file's URL on
+    /// an item of its own. Another app can open a file URL only where it
+    /// can reach the file. Content that is not `valid` leaves the clipboard
+    /// as it was. UIPasteboard reports no refusal, so nothing else fails.
+    pub fn write(gpa: std.mem.Allocator, content: Content) WriteError!void {
+        _ = gpa;
+        if (!content.valid()) return error.InvalidContent;
+        const pool = objc.Pool.push();
+        defer pool.pop();
+        const items = objc.msg(objc.Object, objc.class("NSMutableArray"), "array", .{});
+        const first = objc.msg(objc.Object, objc.class("NSMutableDictionary"), "dictionary", .{});
+        objc.msg(void, items, "addObject:", .{first});
+        if (content.png) |png| {
+            const data = objc.msg(objc.Object, objc.class("NSData"), "dataWithBytes:length:", .{ png.ptr, @as(objc.NSUInteger, png.len) });
+            objc.msg(void, first, "setObject:forKey:", .{ data, objc.nsString("public.png") });
+        }
+        if (content.text) |text| objc.msg(void, first, "setObject:forKey:", .{ objc.nsString(text), objc.nsString("public.utf8-plain-text") });
+        for (content.files, 0..) |file, i| {
+            const url = objc.msg(objc.Object, objc.class("NSURL"), "fileURLWithPath:", .{objc.nsString(file)});
+            const item = if (i == 0) first else objc.msg(objc.Object, objc.class("NSMutableDictionary"), "dictionary", .{});
+            objc.msg(void, item, "setObject:forKey:", .{ url, objc.nsString("public.file-url") });
+            if (i != 0) objc.msg(void, items, "addObject:", .{item});
+        }
+        objc.msg(void, board(), "setItems:", .{items});
+    }
+
     /// The image on the clipboard as PNG, or null when it holds none.
     /// Caller frees it.
     pub fn readImage(gpa: std.mem.Allocator) !?[]u8 {

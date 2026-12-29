@@ -58,13 +58,6 @@ pub const STGMEDIUM = extern struct {
     p_unk_for_release: ?*Com = null,
 };
 
-pub const DROPFILES = extern struct {
-    p_files: u32 = @sizeOf(DROPFILES),
-    pt: w.POINT = .{},
-    f_nc: w.BOOL = 0,
-    f_wide: w.BOOL = 1,
-};
-
 /// `COREWEBVIEW2_MOUSE_EVENT_KIND` values passed to `SendMouseInput`.
 pub const mouse_kind = struct {
     pub const non_client_right_down: u32 = 164;
@@ -199,5 +192,5 @@ pub fn guidEql(a: *const Guid, b: *const Guid) bool {
 test "OLE and DROPFILES ABI sizes match Win32 layout" {
     try std.testing.expectEqual(@as(usize, 32), @sizeOf(FORMATETC));
     try std.testing.expectEqual(@as(usize, 24), @sizeOf(STGMEDIUM));
-    try std.testing.expectEqual(@as(usize, 20), @sizeOf(DROPFILES));
+    try std.testing.expectEqual(@as(usize, 20), @sizeOf(w.DROPFILES));
 }

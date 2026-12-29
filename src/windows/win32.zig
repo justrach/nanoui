@@ -18,6 +18,45 @@ pub const TIMERPROC = *const fn (hwnd: ?HWND, msg: u32, id: usize, time: u32) ca
 
 pub const POINT = extern struct { x: i32 = 0, y: i32 = 0 };
 pub const RECT = extern struct { left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0 };
+/// A 32-bit BI_BITFIELDS DIB header with BGRA masks and sRGB: cursors
+/// (`cursor.zig`) and the clipboard's CF_DIBV5 (`clipboard_formats.zig`).
+pub const BITMAPV5HEADER = extern struct {
+    size: u32 = @sizeOf(BITMAPV5HEADER),
+    width: i32,
+    height: i32,
+    planes: u16 = 1,
+    bit_count: u16 = 32,
+    compression: u32 = 3, // BI_BITFIELDS
+    size_image: u32 = 0,
+    x_ppm: i32 = 0,
+    y_ppm: i32 = 0,
+    clr_used: u32 = 0,
+    clr_important: u32 = 0,
+    red_mask: u32 = 0x00ff0000,
+    green_mask: u32 = 0x0000ff00,
+    blue_mask: u32 = 0x000000ff,
+    alpha_mask: u32 = 0xff000000,
+    cs_type: u32 = 0x73524742, // LCS_sRGB
+    endpoints: [36]u8 = @splat(0),
+    gamma_red: u32 = 0,
+    gamma_green: u32 = 0,
+    gamma_blue: u32 = 0,
+    intent: u32 = 0,
+    profile_data: u32 = 0,
+    profile_size: u32 = 0,
+    reserved: u32 = 0,
+};
+comptime {
+    std.debug.assert(@sizeOf(BITMAPV5HEADER) == 124);
+}
+/// A CF_HDROP file list's header; NUL-separated paths follow it, then a
+/// final NUL. `f_wide`: the paths are UTF-16.
+pub const DROPFILES = extern struct {
+    p_files: u32 = @sizeOf(DROPFILES),
+    pt: POINT = .{},
+    f_nc: BOOL = 0,
+    f_wide: BOOL = 1,
+};
 pub const MSG = extern struct { hwnd: ?HWND, message: u32, wParam: WPARAM, lParam: LPARAM, time: u32, pt: POINT, private: u32 = 0 };
 pub const PAINTSTRUCT = extern struct { hdc: HDC, erase: BOOL, rc: RECT, restore: BOOL, inc_update: BOOL, reserved: [32]u8 };
 pub const WNDCLASSEXW = extern struct {

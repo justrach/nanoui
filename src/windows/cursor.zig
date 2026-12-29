@@ -7,35 +7,7 @@
 //! larger (`GetDpiForSystem`), its hot spot with it.
 const std = @import("std");
 
-const BITMAPV5HEADER = extern struct {
-    size: u32 = @sizeOf(BITMAPV5HEADER),
-    width: i32,
-    height: i32,
-    planes: u16 = 1,
-    bit_count: u16 = 32,
-    compression: u32 = 3, // BI_BITFIELDS
-    size_image: u32 = 0,
-    x_ppm: i32 = 0,
-    y_ppm: i32 = 0,
-    clr_used: u32 = 0,
-    clr_important: u32 = 0,
-    red_mask: u32 = 0x00ff0000,
-    green_mask: u32 = 0x0000ff00,
-    blue_mask: u32 = 0x000000ff,
-    alpha_mask: u32 = 0xff000000,
-    cs_type: u32 = 0x73524742, // LCS_sRGB
-    endpoints: [36]u8 = @splat(0),
-    gamma_red: u32 = 0,
-    gamma_green: u32 = 0,
-    gamma_blue: u32 = 0,
-    intent: u32 = 0,
-    profile_data: u32 = 0,
-    profile_size: u32 = 0,
-    reserved: u32 = 0,
-};
-comptime {
-    std.debug.assert(@sizeOf(BITMAPV5HEADER) == 124);
-}
+const BITMAPV5HEADER = @import("win32.zig").BITMAPV5HEADER;
 
 pub const ICONINFO = extern struct {
     icon: i32,
