@@ -243,13 +243,13 @@ pub const Gallery = struct {
             const slider_w: f32 = if (phone.compact(c)) 170 else 240;
             ui.row(c, .{ .gap = 12, .align_items = .center });
             ui.text(c, "Volume", .{ .color = c.theme.muted });
-            _ = ui.slider(c, &g.volume, .{ .width = .{ .px = slider_w } });
+            _ = ui.slider(c, &g.volume, .{ .width = .{ .px = slider_w }, .label = "Volume" });
             ui.textf(c, .{ .mono = true, .size = 12 }, "{d:.0}%", .{g.volume * 100});
             ui.end(c);
             ui.progress(c, g.volume, .{ .px = if (phone.compact(c)) 280 else 340 });
             ui.row(c, .{ .gap = 12, .align_items = .center });
             ui.text(c, "Speed", .{ .color = c.theme.muted });
-            _ = ui.slider(c, &g.speed, .{ .min = 1, .max = 10, .width = .{ .px = slider_w } });
+            _ = ui.slider(c, &g.speed, .{ .min = 1, .max = 10, .width = .{ .px = slider_w }, .label = "Speed" });
             ui.textf(c, .{ .mono = true, .size = 12 }, "{d:.1}×", .{g.speed});
             ui.end(c);
         }

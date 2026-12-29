@@ -16,6 +16,10 @@ const Item = struct {
     enabled: bool,
     header: bool,
     password: bool,
+    /// An adjustable control's spoken value ("1:01 of 3:20") and whether it
+    /// steps: the browser publishes it as a slider.
+    value: []const u8,
+    adjustable: bool,
     file_picker: ?@import("file_bridge.zig").Descriptor,
     /// A heading's level (0: assume 2) and the list or listbox it is in (0: none).
     level: u8,
@@ -55,6 +59,8 @@ pub fn publish(s: *web.Surface) void {
         .enabled = el.enabled,
         .header = el.header,
         .password = el.password,
+        .value = el.value,
+        .adjustable = el.adjustable,
         // A disabled bound button keeps its request; its node ignores clicks.
         .file_picker = if (el.role == .button) s.files.descriptor(el.id) else null,
         .level = el.level,
@@ -110,8 +116,16 @@ export fn nanoui_web_text(id: u64, len: usize, cut: bool) void {
     s.requestFrame();
 }
 
-export fn nanoui_web_access(id: u64, activate: bool) void {
+/// What the browser's semantic DOM asks of an element: as `semantics.js`
+/// numbers them.
+const Action = enum(u32) { focus, activate, increment, decrement };
+
+/// A screen reader, a click or the keyboard acted on element `id` in the
+/// browser's semantic DOM: focus it, press it, or step an adjustable control
+/// as iOS swipes and Android's increment and decrement do.
+export fn nanoui_web_access(id: u64, action_number: u32) void {
     const s = web.active orelse return;
+    const action = std.enums.fromInt(Action, action_number) orelse return;
     // Check the current frame because the action waits in the host input queue.
     var arena = std.heap.ArenaAllocator.init(s.gpa);
     defer arena.deinit();
@@ -119,19 +133,31 @@ export fn nanoui_web_access(id: u64, activate: bool) void {
     ui.access.tree(&s.ctx, arena.allocator(), &tree) catch return;
     for (tree.items) |item| {
         if (item.id != id or !item.enabled) continue;
-        switch (item.role) {
-            .text_field => if (activate) return,
-            .button, .tab, .checkbox, .switch_toggle, .radio_button, .row, .option, .menu_button, .link => {},
-            else => return,
-        }
-        if (activate) {
-            s.ctx.a11yPress(id);
-        } else {
-            s.ctx.focus = id;
-            // Pointer gestures may focus the browser's hidden text editor.
-            if (item.role != .text_field) s.ctx.focus_indicated = true;
+        if (!supports(item, action)) return;
+        switch (action) {
+            .focus => {
+                s.ctx.focus = id;
+                // Pointer gestures may focus the browser's hidden text editor.
+                if (item.role != .text_field) s.ctx.focus_indicated = true;
+            },
+            .activate => s.ctx.a11yPress(id),
+            .increment => s.ctx.a11yStep(id, 1),
+            .decrement => s.ctx.a11yStep(id, -1),
         }
         s.requestFrame();
         return;
     }
+}
+
+/// Buttons and their kin take focus and presses, text fields focus only,
+/// and adjustable controls step.
+fn supports(item: ui.access.Element, action: Action) bool {
+    return switch (action) {
+        .increment, .decrement => item.adjustable,
+        .focus, .activate => switch (item.role) {
+            .text_field => action == .focus,
+            .button, .tab, .checkbox, .switch_toggle, .radio_button, .row, .option, .menu_button, .link => true,
+            else => false,
+        },
+    };
 }

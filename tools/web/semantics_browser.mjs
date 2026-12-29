@@ -28,6 +28,24 @@ async function checkAccents(context, page) {
   await input.detach();
 }
 
+// An adjustable control is an ARIA slider with its spoken value; the arrow
+// keys step it through Context.a11yStep, as iOS and Android step it.
+async function checkSlider(page) {
+  const slider = page.locator('[data-nanoui-semantics] [role=slider][aria-label="Volume"]');
+  assert.equal(await slider.count(), 1, 'the Volume slider is published as a slider');
+  assert.equal(await slider.getAttribute('aria-valuetext'), '60%', 'the slider speaks its value');
+  await slider.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.querySelector('[role=slider][aria-label="Volume"]')?.getAttribute('aria-valuetext') === '70%');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => document.querySelector('[role=slider][aria-label="Volume"]')?.getAttribute('aria-valuetext') === '50%');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.waitForFunction(() => document.querySelector('[role=slider][aria-label="Volume"]')?.getAttribute('aria-valuetext') === '60%');
+  assert.equal(await page.locator('[data-nanoui-semantics] [role=slider][aria-label="Speed"]').getAttribute('aria-valuetext'), '3.0',
+    'stepping one slider leaves the other');
+}
+
 export async function checkSemantics(browser, url, errors) {
   {
     const context = await browser.newContext({ viewport: { width: 960, height: 960 } });
@@ -35,6 +53,7 @@ export async function checkSemantics(browser, url, errors) {
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(url + '/gallery.html');
     await page.waitForFunction(() => window.nanoui?.exports.nanoui_web_frames() > 0);
+    await checkSlider(page);
     const root = '[data-nanoui-semantics]';
     const password = page.locator(`${root} input[type=password][aria-label="Password"]`);
     assert.equal(await password.count(), 1, 'an unfocused password field has native password semantics');
