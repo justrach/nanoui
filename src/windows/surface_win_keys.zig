@@ -143,18 +143,7 @@ pub fn keyWithMods(self: *Surface, vk: u32, repeat: bool) bool {
         else => null,
     };
     const S = ui.Shortcut;
-    const special: ?u21 = if (key) |k| switch (k) {
-        .up => S.up,
-        .down => S.down,
-        .left => S.left,
-        .right => S.right,
-        .tab => S.tab,
-        .escape => S.escape,
-        .enter => S.enter,
-        .page_up => S.page_up,
-        .page_down => S.page_down,
-        else => null,
-    } else null;
+    const special: ?u21 = if (key) |k| S.forKey(k) else null;
     // Letters and digits by their virtual key; other characters come as WM_CHAR.
     const base: u21 = special orelse names.letter(vk);
     const offer = base != 0 and (ctrl or alt or base == S.up or base == S.down or base == S.page_up or base == S.page_down or base == S.tab or base == S.escape);

@@ -184,16 +184,7 @@ fn press(s: *Surface, code: i32, device: i32, meta: i32) bool {
     const key = keyOf(code);
     var drew = false;
     // Combinations go to the menus' accelerators, then the view.
-    const special: ?u21 = if (key) |k| switch (k) {
-        .up => ui.Shortcut.up,
-        .down => ui.Shortcut.down,
-        .left => ui.Shortcut.left,
-        .right => ui.Shortcut.right,
-        .tab => ui.Shortcut.tab,
-        .escape => ui.Shortcut.escape,
-        .enter => ui.Shortcut.enter,
-        else => null,
-    } else null;
+    const special: ?u21 = if (key) |k| ui.Shortcut.forKey(k) else null;
     // The character without Control, Alt or Meta (either side's): the
     // key's own, for shortcuts.
     const cp = character(device, code, meta & ~@as(i32, ndk.META_CTRL_MASK | ndk.META_ALT_MASK | ndk.META_META_MASK)) orelse 0;
