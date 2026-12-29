@@ -17,6 +17,7 @@ pub const clipboard = struct {
         image = false;
         files = false;
         count = 0;
+        written = .none;
     }
 
     pub fn writeText(bytes: []const u8) void {
@@ -24,6 +25,16 @@ pub const clipboard = struct {
         text = data[0..bytes.len];
         image = false;
         files = false;
+        count += 1;
+    }
+
+    pub const Content = @import("nanoui").clipboard.Content;
+    pub const WriteError = @import("nanoui").clipboard.WriteError;
+    var written: enum { none, text, image, files } = .none;
+
+    pub fn write(_: std.mem.Allocator, content: Content) WriteError!void {
+        if (!content.valid()) return error.InvalidContent;
+        written = if (content.png != null) .image else if (content.files.len != 0) .files else .text;
         count += 1;
     }
 
@@ -67,7 +78,7 @@ test "clipboard example works at desktop and minimum size without polling" {
         defer arena.deinit();
         var tree: std.ArrayList(ui.access.Element) = .empty;
         try ui.access.tree(&t.ctx, arena.allocator(), &tree);
-        for ([_][]const u8{ "Check changes", "Copy text", "Text", "Image", "Files" }) |label| {
+        for ([_][]const u8{ "Check changes", "Copy text", "Text", "Image", "Files", "Copy back" }) |label| {
             const r = t.findText(label) orelse return error.MissingControl;
             try testing.expect(r.x >= 0 and r.x + r.w <= width and r.y + r.h <= t.ctx.size.h);
             for (tree.items) |el| {
@@ -117,6 +128,9 @@ test "clipboard preview handles mixed formats and lets the editor paste ordinary
     try testing.expect(t.hasText("/tmp/中文 #2.txt"));
     try t.clickText("Image");
     try testing.expect(t.hasText("PNG image"));
+    try t.clickText("Copy back");
+    try testing.expectEqual(.image, clipboard.written);
+    try testing.expect(t.hasText("Copied back"));
     try t.clickText("Text");
     try testing.expect(t.hasText("plain"));
 }

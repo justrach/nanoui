@@ -50,25 +50,119 @@ fn decodeText(gpa: Allocator, units: []const u16) !?[]u8 {
 }
 
 pub fn writeText(text: []const u8) void {
-    const n = std.unicode.calcUtf16LeLen(text) catch return;
-    const mem = w.GlobalAlloc(w.GMEM_MOVEABLE | w.GMEM_ZEROINIT, (n + 1) * 2) orelse return;
-    var owned = true;
-    defer if (owned) {
+    var blocks: Blocks = .{};
+    defer blocks.free();
+    blocks.add(CF_UNICODETEXT, textBlock(text) orelse return);
+    _ = blocks.set();
+}
+
+/// A movable block of `len` bytes that `fill(bytes, args...)` writes,
+/// for the clipboard to take; null when the system has no memory for it.
+/// GlobalLock's memory is 8-aligned, enough for the UTF-16 a fill writes.
+fn block(len: usize, comptime fill: anytype, args: anytype) ?*anyopaque {
+    const mem = w.GlobalAlloc(w.GMEM_MOVEABLE, @max(len, 1)) orelse return null;
+    const p: [*]align(8) u8 = @ptrCast(@alignCast(w.GlobalLock(mem) orelse {
         _ = w.GlobalFree(mem);
-    };
-    {
-        const p: [*]u16 = @ptrCast(@alignCast(w.GlobalLock(mem) orelse return));
-        defer _ = w.GlobalUnlock(mem);
-        _ = std.unicode.utf8ToUtf16Le(p[0..n], text) catch return;
-        p[n] = 0;
+        return null;
+    }));
+    defer _ = w.GlobalUnlock(mem);
+    @call(.auto, fill, .{p[0..len]} ++ args);
+    return mem;
+}
+
+/// CF_UNICODETEXT's block: NUL-terminated UTF-16.
+fn textBlock(text: []const u8) ?*anyopaque {
+    const n = std.unicode.calcUtf16LeLen(text) catch return null;
+    return block((n + 1) * 2, fillText, .{text});
+}
+
+fn fillText(out: []align(8) u8, text: []const u8) void {
+    const units = std.mem.bytesAsSlice(u16, out);
+    const n = std.unicode.utf8ToUtf16Le(units, text) catch unreachable;
+    units[n] = 0;
+}
+
+fn fillCopy(out: []align(8) u8, bytes: []const u8) void {
+    @memcpy(out, bytes);
+}
+
+/// Blocks made before the clipboard opens, so a failure leaves it as it
+/// was. The clipboard takes each block it accepts; `free` frees the rest.
+const Blocks = struct {
+    formats: [4]u32 = undefined,
+    mems: [4]?*anyopaque = @splat(null),
+    n: usize = 0,
+
+    fn add(self: *Blocks, format: u32, mem: *anyopaque) void {
+        std.debug.assert(self.n < self.formats.len);
+        self.formats[self.n] = format;
+        self.mems[self.n] = mem;
+        self.n += 1;
     }
 
-    // EmptyClipboard assigns ownership to the window that opened it.
-    const owner = @import("fdwatch.zig").messageWindow() orelse return;
-    if (!open(owner)) return;
-    defer _ = w.CloseClipboard();
-    if (w.EmptyClipboard() == 0) return;
-    if (w.SetClipboardData(CF_UNICODETEXT, mem) != null) owned = false;
+    /// Replaces what the clipboard holds with these blocks, together.
+    fn set(self: *Blocks) bool {
+        // EmptyClipboard assigns ownership to the window that opened it.
+        const owner = @import("fdwatch.zig").messageWindow() orelse return false;
+        if (!open(owner)) return false;
+        defer _ = w.CloseClipboard();
+        if (w.EmptyClipboard() == 0) return false;
+        var all = true;
+        for (self.formats[0..self.n], self.mems[0..self.n]) |format, *mem| {
+            if (w.SetClipboardData(format, mem.*) != null) mem.* = null else all = false;
+        }
+        return all;
+    }
+
+    fn free(self: *Blocks) void {
+        for (self.mems[0..self.n]) |mem| if (mem) |m| {
+            _ = w.GlobalFree(m);
+        };
+    }
+};
+
+const clipboard_formats = @import("clipboard_formats.zig");
+pub const Content = @import("../clipboard_content.zig").Content;
+
+pub const WriteError = @import("../clipboard_content.zig").WriteError;
+
+/// Puts `content` on the clipboard, replacing what was there: its image
+/// as its own PNG and as CF_DIBV5 for programs that read no PNG, its files
+/// as CF_HDROP, its text as CF_UNICODETEXT. Content that is not `valid`,
+/// or an image that does not decode, leaves the clipboard as it was. The
+/// DIB is decoded from the PNG with `gpa`, then written straight into the
+/// clipboard's block; its faintest pixels lose some precision, which the
+/// PNG beside it keeps.
+pub fn write(gpa: Allocator, content: Content) WriteError!void {
+    if (!content.valid()) return error.InvalidContent;
+    var blocks: Blocks = .{};
+    defer blocks.free();
+    if (content.png) |png| {
+        const name = pngFormat();
+        if (name == 0) return error.Refused;
+        const decoded = png_decoder.decode(gpa, png) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidContent,
+        };
+        defer decoded.deinit(gpa);
+        const pixels: Pixels = .{ .bytes = decoded.bgra, .width = decoded.width, .height = decoded.height };
+        blocks.add(name, block(png.len, fillCopy, .{png}) orelse return error.OutOfMemory);
+        const dib_len = clipboard_formats.dibV5Len(decoded.width, decoded.height);
+        blocks.add(CF_DIBV5, block(dib_len, clipboard_formats.writeDibV5, .{pixels}) orelse return error.OutOfMemory);
+    }
+    if (content.files.len != 0) {
+        // `valid` checked the paths are UTF-8.
+        const len = clipboard_formats.dropFilesLen(content.files) catch unreachable;
+        blocks.add(CF_HDROP, block(len, clipboard_formats.writeDropFiles, .{content.files}) orelse return error.OutOfMemory);
+    }
+    if (content.text) |text| blocks.add(CF_UNICODETEXT, textBlock(text) orelse return error.OutOfMemory);
+    if (!blocks.set()) return error.Refused;
+}
+
+/// The registered "PNG" format browsers and image editors exchange: 0
+/// when it cannot be registered.
+fn pngFormat() u32 {
+    return w.RegisterClipboardFormatW(std.unicode.utf8ToUtf16LeStringLiteral("PNG"));
 }
 
 /// Compare for inequality. The system sequence number can wrap.
@@ -111,12 +205,9 @@ pub fn readFiles(gpa: Allocator) !?[][]u8 {
     }
     for (0..count) |i| {
         const path = try @import("drop_files.zig").readPath(gpa, hdrop, @intCast(i)) orelse continue;
-        switch (std.fs.path.getWin32PathType(u8, path)) {
-            .drive_absolute, .unc_absolute, .local_device => {},
-            else => {
-                gpa.free(path);
-                continue;
-            },
+        if (!@import("../page_file_drag.zig").windowsAbsolute(path)) {
+            gpa.free(path);
+            continue;
         }
         errdefer gpa.free(path);
         try paths.append(gpa, path);
@@ -128,7 +219,7 @@ pub fn readFiles(gpa: Allocator) !?[][]u8 {
 /// Copy the first available format, then release the clipboard before
 /// validation or conversion. Only try a fallback for the same clipboard.
 pub fn readImage(gpa: Allocator) !?[]u8 {
-    const png = w.RegisterClipboardFormatW(std.unicode.utf8ToUtf16LeStringLiteral("PNG"));
+    const png = pngFormat();
     const formats = [_]u32{ png, CF_DIBV5, CF_DIB, CF_BITMAP };
     var sequence: ?isize = null;
     const pixels = for (formats) |kind| {

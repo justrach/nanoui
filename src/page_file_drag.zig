@@ -28,8 +28,18 @@ pub fn isAbsoluteUtf8Path(path: []const u8) bool {
     if (path.len == 0 or path.len >= std.Io.Dir.max_path_bytes) return false;
     if (std.mem.indexOfScalar(u8, path, 0) != null) return false;
     if (!std.unicode.utf8ValidateSlice(path)) return false;
-    if (builtin.os.tag == .windows) return std.fs.path.isAbsolute(path);
+    if (builtin.os.tag == .windows) return windowsAbsolute(path);
     return path.len >= 2 and path[0] == '/';
+}
+
+/// A drive's, a share's or a device's path. Rooted (`\dir`) and
+/// drive-relative (`C:dir`) paths depend on the current drive and
+/// directory, and Windows' file lists (CF_HDROP) take neither.
+pub fn windowsAbsolute(path: []const u8) bool {
+    return switch (std.fs.path.getWin32PathType(u8, path)) {
+        .drive_absolute, .unc_absolute, .local_device => true,
+        else => false,
+    };
 }
 
 /// RFC 2483 `text/uri-list` of `file://` URLs. Caller owns the returned bytes.
@@ -47,6 +57,20 @@ pub fn fileUri(gpa: std.mem.Allocator, path: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try appendFileUri(&out, gpa, path);
+    return out.toOwnedSlice(gpa);
+}
+
+/// GNOME file managers' own list of copied files
+/// (`x-special/gnome-copied-files`): "copy", then a `file://` URL a line.
+/// Caller owns the returned bytes.
+pub fn gnomeCopiedFiles(gpa: std.mem.Allocator, paths: []const []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, "copy");
+    for (paths) |path| {
+        try out.append(gpa, '\n');
+        try appendFileUri(&out, gpa, path);
+    }
     return out.toOwnedSlice(gpa);
 }
 
@@ -125,6 +149,26 @@ test "text/uri-list encodes spaces and non-ASCII file names" {
         "file:///tmp/first%20export.txt\r\nfile:///tmp/%E7%AC%AC%E4%BA%8C%20export.txt\r\n",
         list,
     );
+}
+
+test "GNOME's copied-files list says copy, then a URL a line" {
+    const gpa = std.testing.allocator;
+    const paths: []const []const u8 = if (builtin.os.tag == .windows) &.{ "C:\\a b.txt", "D:\\c.png" } else &.{ "/tmp/a b.txt", "/tmp/c.png" };
+    const list = try gnomeCopiedFiles(gpa, paths);
+    defer gpa.free(list);
+    try std.testing.expectEqualStrings(if (builtin.os.tag == .windows)
+        "copy\nfile:///C:/a%20b.txt\nfile:///D:/c.png"
+    else
+        "copy\nfile:///tmp/a%20b.txt\nfile:///tmp/c.png", list);
+}
+
+test "Windows paths are absolute only with a drive or a share" {
+    try std.testing.expect(windowsAbsolute("C:\\tmp\\a.txt"));
+    try std.testing.expect(windowsAbsolute("\\\\server\\share\\a.txt"));
+    try std.testing.expect(windowsAbsolute("\\\\?\\C:\\tmp\\a.txt"));
+    try std.testing.expect(!windowsAbsolute("\\tmp\\a.txt"));
+    try std.testing.expect(!windowsAbsolute("/tmp/a.txt"));
+    try std.testing.expect(!windowsAbsolute("C:tmp\\a.txt"));
 }
 
 test "gesture ids are unique for successive presses" {

@@ -97,7 +97,7 @@ pub const FileDataObject = struct {
         const self = from(this);
         var units_needed: usize = 1;
         for (self.paths) |p| units_needed += p.len + 1;
-        const total = @sizeOf(wd.DROPFILES) + units_needed * @sizeOf(u16);
+        const total = @sizeOf(w.DROPFILES) + units_needed * @sizeOf(u16);
         const mem = w.GlobalAlloc(w.GMEM_MOVEABLE | wd.GMEM_ZEROINIT, total) orelse return E_OUTOFMEMORY;
         const locked = w.GlobalLock(mem) orelse {
             _ = w.GlobalFree(mem);
@@ -105,9 +105,9 @@ pub const FileDataObject = struct {
         };
         const bytes: [*]u8 = @ptrCast(locked);
         @memset(bytes[0..total], 0);
-        const hdr: *wd.DROPFILES = @ptrCast(@alignCast(locked));
-        hdr.* = .{ .p_files = @sizeOf(wd.DROPFILES), .f_wide = 1 };
-        var dst: [*]u16 = @ptrCast(@alignCast(bytes + @sizeOf(wd.DROPFILES)));
+        const hdr: *w.DROPFILES = @ptrCast(@alignCast(locked));
+        hdr.* = .{ .p_files = @sizeOf(w.DROPFILES), .f_wide = 1 };
+        var dst: [*]u16 = @ptrCast(@alignCast(bytes + @sizeOf(w.DROPFILES)));
         for (self.paths) |p| {
             const n = p.len + 1;
             @memcpy(dst[0..n], p.ptr[0..n]);

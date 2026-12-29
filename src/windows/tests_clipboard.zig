@@ -7,6 +7,8 @@ const clipboard = @import("desktop.zig").clipboard;
 const clipboardOpen = @import("clipboard_open.zig").open;
 const png = @import("../ui/png.zig");
 const gpa = testing.allocator;
+/// The DIB with a BITMAPV5HEADER that `clipboard.write` adds beside a PNG.
+const CF_DIBV5 = 17;
 
 fn isolated() !void {
     var value: [2]u16 = undefined;
@@ -134,6 +136,36 @@ test "Windows clipboard prefers original PNG then falls back to a DIB" {
     const decoded = try png.decode(gpa, converted);
     defer decoded.deinit(gpa);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 255 }, decoded.bgra);
+}
+
+test "Windows clipboard writes an image, its files and its text together" {
+    try isolated();
+    var pixels = [_]u8{ 0, 0, 128, 128, 255, 0, 0, 255 };
+    const original = try png.encode(gpa, .{ .bytes = &pixels, .width = 2, .height = 1 });
+    defer gpa.free(original);
+    const files = [_][]const u8{ "C:\\测试 #1.txt", "\\\\server\\share\\a b" };
+    const generation = clipboard.changeCount();
+    try clipboard.write(gpa, .{ .text = "Harbor 港", .png = original, .files = &files });
+    try testing.expect(clipboard.changeCount() != generation);
+    // The PNG is read back as written; the DIB copy is there for others.
+    const image = (try clipboard.readImage(gpa)) orelse return error.NoImage;
+    defer gpa.free(image);
+    try testing.expectEqualSlices(u8, original, image);
+    try testing.expect(w.IsClipboardFormatAvailable(CF_DIBV5) != 0);
+    try checkFiles(gpa, &files);
+    const text = (try clipboard.readText(gpa)) orelse return error.NoText;
+    defer gpa.free(text);
+    try testing.expectEqualStrings("Harbor 港", text);
+    // Refused content, and an image that does not decode, leave it as it was.
+    var broken = try gpa.dupe(u8, original);
+    defer gpa.free(broken);
+    @memset(broken[16..20], 0); // A PNG header with no width.
+    try testing.expectError(error.InvalidContent, clipboard.write(gpa, .{ .png = broken }));
+    try testing.expectError(error.InvalidContent, clipboard.write(gpa, .{ .files = &.{"relative.txt"} }));
+    try testing.expectError(error.InvalidContent, clipboard.write(gpa, .{ .files = &.{"\\rooted.txt"} }));
+    const kept = (try clipboard.readText(gpa)) orelse return error.NoText;
+    defer gpa.free(kept);
+    try testing.expectEqualStrings("Harbor 港", kept);
 }
 
 test "Windows clipboard rejects a large invalid PNG before allocating a copy" {

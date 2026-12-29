@@ -36,14 +36,34 @@ pub const clipboard = struct {
     }
 
     pub fn writeText(text: []const u8) void {
-        const j = java() orelse return;
+        _ = setText(text);
+    }
+
+    /// Whether Java was reachable and took the clip.
+    fn setText(text: []const u8) bool {
+        const j = java() orelse return false;
         const frame = jni.Frame.push(j.env, 16);
         defer frame.pop();
         const cm = service(j.env, j.act, "clipboard");
         const clip = jni.callStatic(j.env, "android/content/ClipData", "newPlainText", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;", &.{
             jni.ref(jni.string(j.env, "text")), jni.ref(jni.string(j.env, text)),
-        }) orelse return;
-        _ = jni.call(j.env, cm, "setPrimaryClip", "(Landroid/content/ClipData;)V", &.{jni.ref(clip)});
+        }) orelse return false;
+        // Null when there is no clipboard service or the call threw.
+        return jni.call(j.env, cm, "setPrimaryClip", "(Landroid/content/ClipData;)V", &.{jni.ref(clip)}) != null;
+    }
+
+    pub const Content = @import("../clipboard_content.zig").Content;
+    pub const WriteError = @import("../clipboard_content.zig").WriteError;
+
+    /// Puts text on the clipboard. Pictures and files are not written on
+    /// Android yet: content with either is `error.Unsupported` and leaves
+    /// the clipboard as it was, so a caller can write its text alone.
+    /// Off the app's thread it is `error.Refused`.
+    pub fn write(gpa: std.mem.Allocator, content: Content) WriteError!void {
+        _ = gpa;
+        if (!content.valid()) return error.InvalidContent;
+        if (content.png != null or content.files.len != 0) return error.Unsupported;
+        if (!setText(content.text.?)) return error.Refused;
     }
 
     /// Pictures and files on the clipboard: not read on Android yet.

@@ -53,27 +53,17 @@ test "Linux clipboard UTF-8, missing formats and change notifications" {
     }
 }
 
-const Target = extern struct { name: [*:0]const u8, flags: c_uint = 0, info: c_uint = 0 };
-const Supply = *const fn (Obj, Obj, c_uint, Obj) callconv(.c) void;
-const Set3 = struct {
-    gtk_clipboard_set_with_data: *const fn (Obj, *const Target, c_uint, Supply, ?Obj, Obj) callconv(.c) c_int,
-    gtk_selection_data_set: *const fn (Obj, Obj, c_int, [*]const u8, c_int) callconv(.c) void,
-    gtk_clipboard_clear: *const fn (Obj) callconv(.c) void,
-};
-const Set4 = struct {
-    g_bytes_new: *const fn ([*]const u8, usize) callconv(.c) Obj,
-    g_bytes_unref: *const fn (Obj) callconv(.c) void,
-    gdk_content_provider_new_for_bytes: *const fn ([*:0]const u8, Obj) callconv(.c) Obj,
-    gdk_clipboard_set_content: *const fn (Obj, ?Obj) callconv(.c) c_int,
-};
+const Set3 = native.Write3;
+const Set4 = native.Write4;
+const Clear3 = struct { gtk_clipboard_clear: *const fn (Obj) callconv(.c) void };
 
 /// Serve data through GTK itself. GTK 3 borrows this until clear.
 const Offer = struct {
     name: [*:0]const u8,
     bytes: []const u8,
 
-    fn supply(_: Obj, selection: Obj, _: c_uint, data: Obj) callconv(.c) void {
-        const self: *Offer = @ptrCast(@alignCast(data));
+    fn supply(_: Obj, selection: Obj, _: c_uint, data: ?Obj) callconv(.c) void {
+        const self: *Offer = @ptrCast(@alignCast(data.?));
         const atom = gtk.v3.gdk_atom_intern(self.name, 0).?;
         native.load(Set3).?.gtk_selection_data_set(selection, atom, 8, self.bytes.ptr, @intCast(self.bytes.len));
     }
@@ -87,15 +77,15 @@ const Offer = struct {
             defer gtk.api.g_object_unref(provider);
             try testing.expect(api.gdk_clipboard_set_content(board(), provider) != 0);
         } else {
-            const target: Target = .{ .name = self.name };
-            try testing.expect(native.load(Set3).?.gtk_clipboard_set_with_data(board(), &target, 1, supply, null, self) != 0);
+            const target: native.Target = .{ .name = self.name };
+            try testing.expect(native.load(Set3).?.gtk_clipboard_set_with_data(board(), (&target)[0..1], 1, supply, null, self) != 0);
         }
     }
 
     fn clear() void {
         if (gtk.v4) {
             _ = native.load(Set4).?.gdk_clipboard_set_content(board(), null);
-        } else native.load(Set3).?.gtk_clipboard_clear(board());
+        } else native.load(Clear3).?.gtk_clipboard_clear(board());
     }
 
     fn board() Obj {
@@ -121,6 +111,64 @@ test "Linux clipboard PNG preserves size, color and alpha" {
     try testing.expectEqual(2, image.width);
     try testing.expectEqual(1, image.height);
     try testing.expectEqualSlices(u8, &pixels, image.bgra);
+}
+
+test "Linux clipboard writes an image, its files and its text together" {
+    try isolated();
+    const gpa = testing.allocator;
+    const png = @import("../ui/png.zig");
+    var pixels = [_]u8{ 0, 0, 128, 128, 255, 0, 0, 255 };
+    const original = try png.encode(gpa, .{ .bytes = &pixels, .width = 2, .height = 1 });
+    defer gpa.free(original);
+    dispatchChanges();
+    const before = clipboard.changeCount();
+    try clipboard.write(gpa, .{ .text = "Harbor 港", .png = original, .files = &.{ "/tmp/中 a#.txt", "/tmp/dir/" } });
+    try testing.expect(clipboard.changeCount() != before);
+    const bytes = (try clipboard.readImage(gpa)) orelse return error.NoImage;
+    defer gpa.free(bytes);
+    const image = try png.decode(gpa, bytes);
+    defer image.deinit(gpa);
+    try testing.expectEqual(2, image.width);
+    try testing.expectEqualSlices(u8, &pixels, image.bgra);
+    const files = (try clipboard.readFiles(gpa)) orelse return error.NoFiles;
+    defer @import("dialog.zig").freePaths(gpa, files);
+    try testing.expectEqual(2, files.len);
+    try testing.expectEqualStrings("/tmp/中 a#.txt", files[0]);
+    try testing.expectEqualStrings("/tmp/dir/", files[1]);
+    const text = (try clipboard.readText(gpa)) orelse return error.NoText;
+    defer gpa.free(text);
+    try testing.expectEqualStrings("Harbor 港", text);
+    // Refused content leaves the clipboard as it was.
+    try testing.expectError(error.InvalidContent, clipboard.write(gpa, .{ .png = "not a png" }));
+    try testing.expectError(error.InvalidContent, clipboard.write(gpa, .{}));
+    const kept = (try clipboard.readText(gpa)) orelse return error.NoText;
+    defer gpa.free(kept);
+    try testing.expectEqualStrings("Harbor 港", kept);
+}
+
+test "Linux clipboard GTK 4 offers written text and files under every type" {
+    try isolated();
+    if (!gtk.v4) return error.SkipZigTest;
+    try clipboard.write(testing.allocator, .{ .text = "plain" });
+    const api = native.load(native.Uris4).?;
+    const formats = api.gdk_clipboard_get_formats(Offer.board());
+    try testing.expect(api.gdk_content_formats_contain_mime_type(formats, "text/plain") != 0);
+    try testing.expect(api.gdk_content_formats_contain_mime_type(formats, "text/plain;charset=utf-8") != 0);
+    try clipboard.write(testing.allocator, .{ .files = &.{"/tmp/one.txt"} });
+    const files = api.gdk_clipboard_get_formats(Offer.board());
+    try testing.expect(api.gdk_content_formats_contain_mime_type(files, "x-special/gnome-copied-files") != 0);
+    try testing.expect(api.gdk_content_formats_contain_mime_type(files, "text/uri-list") != 0);
+}
+
+test "Linux clipboard writes files alone as file managers copy them" {
+    try isolated();
+    const gpa = testing.allocator;
+    try clipboard.write(gpa, .{ .files = &.{"/tmp/one.txt"} });
+    try testing.expect(try clipboard.readImage(gpa) == null);
+    const files = (try clipboard.readFiles(gpa)) orelse return error.NoFiles;
+    defer @import("dialog.zig").freePaths(gpa, files);
+    try testing.expectEqual(1, files.len);
+    try testing.expectEqualStrings("/tmp/one.txt", files[0]);
 }
 
 test "Linux clipboard file list crosses stream reads and skips remote files" {

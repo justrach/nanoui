@@ -269,6 +269,22 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "clipboard.write",
+        .why = "Android writes text only; a picture or files is error.Unsupported",
+        .macos = .yes,
+        .ios = .yes,
+        .linux = .yes,
+        .windows = .yes,
+        .android = .stub,
+        .evidence = &.{
+            .{ .path = "src/clipboard_mac.zig", .needle = "pub fn write", .want = .present },
+            .{ .path = "src/ios/desktop.zig", .needle = "pub fn write", .want = .present },
+            .{ .path = "src/linux/clipboard.zig", .needle = "pub fn write", .want = .present },
+            .{ .path = "src/windows/clipboard.zig", .needle = "pub fn write", .want = .present },
+            .{ .path = "src/android/desktop.zig", .needle = "return error.Unsupported", .want = .present },
+        },
+    },
+    .{
         .name = "App.registerGlobalShortcut",
         .why = "iOS and Android give apps no system-wide shortcuts",
         .macos = .yes,

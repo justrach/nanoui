@@ -22,6 +22,20 @@ pub const clipboard = struct {
         _ = objc.msg(objc.BOOL, pb, "setString:forType:", .{ objc.nsString(text), objc.nsString("public.utf8-plain-text") });
     }
 
+    pub const Content = @import("clipboard_content.zig").Content;
+    pub const WriteError = @import("clipboard_content.zig").WriteError;
+
+    /// Puts `content` on the clipboard, replacing what was there: its text,
+    /// image and first file on one item, each further file on an item of
+    /// its own, as Finder copies them. Content that is not `valid` leaves
+    /// the clipboard as it was. Nothing is allocated: `gpa` is for the
+    /// hosts that convert the image.
+    pub fn write(gpa: std.mem.Allocator, content: Content) WriteError!void {
+        _ = gpa;
+        const pb = objc.msg(objc.Object, objc.class("NSPasteboard"), "generalPasteboard", .{});
+        return @import("clipboard_mac.zig").write(pb, content);
+    }
+
     /// The image on the clipboard (a screenshot, an image copied from a
     /// page or an app) as PNG, or null when it holds none. Caller frees it.
     pub fn readImage(gpa: std.mem.Allocator) !?[]u8 {

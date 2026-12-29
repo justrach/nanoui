@@ -288,6 +288,7 @@ test {
     _ = @import("android/glyphs_model.zig");
     _ = @import("android/ime_mode.zig");
     _ = @import("android/access_text.zig");
+    _ = @import("clipboard_content.zig");
     _ = @import("ui/access_selection.zig");
     _ = @import("ui/text_services.zig");
     _ = @import("ios/access_model.zig");
@@ -390,6 +391,7 @@ test {
         if (builtin.os.tag == .linux) _ = @import("linux/tests_drop_files.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_pace.zig");
         _ = @import("windows/clipboard_image.zig");
+        _ = @import("windows/clipboard_formats.zig");
         _ = @import("ui/clipboard.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/surface_keys.zig");
         if (builtin.os.tag == .linux) _ = @import("linux/tests_clipboard.zig");
@@ -441,6 +443,8 @@ test {
     _ = @import("tests_mac_layout.zig");
     _ = @import("tests_mac_spin.zig");
     _ = @import("tests_mac_a11y.zig");
+    // `clipboard.write` on a private pasteboard.
+    _ = @import("tests_mac_clipboard.zig");
     // AppKit's launch finished before `App.run`, by a dialog, once.
     _ = @import("tests_app_launch.zig");
     // The drawable with fewer pixels than the display (`Options.render_scale`).
