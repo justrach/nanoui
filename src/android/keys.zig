@@ -315,7 +315,8 @@ pub fn cancelComposition(s: *Surface) void {
 }
 
 /// IME text and its editing key use separate frames so picker and editor
-/// handlers see the committed bytes before they see Return or Delete.
+/// handlers see the committed bytes before they see Return or Delete. Ops
+/// held back here are dropped by `syncText` once the field's text changes.
 pub fn deliverPending(st: *State, in: *input.Input) void {
     if (in.hasKeyboardInput() or in.pressed or in.released or in.a11y_press != 0 or in.ops.len != 0) return;
     if (st.sync_field == 0) return;
@@ -389,7 +390,7 @@ pub fn syncText(s: *Surface) void {
 
     // A read landed: the IME's text, if it changed the mirror.
     if (st.read_in_flight) |id| {
-        if (ime.takeRead(id)) |read| {
+        if (ime.takeRead(id, st.mirror.items)) |read| {
             st.read_in_flight = null;
             const for_key = st.key_read;
             st.key_read = false;
@@ -414,8 +415,8 @@ pub fn syncText(s: *Surface) void {
     }
 }
 
-/// Stages a read for the field: the IME's text in place of the field's,
-/// then the IME's selection, where the insert would not leave it.
+/// Stages a read for the field: the span of its text the IME changed, then
+/// the IME's selection, where the insert would not leave it.
 fn stageRead(st: *State, field: u64, text: []const u8, selection: ?ime.Selection) bool {
     if (!st.sync.acceptRead(st.read_epoch)) return false;
     const change = ime_sync_model.syncRead(st.mirror.items, st.mirror_selection, text, selection) orelse return true;
@@ -425,11 +426,10 @@ fn stageRead(st: *State, field: u64, text: []const u8, selection: ?ime.Selection
     st.sync_text.clearRetainingCapacity();
     st.sync_text.appendSliceAssumeCapacity(text);
     st.sync_op_count = 0;
-    if (change.text) {
-        st.sync_ops[0] = .{ .command = .select_all };
-        st.sync_ops[1] = .{ .insert = st.sync_text.items };
+    if (change.text) |span| {
+        st.sync_ops[0..2].* = ime_sync_model.replaceOps(span, st.sync_text.items);
         st.sync_op_count = 2;
-        st.sync_selection = ime_sync_model.caretAt(text.len);
+        st.sync_selection = ime_sync_model.caretAt(span.new_end);
     }
     if (change.select) |sel| {
         st.sync_ops[st.sync_op_count] = .{ .select = sel };
@@ -549,9 +549,9 @@ test "Android IME gives the field the IME's caret after its text" {
     state.mirror_selection = ime_sync_model.caretAt(2);
     try testing.expect(stageRead(&state, 7, "abxcd", ime_sync_model.caretAt(3)));
     deliverPending(&state, &in);
-    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
-    try testing.expectEqualStrings("abxcd", in.opsFor(7)[1].insert);
-    try testing.expectEqual(@as(usize, 3), in.opsFor(7)[2].select.caret);
+    try testing.expectEqual(@as(usize, 2), in.opsFor(7).len);
+    try testing.expectEqualStrings("x", in.opsFor(7)[1].insert);
+    try testing.expectEqual(ime_sync_model.Selection{ .anchor = 2, .caret = 2 }, in.opsFor(7)[0].select);
 
     // Gboard suggestion mid-paragraph: "fery" → "ferry", caret after the word.
     in.clearEdges();
@@ -570,9 +570,9 @@ test "Android IME gives the field the IME's caret after its text" {
     state.mirror_selection = ime_sync_model.caretAt(3);
     try testing.expect(stageRead(&state, 7, "red\n ferry", ime_sync_model.caretAt(4)));
     deliverPending(&state, &in);
-    try testing.expectEqual(@as(usize, 3), in.opsFor(7).len);
-    try testing.expectEqualStrings("red\n ferry", in.opsFor(7)[1].insert);
-    try testing.expectEqual(@as(usize, 4), in.opsFor(7)[2].select.caret);
+    try testing.expectEqual(@as(usize, 2), in.opsFor(7).len);
+    try testing.expectEqualStrings("\n", in.opsFor(7)[1].insert);
+    try testing.expectEqual(ime_sync_model.Selection{ .anchor = 3, .caret = 3 }, in.opsFor(7)[0].select);
 
     // Select-word: selection only, no text replace.
     in.clearEdges();
