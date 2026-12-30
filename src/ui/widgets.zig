@@ -446,6 +446,11 @@ pub const SliderOptions = struct {
     /// Keep the value on those steps, while dragging too: one of a list's
     /// items with `.max` and `.steps` its last index.
     snap: bool = false,
+    /// How many steps Shift with an arrow, Page Up and Page Down take from
+    /// `min` to `max`; 0: one of `steps`.
+    coarse_steps: u32 = 0,
+    /// What VoiceOver reads as its value ("Medium"); the number otherwise.
+    value_text: []const u8 = "",
 };
 
 /// A slider over `value`; returns true while it changes it. Tab reaches
@@ -460,11 +465,12 @@ pub fn slider(c: *Context, value: *f32, opts: SliderOptions) bool {
     std.debug.assert(opts.steps > 0);
     const range = opts.max - opts.min;
     const step = range / @as(f32, @floatFromInt(opts.steps));
-    const shown = if (opts.min == 0 and opts.max == 1) c.print("{d:.0}%", .{value.* * 100}) else c.print("{d:.1}", .{value.*});
+    const shown = if (opts.value_text.len > 0) opts.value_text else if (opts.min == 0 and opts.max == 1) c.print("{d:.0}%", .{value.* * 100}) else c.print("{d:.1}", .{value.*});
     c.adjustable(i, .{ .label = opts.label, .value = shown });
     var target: ?f32 = null;
     if (it.a11y_step != 0) target = value.* + @as(f32, @floatFromInt(it.a11y_step)) * step;
-    if (it.focused) if (sliderKey(c, value.*, step, opts)) |v| {
+    const coarse = if (opts.coarse_steps > 0) range / @as(f32, @floatFromInt(opts.coarse_steps)) else step;
+    if (it.focused) if (sliderKey(c, value.*, step, coarse, opts)) |v| {
         target = v;
     };
     if (it.pressed) if (it.rect) |r| {
@@ -502,13 +508,17 @@ fn onStep(value: f32, min: f32, step: f32) f32 {
     return min + @round((value - min) / step) * step;
 }
 
-/// The value an unmodified arrow, Home or End asks a focused slider for.
-/// It takes the key, at an end too, so nothing after it moves as well.
-fn sliderKey(c: *Context, value: f32, step: f32, opts: SliderOptions) ?f32 {
+/// The value an arrow, Page Up or Down, Home or End asks a focused slider
+/// for; Shift makes an arrow's step `coarse`. It takes the key, at an end
+/// too, so nothing after it moves as well.
+fn sliderKey(c: *Context, value: f32, step: f32, coarse: f32, opts: SliderOptions) ?f32 {
     if (c.input.cmd or c.input.ctrl or c.input.alt) return null;
+    const arrow = if (c.input.shift) coarse else step;
     const v = switch (c.input.key orelse return null) {
-        .right, .up => value + step,
-        .left, .down => value - step,
+        .right, .up => value + arrow,
+        .left, .down => value - arrow,
+        .page_up => value + coarse,
+        .page_down => value - coarse,
         .home => opts.min,
         .end => opts.max,
         else => return null,

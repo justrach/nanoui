@@ -1,7 +1,9 @@
 //! Sliders take keyboard focus: Tab reaches them, the arrow keys step them
 //! (a tenth of their range unless `steps` says otherwise, as VoiceOver's
 //! swipes do), Home and End move them to their ends, and visible focus
-//! shows the focus ring. A snapped slider keeps its value on its steps.
+//! shows the focus ring. Shift with an arrow, Page Up and Page Down take
+//! `coarse_steps`. A snapped slider keeps its value on its steps, and
+//! `value_text` is the value assistive technology reads.
 const std = @import("std");
 const ui = @import("ui.zig");
 const testing = std.testing;
@@ -190,6 +192,71 @@ test "a snapped slider lands on its steps when dragged, stepped or ended" {
     t.click(v.x + 9 + (v.w - 18) * 0.33, v.y + v.h / 2);
     try testing.expectApproxEqAbs(@as(f32, 33), m.volume, 0.5);
     try testing.expect(m.volume != 35 and m.volume != 30);
+}
+
+/// A fine volume with a coarse Shift step, and a size read by its name.
+const Coarse = struct {
+    volume: f32 = 50,
+    size: f32 = 1,
+    const sizes = [_][]const u8{ "Small", "Medium", "Large" };
+
+    fn view(m: *Coarse, c: *ui.Context) void {
+        ui.column(c, .{ .padding = .all(20), .gap = 12 });
+        defer ui.end(c);
+        _ = ui.slider(c, &m.volume, .{ .max = 100, .steps = 20, .coarse_steps = 5, .label = "Volume" });
+        const name = sizes[@intFromFloat(m.size)];
+        _ = ui.slider(c, &m.size, .{ .max = 2, .steps = 2, .snap = true, .label = "Size", .value_text = name });
+    }
+};
+
+fn startCoarse(t: *ui.Tester, m: *Coarse) !void {
+    try t.init(testing.allocator, .init(m, Coarse.view), .{ .width = 260, .height = 120, .scale = 1 });
+    t.frame();
+}
+
+test "shift with an arrow and page up or down take a coarse step" {
+    var m: Coarse = .{};
+    var t: ui.Tester = undefined;
+    try startCoarse(&t, &m);
+    defer t.deinit();
+    t.key(.tab);
+    t.setMods(.{ .shift = true });
+    t.key(.right);
+    try testing.expectApproxEqAbs(@as(f32, 70), m.volume, 1e-4);
+    t.key(.down);
+    try testing.expectApproxEqAbs(@as(f32, 50), m.volume, 1e-4);
+    t.setMods(.{});
+    t.key(.page_up);
+    try testing.expectApproxEqAbs(@as(f32, 70), m.volume, 1e-4);
+    t.key(.page_down);
+    t.key(.left);
+    try testing.expectApproxEqAbs(@as(f32, 45), m.volume, 1e-4);
+    // Without coarse steps, the coarse keys take one step.
+    t.key(.tab);
+    t.setMods(.{ .shift = true });
+    t.key(.right);
+    t.setMods(.{});
+    try testing.expectEqual(@as(f32, 2), m.size);
+    t.key(.page_down);
+    try testing.expectEqual(@as(f32, 1), m.size);
+}
+
+test "value text is what assistive technology reads as a slider's value" {
+    var m: Coarse = .{};
+    var t: ui.Tester = undefined;
+    try startCoarse(&t, &m);
+    defer t.deinit();
+    try testing.expectEqualStrings("Medium", spoken(&t, "Size").?);
+    try testing.expectEqualStrings("50.0", spoken(&t, "Volume").?);
+    t.key(.tab);
+    t.key(.tab);
+    t.key(.end);
+    try testing.expectEqualStrings("Large", spoken(&t, "Size").?);
+}
+
+fn spoken(t: *ui.Tester, label: []const u8) ?[]const u8 {
+    for (t.ctx.a11y_items.items) |item| if (std.mem.eql(u8, item.label, label)) return item.value;
+    return null;
 }
 
 /// The ring's red, left of the sliders (which start at x 20): outside them.
