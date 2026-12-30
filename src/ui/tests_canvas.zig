@@ -129,10 +129,12 @@ const Pinched = struct {
     zoom: f32 = 1,
     pan: ui.Point = .{},
     at: ui.Point = .{},
+    turned: f32 = 0,
 
     pub fn view(p: *Pinched, c: *ui.Context) void {
-        if (c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0) {
+        if (c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0 or c.input.rotation != 0) {
             p.zoom *= c.input.zoom;
+            p.turned += c.input.rotation;
             p.pan = .{ .x = p.pan.x + c.input.pan.x, .y = p.pan.y + c.input.pan.y };
             p.at = c.input.mouse;
         }
@@ -155,4 +157,22 @@ test "a pinch comes to the view once, as a zoom and a pan about its middle" {
     // Consumed: the next frame sees none.
     t.frame();
     try testing.expectApproxEqAbs(@as(f32, 3), p.zoom, 1e-5);
+}
+
+test "a two-finger turn comes to the view once, as a rotation about its middle" {
+    const gpa = testing.allocator;
+    var p: Pinched = .{};
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&p, Pinched.view), .{ .width = 200, .height = 200 });
+    defer t.deinit();
+    t.frame();
+    t.rotate(70, 90, 0.25);
+    t.rotate(70, 90, -0.1);
+    try testing.expectApproxEqAbs(@as(f32, 0.15), p.turned, 1e-5);
+    try testing.expectEqual(ui.Point{ .x = 70, .y = 90 }, p.at);
+    // A turn alone scales nothing.
+    try testing.expectApproxEqAbs(@as(f32, 1), p.zoom, 1e-5);
+    // Consumed: the next frame sees none.
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 0.15), p.turned, 1e-5);
 }

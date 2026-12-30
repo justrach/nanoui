@@ -406,6 +406,9 @@ pub const Input = struct {
     zoom: f32 = 1,
     /// How far two fingers moved together in this event.
     pan: types.Point = .{},
+    /// How far two fingers (or a trackpad's rotate) turned in this event,
+    /// in radians about `mouse`, positive clockwise on screen (0: none).
+    rotation: f32 = 0,
     swipe: ?Swipe = null,
     key: ?Key = null,
     /// Text typed or pasted in this event.
@@ -532,6 +535,7 @@ pub const Input = struct {
         i.a11y_select = null;
         i.zoom = 1;
         i.pan = .{};
+        i.rotation = 0;
         i.swipe = null;
         i.key = null;
         i.chars = "";

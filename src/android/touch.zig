@@ -7,11 +7,13 @@
 //! tap or hold. A vertical drag scrolls it without changing selection.
 //! A second finger makes a pinch: the press is let go,
 //! and the fingers' spread and movement come as `input.zoom` and
-//! `input.pan`. A mouse (a Chromebook's, a tablet's) is a desktop's: it
-//! hovers, clicks and scrolls with its wheel.
+//! `input.pan`, and how far they turn as `input.rotation`. A mouse (a
+//! Chromebook's, a tablet's) is a desktop's: it hovers, clicks and
+//! scrolls with its wheel.
 const std = @import("std");
 const ndk = @import("ndk.zig");
 const types = @import("../ui/types.zig");
+const two_fingers = @import("../ui/two_fingers.zig");
 const Surface = @import("surface.zig").Surface;
 const keys = @import("keys.zig");
 const handles = @import("../ui/handles.zig");
@@ -43,6 +45,8 @@ pub const State = struct {
     /// The second finger down, pinching with the first; a third is ignored.
     second: ?i32 = null,
     spread: f32 = 0,
+    /// The direction between the pinch's fingers, last seen.
+    angle: f32 = 0,
     middle: types.Point = .{},
     start: types.Point = .{},
     last: types.Point = .{},
@@ -192,10 +196,6 @@ pub fn hold(s: *Surface, now: f64) void {
     selecting.hold(s, now);
 }
 
-fn spreadOf(a: types.Point, b: types.Point) f32 {
-    return @sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
-}
-
 /// A second finger came: what the first pressed or scrolled is let go.
 fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     const st = &s.touch;
@@ -219,7 +219,8 @@ fn pinchStart(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     st.second = m.ids[second];
     st.scrolling = false;
     st.stopper = true;
-    st.spread = spreadOf(a, b);
+    st.spread = two_fingers.spread(a, b);
+    st.angle = two_fingers.angle(a, b);
     st.middle = .{ .x = (a.x + b.x) / 2, .y = (a.y + b.y) / 2 };
 }
 
@@ -228,13 +229,16 @@ fn pinchMove(s: *Surface, m: *const Motion, first: usize, second: usize) void {
     const st = &s.touch;
     const a = at(s, m, first);
     const b = at(s, m, second);
-    const d = spreadOf(a, b);
+    const d = two_fingers.spread(a, b);
+    const g = two_fingers.angle(a, b);
     const mid: types.Point = .{ .x = (a.x + b.x) / 2, .y = (a.y + b.y) / 2 };
     const in = &s.ctx.input;
     in.mouse = mid;
     in.zoom = if (st.spread > 1 and d > 1) d / st.spread else 1;
     in.pan = .{ .x = mid.x - st.middle.x, .y = mid.y - st.middle.y };
+    in.rotation = two_fingers.turn(st.angle, g, @min(st.spread, d));
     st.spread = d;
+    st.angle = g;
     st.middle = mid;
     s.frame();
     if (!s.dead) s.ctx.input.mouse = away;
