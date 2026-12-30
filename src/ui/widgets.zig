@@ -440,37 +440,52 @@ pub const SliderOptions = struct {
     width: types.Length = .{ .px = 200 },
     /// What VoiceOver calls it ("Volume"); the text left of it otherwise.
     label: []const u8 = "",
+    /// How many steps the arrow keys and VoiceOver's swipes take from `min`
+    /// to `max`: 20 moves a volume of 0 to 100 in fives.
+    steps: u32 = 10,
+    /// Keep the value on those steps, while dragging too: one of a list's
+    /// items with `.max` and `.steps` its last index.
+    snap: bool = false,
+    /// How many steps Shift with an arrow, Page Up and Page Down take from
+    /// `min` to `max`; 0: one of `steps`.
+    coarse_steps: u32 = 0,
+    /// What VoiceOver reads as its value ("Medium"); the number otherwise.
+    value_text: []const u8 = "",
 };
 
-/// A slider over `value`; returns true while it changes it.
+/// A slider over `value`; returns true while it changes it. Tab reaches
+/// it, the arrow keys step it by `opts.steps`, as VoiceOver's swipes do,
+/// and Home and End move it to its ends.
 pub fn slider(c: *Context, value: *f32, opts: SliderOptions) bool {
     const th = c.theme;
     const knob: f32 = 18;
     const i = c.open(.{ .direction = .row, .width = opts.width, .height = .{ .px = 22 }, .align_items = .center, .control = true }, null);
     defer c.end();
-    const it = c.interact(i, .{});
-    // VoiceOver reads it, and swipes step it a tenth of its range.
+    const it = c.interact(i, .{ .focusable = true });
+    std.debug.assert(opts.steps > 0);
     const range = opts.max - opts.min;
-    const shown = if (opts.min == 0 and opts.max == 1) c.print("{d:.0}%", .{value.* * 100}) else c.print("{d:.1}", .{value.*});
+    const step = range / @as(f32, @floatFromInt(opts.steps));
+    const shown = if (opts.value_text.len > 0) opts.value_text else if (opts.min == 0 and opts.max == 1) c.print("{d:.0}%", .{value.* * 100}) else c.print("{d:.1}", .{value.*});
     c.adjustable(i, .{ .label = opts.label, .value = shown });
+    var target: ?f32 = null;
+    if (it.a11y_step != 0) target = value.* + @as(f32, @floatFromInt(it.a11y_step)) * step;
+    const coarse = if (opts.coarse_steps > 0) range / @as(f32, @floatFromInt(opts.coarse_steps)) else step;
+    if (it.focused) if (sliderKey(c, value.*, step, coarse, opts)) |v| {
+        target = v;
+    };
+    if (it.pressed) if (it.rect) |r| {
+        target = opts.min + std.math.clamp((c.input.mouse.x - r.x - knob / 2) / @max(1, r.w - knob), 0, 1) * range;
+    };
     var changed = false;
-    if (it.a11y_step != 0) {
-        const v = std.math.clamp(value.* + @as(f32, @floatFromInt(it.a11y_step)) * range / 10, opts.min, opts.max);
+    if (target) |want| {
+        const free = std.math.clamp(want, opts.min, opts.max);
+        const v = if (opts.snap) std.math.clamp(onStep(free, opts.min, step), opts.min, opts.max) else free;
         if (v != value.*) {
             value.* = v;
             changed = true;
             c.changed = true;
         }
     }
-    if (it.pressed) if (it.rect) |r| {
-        const t = std.math.clamp((c.input.mouse.x - r.x - knob / 2) / @max(1, r.w - knob), 0, 1);
-        const v = opts.min + t * (opts.max - opts.min);
-        if (v != value.*) {
-            value.* = v;
-            changed = true;
-            c.changed = true;
-        }
-    };
     const t = std.math.clamp((value.* - opts.min) / (opts.max - opts.min), 0, 1);
     const hover = c.animate(it.id, 0, if (it.hovered or it.pressed) 1 else 0, 20);
     _ = c.leaf(.{ .grow = t, .height = .{ .px = 4 }, .radius = 2, .background = th.accent }, .none, null);
@@ -483,7 +498,33 @@ pub fn slider(c: *Context, value: *f32, opts: SliderOptions) bool {
         .shadow = .{ .color = .{ .a = 0.2 + 0.1 * hover }, .blur = 3 + 2 * hover, .y = 1 },
     }, .none, null);
     _ = c.leaf(.{ .grow = 1 - t, .height = .{ .px = 4 }, .radius = 2, .background = th.track }, .none, null);
+    focusRingOutside(c, i, it, 11);
     return changed;
+}
+
+/// The step nearest `value`, counting from `min`.
+fn onStep(value: f32, min: f32, step: f32) f32 {
+    if (step == 0) return value;
+    return min + @round((value - min) / step) * step;
+}
+
+/// The value an arrow, Page Up or Down, Home or End asks a focused slider
+/// for; Shift makes an arrow's step `coarse`. It takes the key, at an end
+/// too, so nothing after it moves as well.
+fn sliderKey(c: *Context, value: f32, step: f32, coarse: f32, opts: SliderOptions) ?f32 {
+    if (c.input.cmd or c.input.ctrl or c.input.alt) return null;
+    const arrow = if (c.input.shift) coarse else step;
+    const v = switch (c.input.key orelse return null) {
+        .right, .up => value + arrow,
+        .left, .down => value - arrow,
+        .page_up => value + coarse,
+        .page_down => value - coarse,
+        .home => opts.min,
+        .end => opts.max,
+        else => return null,
+    };
+    c.input.key = null;
+    return v;
 }
 
 /// A bar filled to `value`, between 0 and 1, easing toward it.
