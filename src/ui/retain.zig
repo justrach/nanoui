@@ -86,7 +86,7 @@ pub fn shift(c: *Context, instances: *std.ArrayList(gpu.Instance), size: types.S
     if (!rs.scroll_delta or !rs.scroll_scene_ok or rs.scroll_scene.items.len == 0) return false;
     if (!std.meta.eql(rs.host_theme, theme)) return false;
     if (c.size.w != size.w or c.size.h != size.h or c.scale != scale) return false;
-    const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0;
+    const quiet = c.input.pressed or c.input.released or c.input.pointer_cancelled or c.input.secondary or c.input.key != null or c.input.chars.len != 0 or c.input.ops.len != 0 or c.input.shortcut != null or c.input.zoom != 1 or c.input.pan.x != 0 or c.input.pan.y != 0 or c.input.rotation != 0;
     if (quiet or c.input.a11y_press != 0 or c.input.a11y_step != null or c.input.key_up != null or c.input.keys_released or c.input.pendingKeys() or c.input.mods_changed) return false;
     // A reader's request is the view's to answer, and a published document's
     // rectangles are the view's too: shifting the scene would leave them behind.

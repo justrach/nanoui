@@ -6,16 +6,17 @@
 //! touch stops it or it meets an end. Held past an end, it rubber-bands
 //! and springs back when let go. A second finger makes a pinch: the press
 //! is canceled, and the fingers' spread and movement come as `input.zoom`
-//! and `input.pan`. An Apple Pencil is followed the same way (`pencil.zig`
-//! reads its force, tilt and samples), with two differences: pressed on a
-//! box that takes the pen (`ui.penDraws`) it drags there and never scrolls,
-//! even when it lands on something still moving, and it rejects the palm: a
-//! finger down when it lands is cancelled, and fingers that land while it is
-//! down are ignored.
+//! and `input.pan`, and how far they turn as `input.rotation`. An Apple
+//! Pencil is followed the same way (`pencil.zig` reads its force, tilt
+//! and samples), with two differences: pressed on a box that takes the pen
+//! (`ui.penDraws`) it drags there and never scrolls, even when it lands on
+//! something still moving, and it rejects the palm: a finger down when it
+//! lands is cancelled, and fingers that land while it is down are ignored.
 const std = @import("std");
 const objc = @import("../objc.zig");
 const cf = @import("../ui/cf.zig");
 const types = @import("../ui/types.zig");
+const two_fingers = @import("../ui/two_fingers.zig");
 const scroll_x = @import("../ui/scroll_x.zig");
 const swipe = @import("../ui/swipe.zig");
 const Surface = @import("surface.zig").Surface;
@@ -44,6 +45,8 @@ pub const State = struct {
     second: ?objc.Object = null,
     /// The pinch's last spread and middle.
     spread: f32 = 0,
+    /// The direction between the pinch's fingers, last seen.
+    angle: f32 = 0,
     middle: types.Point = .{},
     start: types.Point = .{},
     last: types.Point = .{},
@@ -223,10 +226,6 @@ fn other(touches: objc.Object, t: objc.Object) ?objc.Object {
     return null;
 }
 
-fn spreadOf(a: types.Point, b: types.Point) f32 {
-    return @sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
-}
-
 /// A second finger came: what the first pressed or scrolled is let go.
 fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     const st = &s.touch;
@@ -247,7 +246,8 @@ fn pinchStart(s: *Surface, first: objc.Object, second: objc.Object) void {
     st.scrolling = false;
     s.ctx.scroll_holding = false;
     st.stopper = true;
-    st.spread = spreadOf(a, b);
+    st.spread = two_fingers.spread(a, b);
+    st.angle = two_fingers.angle(a, b);
     st.middle = .{ .x = (a.x + b.x) / 2, .y = (a.y + b.y) / 2 };
 }
 
@@ -256,13 +256,16 @@ fn pinchMove(s: *Surface, first: objc.Object, second: objc.Object) void {
     const st = &s.touch;
     const a = location(s, first);
     const b = location(s, second);
-    const d = spreadOf(a, b);
+    const d = two_fingers.spread(a, b);
+    const g = two_fingers.angle(a, b);
     const m: types.Point = .{ .x = (a.x + b.x) / 2, .y = (a.y + b.y) / 2 };
     const in = &s.ctx.input;
     in.mouse = m;
     in.zoom = if (st.spread > 1 and d > 1) d / st.spread else 1;
     in.pan = .{ .x = m.x - st.middle.x, .y = m.y - st.middle.y };
+    in.rotation = two_fingers.turn(st.angle, g, @min(st.spread, d));
     st.spread = d;
+    st.angle = g;
     st.middle = m;
     s.frame();
     s.ctx.input.mouse = away;

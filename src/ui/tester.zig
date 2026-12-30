@@ -404,6 +404,15 @@ pub const Tester = struct {
         t.ctx.updateHot();
     }
 
+    /// Turns two fingers about (x, y) by `radians`, positive clockwise on
+    /// screen (`input.rotation`).
+    pub fn rotate(t: *Tester, x: f32, y: f32, radians: f32) void {
+        t.ctx.input.mouse = .{ .x = x, .y = y };
+        t.ctx.input.rotation = radians;
+        t.frame();
+        t.ctx.updateHot();
+    }
+
     /// Drops links (`urls`) or `text` at `x`, `y`, as from another app.
     pub fn drop(t: *Tester, x: f32, y: f32, urls: []const []const u8, text_: []const u8) void {
         t.ctx.input.drag_over = .{ .x = x, .y = y };

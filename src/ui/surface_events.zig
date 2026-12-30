@@ -38,6 +38,7 @@ pub const methods = [_]objc.Method{
     .{ .name = "mouseExited:", .imp = &mouseExited, .types = "v@:@" },
     .{ .name = "scrollWheel:", .imp = &scrollWheel, .types = "v@:@" },
     .{ .name = "magnifyWithEvent:", .imp = &magnify, .types = "v@:@" },
+    .{ .name = "rotateWithEvent:", .imp = &rotate, .types = "v@:@" },
     .{ .name = "draggingEntered:", .imp = &drop.draggingUpdated, .types = "Q@:@" },
     .{ .name = "draggingUpdated:", .imp = &drop.draggingUpdated, .types = "Q@:@" },
     .{ .name = "draggingExited:", .imp = &drop.draggingExited, .types = "v@:@" },
@@ -322,6 +323,24 @@ fn magnify(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void 
         s.requestFrame();
     } else {
         s.ctx.input.zoom = step;
+        s.frame();
+    }
+}
+
+/// A trackpad's rotate: `input.rotation`, about the pointer. AppKit gives
+/// degrees counter-clockwise; nanoui's are radians, clockwise on screen.
+fn rotate(obj: objc.Object, _: objc.SEL, event: objc.Object) callconv(.c) void {
+    const s = surfaceOf(obj) orelse return;
+    setMouse(s, event);
+    const degrees: f32 = @floatCast(objc.msg(f32, event, "rotation", .{}));
+    if (!std.math.isFinite(degrees)) return;
+    const step = -degrees * std.math.pi / 180;
+    // Compounded into the next frame, as a magnify is.
+    if (s.visible()) {
+        s.ctx.input.rotation += step;
+        s.requestFrame();
+    } else {
+        s.ctx.input.rotation = step;
         s.frame();
     }
 }

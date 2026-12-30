@@ -454,6 +454,7 @@ test {
     _ = @import("ui_gpu.zig");
     _ = @import("tests_hole.zig");
     _ = @import("tests_canvas.zig");
+    _ = @import("two_fingers.zig");
     _ = @import("tests_pen.zig");
     _ = @import("triangulate.zig");
     _ = @import("tests_motion_more.zig");
