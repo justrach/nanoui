@@ -1,6 +1,7 @@
 //! Sliders take keyboard focus: Tab reaches them, the arrow keys step them
-//! a tenth of their range (as VoiceOver's swipes do), Home and End move
-//! them to their ends, and visible focus shows the focus ring.
+//! (a tenth of their range unless `steps` says otherwise, as VoiceOver's
+//! swipes do), Home and End move them to their ends, and visible focus
+//! shows the focus ring. A snapped slider keeps its value on its steps.
 const std = @import("std");
 const ui = @import("ui.zig");
 const testing = std.testing;
@@ -119,6 +120,76 @@ test "a click focuses a slider without the ring, and the arrows then step it" {
     const clicked = m.speed;
     t.key(.left);
     try testing.expectApproxEqAbs(clicked - 0.9, m.speed, 1e-5);
+}
+
+/// A volume in fives, a size picked from a list of five, and an odd
+/// number from 1 to 7.
+const Steps = struct {
+    volume: f32 = 50,
+    size: f32 = 1,
+    odd: f32 = 1,
+
+    fn view(m: *Steps, c: *ui.Context) void {
+        ui.column(c, .{ .padding = .all(20), .gap = 12 });
+        defer ui.end(c);
+        _ = ui.slider(c, &m.volume, .{ .max = 100, .steps = 20, .label = "Volume" });
+        _ = ui.slider(c, &m.size, .{ .max = 4, .steps = 4, .snap = true, .label = "Size" });
+        _ = ui.slider(c, &m.odd, .{ .min = 1, .max = 7, .steps = 3, .snap = true, .label = "Odd" });
+    }
+};
+
+test "steps sets how far the arrows and VoiceOver move a slider" {
+    var m: Steps = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&m, Steps.view), .{ .width = 260, .height = 160, .scale = 1 });
+    defer t.deinit();
+    t.frame();
+    const slider: [2]u64 = t.ctx.last_focusable_ids.items[0..2].*;
+    t.key(.tab);
+    t.key(.right);
+    try testing.expectApproxEqAbs(@as(f32, 55), m.volume, 1e-4);
+    t.ctx.a11yStep(slider[0], -1);
+    t.frame();
+    t.ctx.a11yStep(slider[0], -1);
+    t.frame();
+    try testing.expectApproxEqAbs(@as(f32, 45), m.volume, 1e-4);
+}
+
+test "a snapped slider lands on its steps when dragged, stepped or ended" {
+    var m: Steps = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&m, Steps.view), .{ .width = 260, .height = 160, .scale = 1 });
+    defer t.deinit();
+    t.frame();
+    const slider: [2]u64 = t.ctx.last_focusable_ids.items[0..2].*;
+    const r = t.ctx.rects.get(slider[1]).?;
+    // 67.5% of the way along the track (inside the knob's half-widths):
+    // 2.7, the nearest item 3.
+    t.click(r.x + 9 + (r.w - 18) * 0.675, r.y + r.h / 2);
+    try testing.expectEqual(@as(f32, 3), m.size);
+    t.ctx.a11yStep(slider[1], -1);
+    t.frame();
+    try testing.expectEqual(@as(f32, 2), m.size);
+    t.key(.right);
+    try testing.expectEqual(@as(f32, 3), m.size);
+    t.key(.end);
+    try testing.expectEqual(@as(f32, 4), m.size);
+    // Off its steps (set by the app), a step lands on the nearest one.
+    m.size = 1.4;
+    t.key(.right);
+    try testing.expectEqual(@as(f32, 2), m.size);
+    m.size = 1.6;
+    t.key(.left);
+    try testing.expectEqual(@as(f32, 1), m.size);
+    // Steps count from `min`: 1, 3, 5 and 7. 40% along is 3.4, so 3, not 4.
+    const o = t.ctx.rects.get(t.ctx.last_focusable_ids.items[2]).?;
+    t.click(o.x + 9 + (o.w - 18) * 0.4, o.y + o.h / 2);
+    try testing.expectEqual(@as(f32, 3), m.odd);
+    // The unsnapped volume keeps the drag's exact spot.
+    const v = t.ctx.rects.get(slider[0]).?;
+    t.click(v.x + 9 + (v.w - 18) * 0.33, v.y + v.h / 2);
+    try testing.expectApproxEqAbs(@as(f32, 33), m.volume, 0.5);
+    try testing.expect(m.volume != 35 and m.volume != 30);
 }
 
 /// The ring's red, left of the sliders (which start at x 20): outside them.
