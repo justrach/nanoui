@@ -541,6 +541,7 @@ test {
     _ = @import("tests_backtab.zig");
     _ = @import("tests_shortcut_digit.zig");
     _ = @import("tests_toggle_focus.zig");
+    _ = @import("tests_slider_keys.zig");
     _ = @import("retain.zig");
     _ = @import("layout_wrap.zig");
     _ = @import("tests_layout.zig");
