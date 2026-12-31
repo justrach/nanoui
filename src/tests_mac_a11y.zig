@@ -317,8 +317,9 @@ test "macOS scroll box is an AXScrollArea whose scroll bar VoiceOver pages and s
     // A page down: the box moves, the bar's value follows, and the area
     // now starts further down.
     try testing.expect(objc.msg(objc.BOOL, bar, "accessibilityPerformIncrement", .{}) == objc.YES);
-    try testing.expect(ui.scrollOffset(&s.ctx, f.box, .y) > 100);
-    try testing.expect(axNumber(bar) > 0.2);
+    // 20 rows of 30 in 150: 450 to scroll, a page of 131.25.
+    try testing.expectEqual(@as(f32, 131.25), ui.scrollOffset(&s.ctx, f.box, .y));
+    try testing.expectApproxEqAbs(@as(f64, 131.25 / 450.0), axNumber(bar), 0.001);
     const moved = objc.msg(objc.Object, objc.msg(objc.Object, area, "accessibilityChildren", .{}), "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
     try testing.expect(!std.mem.eql(u8, "Row 0", axString(moved, "accessibilityLabel")));
     // Setting the value jumps there: the end, where a page down stops.
