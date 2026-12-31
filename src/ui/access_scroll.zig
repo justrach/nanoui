@@ -75,6 +75,28 @@ pub fn page(c: *Context, id: u64, axis: scroll_x.Axis) Page {
     return .{ .page = @min(at, pages), .pages = pages };
 }
 
+/// What a reader asks: a direction, or the next or previous page, which
+/// is down or up, or right or left in a box that scrolls only across.
+pub const Want = enum { up, down, left, right, next, previous };
+
+/// Pages box `id` as asked; the page it shows now, along the axis that
+/// moved, or null when it did not move. Unlike `scroll`, the page is read
+/// after this frame's layout would place it, so the host draws a frame
+/// before announcing it.
+pub fn pageBy(c: *Context, id: u64, want: Want) ?Page {
+    const tries: []const Direction = switch (want) {
+        .up => &.{.up},
+        .down => &.{.down},
+        .left => &.{.left},
+        .right => &.{.right},
+        .next => &.{ .down, .right },
+        .previous => &.{ .up, .left },
+    };
+    for (tries) |dir| if (scroll(c, id, dir))
+        return page(c, id, if (dir == .left or dir == .right) .x else .y);
+    return null;
+}
+
 test "access scroll: a page keeps a strip of the last one in view" {
     try std.testing.expectEqual(@as(f32, 175), pageLength(200));
     try std.testing.expectEqual(@as(f32, 760), pageLength(800));

@@ -175,6 +175,24 @@ test "access scroll: a box says which page of how many it shows" {
     try testing.expectEqual(Page{ .page = 1, .pages = 1 }, ui.access_scroll.page(&t.ctx, 12345, .y));
 }
 
+test "access scroll: next and previous page down a box, or across a strip, and say where" {
+    var s: Scene = .{};
+    var t: ui.Tester = undefined;
+    try start(&s, &t);
+    defer t.deinit();
+    const Page = ui.access_scroll.Page;
+    try testing.expectEqual(@as(?Page, null), ui.access_scroll.pageBy(&t.ctx, s.box, .previous));
+    try testing.expectEqual(@as(?Page, .{ .page = 2, .pages = 5 }), ui.access_scroll.pageBy(&t.ctx, s.box, .next));
+    t.frame();
+    try testing.expectEqual(@as(f32, 175), ui.scrollOffset(&t.ctx, s.box, .y));
+    // A strip has no up or down: next goes right.
+    try testing.expectEqual(@as(?Page, .{ .page = 2, .pages = 6 }), ui.access_scroll.pageBy(&t.ctx, s.strip, .next));
+    t.frame();
+    try testing.expectEqual(@as(f32, 175), ui.scrollOffset(&t.ctx, s.strip, .x));
+    try testing.expectEqual(@as(?Page, .{ .page = 1, .pages = 6 }), ui.access_scroll.pageBy(&t.ctx, s.strip, .left));
+    try testing.expectEqual(@as(?Page, null), ui.access_scroll.pageBy(&t.ctx, 12345, .next));
+}
+
 fn start(s: *Scene, t: *ui.Tester) !void {
     try startWith(s, t, Scene.view);
 }
