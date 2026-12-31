@@ -88,6 +88,93 @@ const Scene = struct {
     }
 };
 
+/// Buttons a screen reader lists: a heading above a box of rows, and a
+/// strip of tiles inside the box.
+const Listed = struct {
+    box: u64 = 0,
+    strip: u64 = 0,
+
+    fn view(l: *Listed, c: *ui.Context) void {
+        ui.column(c, .{ .width = .fill, .height = .fill });
+        defer ui.end(c);
+        ui.text(c, "Filters", .{ .size = 24 });
+        l.box = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = 200 } }, "filters");
+        for (0..20) |i| {
+            _ = c.open(.{ .width = .fill, .height = .{ .px = 30 } }, c.print("row{d}", .{i}));
+            _ = ui.button(c, c.print("Row {d}", .{i}), .{});
+            c.end();
+        }
+        l.strip = c.node(c.open(.{ .width = .{ .px = 200 }, .height = .{ .px = 50 }, .scroll_x = true, .direction = .row }, "strip")).id;
+        for (0..5) |i| {
+            _ = c.open(.{ .width = .{ .px = 100 }, .height = .{ .px = 50 } }, c.print("tile{d}", .{i}));
+            _ = ui.button(c, c.print("Tile {d}", .{i}), .{});
+            c.end();
+        }
+        c.end();
+        ui.end(c);
+    }
+};
+
+fn element(t: *ui.Tester, arena: std.mem.Allocator, label: []const u8) !ui.access.Element {
+    var out: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, arena, &out);
+    for (out.items) |e| if (std.mem.eql(u8, e.label, label)) return e;
+    return error.NotPublished;
+}
+
+test "access scroll: an element names the scroll box nearest around it" {
+    var l: Listed = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&l, Listed.view), .{ .width = 300, .height = 400, .scale = 1 });
+    defer t.deinit();
+    t.settle(0.1);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    try testing.expectEqual(@as(u64, 0), (try element(&t, arena.allocator(), "Filters")).scroller);
+    try testing.expectEqual(l.box, (try element(&t, arena.allocator(), "Row 0")).scroller);
+    // Scrolled to the strip, its tiles name the strip, not the box.
+    try testing.expect(t.ctx.reveal(l.strip));
+    t.frame();
+    try testing.expectEqual(l.strip, (try element(&t, arena.allocator(), "Tile 0")).scroller);
+}
+
+test "access scroll: a box tells which ways it can page" {
+    var l: Listed = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&l, Listed.view), .{ .width = 300, .height = 400, .scale = 1 });
+    defer t.deinit();
+    t.settle(0.1);
+    const Room = ui.access_scroll.Room;
+    try testing.expectEqual(Room{ .down = true }, ui.access_scroll.room(&t.ctx, l.box));
+    try testing.expect(t.ctx.a11yScroll(l.box, .down));
+    t.frame();
+    try testing.expectEqual(Room{ .up = true, .down = true }, ui.access_scroll.room(&t.ctx, l.box));
+    try testing.expect(t.ctx.reveal(l.strip));
+    t.frame();
+    try testing.expectEqual(Room{ .right = true }, ui.access_scroll.room(&t.ctx, l.strip));
+    // Not a scroll box, or not there: no room.
+    try testing.expectEqual(Room{}, ui.access_scroll.room(&t.ctx, 12345));
+}
+
+test "access scroll: a box says which page of how many it shows" {
+    var s: Scene = .{};
+    var t: ui.Tester = undefined;
+    try start(&s, &t);
+    defer t.deinit();
+    // 600 to scroll in pages of 175: the top, three pages on, and the end.
+    const Page = ui.access_scroll.Page;
+    try testing.expectEqual(Page{ .page = 1, .pages = 5 }, ui.access_scroll.page(&t.ctx, s.box, .y));
+    _ = t.ctx.a11yScroll(s.box, .down);
+    t.frame();
+    try testing.expectEqual(Page{ .page = 2, .pages = 5 }, ui.access_scroll.page(&t.ctx, s.box, .y));
+    for (0..3) |_| {
+        _ = t.ctx.a11yScroll(s.box, .down);
+        t.frame();
+    }
+    try testing.expectEqual(Page{ .page = 5, .pages = 5 }, ui.access_scroll.page(&t.ctx, s.box, .y));
+    try testing.expectEqual(Page{ .page = 1, .pages = 1 }, ui.access_scroll.page(&t.ctx, 12345, .y));
+}
+
 fn start(s: *Scene, t: *ui.Tester) !void {
     try startWith(s, t, Scene.view);
 }

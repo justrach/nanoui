@@ -29,12 +29,50 @@ pub fn scroll(c: *Context, id: u64, dir: Direction) bool {
     const now = scroll_x.scrollOffset(c, id, axis);
     // The content shows between the padding, as layout clamps it.
     const view = n.rect.inset(n.style.padding);
-    const page = pageLength(if (axis == .x) view.w else view.h);
-    const to = if (dir == .up or dir == .left) now - page else now + page;
+    const step = pageLength(if (axis == .x) view.w else view.h);
+    const to = if (dir == .up or dir == .left) now - step else now + step;
     const want = std.math.clamp(to, 0, scroll_x.maxAlong(c, id, axis));
     if (@abs(want - now) <= 0.5) return false;
     scroll_x.setScroll(c, id, axis, want);
     return true;
+}
+
+/// The ways a scroll box can still move a page.
+pub const Room = packed struct { up: bool = false, down: bool = false, left: bool = false, right: bool = false };
+
+pub fn room(c: *Context, id: u64) Room {
+    const i = c.nodeIndex(id) orelse return .{};
+    const st = c.nodes.items[i].style;
+    var r: Room = .{};
+    if (st.scroll) {
+        const y = scroll_x.scrollOffset(c, id, .y);
+        r.up = y > 0.5;
+        r.down = y < scroll_x.maxAlong(c, id, .y) - 0.5;
+    }
+    if (st.scroll_x) {
+        const x = scroll_x.scrollOffset(c, id, .x);
+        r.left = x > 0.5;
+        r.right = x < scroll_x.maxAlong(c, id, .x) - 0.5;
+    }
+    return r;
+}
+
+/// Which page of how many a box shows along `axis`, for a reader to say
+/// after a page scroll ("Page 2 of 5"); the last page is its end.
+pub const Page = struct { page: u32, pages: u32 };
+
+pub fn page(c: *Context, id: u64, axis: scroll_x.Axis) Page {
+    const i = c.nodeIndex(id) orelse return .{ .page = 1, .pages = 1 };
+    const n = c.nodes.items[i];
+    const view = n.rect.inset(n.style.padding);
+    const step = pageLength(if (axis == .x) view.w else view.h);
+    const max = scroll_x.maxAlong(c, id, axis);
+    if (max <= 0.5 or step <= 0) return .{ .page = 1, .pages = 1 };
+    const pages: u32 = @intFromFloat(@ceil(max / step) + 1);
+    const now = scroll_x.scrollOffset(c, id, axis);
+    if (now >= max - 0.5) return .{ .page = pages, .pages = pages };
+    const at: u32 = @intFromFloat(@round(now / step) + 1);
+    return .{ .page = @min(at, pages), .pages = pages };
 }
 
 test "access scroll: a page keeps a strip of the last one in view" {

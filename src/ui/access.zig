@@ -231,6 +231,9 @@ pub const Element = struct {
     /// An option's 1-based place among its listbox's options, and their count.
     position: u32 = 0,
     set_size: u32 = 0,
+    /// The nearest scroll box around it (`style.scroll` or `scroll_x`), by
+    /// id, which a screen reader pages (`access_scroll.zig`); 0 when none.
+    scroller: u64 = 0,
 };
 
 /// Progress values are queried from the current element. Changing the
@@ -258,6 +261,8 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
     const clips = try arena.alloc(types.Rect, nodes.len);
     // The published container (`holdsElements`) each box is inside, 0 when none.
     const containers = try arena.alloc(u64, nodes.len);
+    // The scroll box each box is inside, 0 when none.
+    const scrollers = try arena.alloc(u64, nodes.len);
     const items = try arena.alloc(?u32, nodes.len);
     @memset(items, null);
     const first = out.items.len;
@@ -273,13 +278,16 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
         var f: Flag = .{};
         var clip = view;
         var container: u64 = 0;
+        var scroller: u64 = 0;
         if (n.parent != ctx_mod.none and n.parent < i) {
             f = flags[n.parent];
             clip = clips[n.parent];
             container = containers[n.parent];
             const p = nodes[n.parent];
+            scroller = if (p.style.scroll or p.style.scroll_x) p.id else scrollers[n.parent];
             if (p.style.scroll or p.style.scroll_x or p.style.clip) clip = intersect(clip, p.rect);
         }
+        scrollers[i] = scroller;
         if (n.style.opacity <= 0.01) f.hidden = true;
         clips[i] = clip;
         containers[i] = container;
@@ -312,7 +320,7 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             // before it on the same line name it.
             var label = if (it.label.len > 0) it.label else if (it.role == .text_field or holds) "" else try textOf(c, arena, @intCast(i));
             if (label.len == 0) label = takeCaption(out, vis);
-            try out.append(arena, .{ .id = it.id, .role = it.role, .label = label, .value = it.value, .progress_percent = it.progress_percent, .password = it.password, .hint = it.hint, .rect = vis, .selected = it.selected, .enabled = it.enabled, .adjustable = it.adjustable, .header = it.header, .level = it.level, .container = container, .controls = it.controls, .position = if (it.position > 0) it.position else place, .set_size = it.set_size });
+            try out.append(arena, .{ .id = it.id, .role = it.role, .label = label, .value = it.value, .progress_percent = it.progress_percent, .password = it.password, .hint = it.hint, .rect = vis, .selected = it.selected, .enabled = it.enabled, .adjustable = it.adjustable, .header = it.header, .level = it.level, .container = container, .controls = it.controls, .position = if (it.position > 0) it.position else place, .set_size = it.set_size, .scroller = scroller });
             // Only a published container is named: the rows of one clipped out
             // of view stand alone (or in the container around it).
             if (holds) containers[i] = it.id;
@@ -324,7 +332,7 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
             if (label.len == 0) continue;
             f.claimed = true;
             if (vis.w <= 0 or vis.h <= 0) continue;
-            try out.append(arena, .{ .id = n.id, .role = .button, .label = label, .rect = vis, .container = container, .implied = true });
+            try out.append(arena, .{ .id = n.id, .role = .button, .label = label, .rect = vis, .container = container, .implied = true, .scroller = scroller });
             continue;
         }
         if (f.editor_content) continue;
@@ -334,7 +342,7 @@ pub fn tree(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Element))
                 if (vis.w <= 0 or vis.h <= 0 or std.mem.trim(u8, t.says(), " \t\n").len == 0) continue;
                 const header = t.style.size >= heading_size;
                 const level: u8 = if (!header) 0 else if (t.style.size >= top_heading_size) 1 else 2;
-                try out.append(arena, .{ .id = n.id, .role = .static_text, .label = t.says(), .rect = vis, .header = header, .level = level, .container = container, .implied = true });
+                try out.append(arena, .{ .id = n.id, .role = .static_text, .label = t.says(), .rect = vis, .header = header, .level = level, .container = container, .implied = true, .scroller = scroller });
             },
             else => {},
         }
