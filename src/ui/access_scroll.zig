@@ -1,6 +1,7 @@
 //! A scroll box moved a page for assistive clients, from the last frame's
 //! layout: what VoiceOver's three-finger swipe, TalkBack's scroll actions
-//! and UI Automation's ScrollPattern ask for. No host calls it yet
+//! and UI Automation's ScrollPattern ask for. The macOS (`a11y_scroll.zig`)
+//! and iOS (`ios/access.zig`) hosts call it; the rest do not yet
 //! (`tools/platform_matrix.zig`). Offsets set here are clamped by the next
 //! layout, which draws the change. An element is brought into view with
 //! `Context.reveal` (`scroll_x.zig`).
