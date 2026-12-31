@@ -5,7 +5,10 @@
 //! layout, which draws the change. An element is brought into view with
 //! `Context.reveal` (`scroll_x.zig`).
 const std = @import("std");
-const Context = @import("context.zig").Context;
+const ctx_mod = @import("context.zig");
+const Context = ctx_mod.Context;
+const access = @import("access.zig");
+const types = @import("types.zig");
 const scroll_x = @import("scroll_x.zig");
 
 pub const Direction = enum { left, right, up, down };
@@ -55,6 +58,45 @@ pub fn room(c: *Context, id: u64) Room {
         r.right = x < scroll_x.maxAlong(c, id, .x) - 0.5;
     }
     return r;
+}
+
+/// A scroll box as a host publishes it: a container node holding the
+/// elements whose `scroller` it is, inside its `outer` box (0: the view).
+pub const Box = struct { id: u64, outer: u64, rect: types.Rect, room: Room };
+
+/// The boxes around `elements` (`Element.scroller`) and the boxes around
+/// those, each once and each after its outer box, so a host can make a
+/// box's node before the nodes inside it. `rect` is clipped to the view.
+/// Owned by `arena`.
+pub fn boxes(c: *Context, arena: std.mem.Allocator, elements: []const access.Element) ![]Box {
+    var out: std.ArrayList(Box) = .empty;
+    for (elements) |e| if (e.scroller != 0) try add(c, arena, &out, e.scroller);
+    return out.items;
+}
+
+fn add(c: *Context, arena: std.mem.Allocator, out: *std.ArrayList(Box), id: u64) !void {
+    for (out.items) |b| if (b.id == id) return;
+    const i = c.nodeIndex(id) orelse return;
+    const nodes = c.nodes.items;
+    var outer: u64 = 0;
+    var p = nodes[i].parent;
+    while (p != ctx_mod.none) : (p = nodes[p].parent) {
+        if (nodes[p].style.scroll or nodes[p].style.scroll_x) {
+            outer = nodes[p].id;
+            break;
+        }
+    }
+    if (outer != 0) try add(c, arena, out, outer);
+    const r = nodes[i].rect;
+    const x0 = @max(r.x, 0);
+    const y0 = @max(r.y, 0);
+    const clipped: types.Rect = .{
+        .x = x0,
+        .y = y0,
+        .w = @max(0, @min(r.x + r.w, c.size.w) - x0),
+        .h = @max(0, @min(r.y + r.h, c.size.h) - y0),
+    };
+    try out.append(arena, .{ .id = id, .outer = outer, .rect = clipped, .room = room(c, id) });
 }
 
 /// Which page of how many a box shows along `axis`, for a reader to say

@@ -156,6 +156,39 @@ test "access scroll: a box tells which ways it can page" {
     try testing.expectEqual(Room{}, ui.access_scroll.room(&t.ctx, 12345));
 }
 
+test "access scroll: the boxes around published elements, outer before inner" {
+    var l: Listed = .{};
+    var t: ui.Tester = undefined;
+    try t.init(testing.allocator, .init(&l, Listed.view), .{ .width = 300, .height = 400, .scale = 1 });
+    defer t.deinit();
+    t.settle(0.1);
+    try testing.expect(t.ctx.reveal(l.strip));
+    t.frame();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var out: std.ArrayList(ui.access.Element) = .empty;
+    try ui.access.tree(&t.ctx, a, &out);
+    // Only the strip's tiles may be listed first: its box still comes first.
+    var tiles: std.ArrayList(ui.access.Element) = .empty;
+    for (out.items) |e| if (e.scroller == l.strip) try tiles.append(a, e);
+    try testing.expect(tiles.items.len > 0);
+    const only = try ui.access_scroll.boxes(&t.ctx, a, tiles.items);
+    try testing.expectEqual(@as(usize, 2), only.len);
+    try testing.expectEqual(l.box, only[0].id);
+    try testing.expectEqual(@as(u64, 0), only[0].outer);
+    try testing.expectEqual(l.strip, only[1].id);
+    try testing.expectEqual(l.box, only[1].outer);
+    try testing.expectEqual(ui.access_scroll.Room{ .right = true }, only[1].room);
+    try testing.expectEqual(ui.access_scroll.Room{ .up = true }, only[0].room);
+    // Clipped to the view: the box is 200 tall from y 24 or so, the view 400.
+    try testing.expect(only[0].rect.y >= 0 and only[0].rect.y + only[0].rect.h <= 400);
+    try testing.expectEqual(t.ctx.nodes.items[t.ctx.nodeIndex(l.strip).?].rect.w, only[1].rect.w);
+    // All of them: each box once.
+    const all = try ui.access_scroll.boxes(&t.ctx, a, out.items);
+    try testing.expectEqual(@as(usize, 2), all.len);
+}
+
 test "access scroll: a box says which page of how many it shows" {
     var s: Scene = .{};
     var t: ui.Tester = undefined;
