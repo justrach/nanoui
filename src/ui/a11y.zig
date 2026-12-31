@@ -7,12 +7,14 @@
 //! cursor stays on it across frames. Pressing one (VO-Space) clicks its
 //! box (`Context.a11yPress`); VO-Up and VO-Down step an adjustable one.
 //! A listbox is an `AXList` whose children are its options (`AXRow`, with
-//! `AXIndex`); everything else is a child of the view.
+//! `AXIndex`); a scroll box is an `AXScrollArea` holding what is inside
+//! it (`a11y_scroll.zig`); everything else is a child of the view.
 const std = @import("std");
 const objc = @import("../objc.zig");
 const types = @import("types.zig");
 const access = @import("access.zig");
 const access_selection = @import("access_selection.zig");
+const a11y_scroll = @import("a11y_scroll.zig");
 const Theme = @import("theme.zig").Theme;
 const Surface = @import("surface.zig").Surface;
 
@@ -34,6 +36,9 @@ pub const Payload = struct {
     header: bool = false,
     /// The listbox it is published inside (0: the view).
     container: u64 = 0,
+    /// The scroll box whose area it is published inside, when not in a
+    /// listbox (0: the view).
+    area: u64 = 0,
     /// A field's listbox (`AXLinkedUIElements`).
     controls: u64 = 0,
     /// An option's 1-based place in its listbox.
@@ -82,6 +87,8 @@ pub const Payload = struct {
 
 pub const State = struct {
     cache: std.AutoHashMapUnmanaged(u64, objc.Object) = .empty,
+    /// Scroll areas by box id (`a11y_scroll.zig`).
+    areas: std.AutoHashMapUnmanaged(u64, objc.Object) = .empty,
     /// The elements of frame `built` (retained), for AppKit's asks between frames.
     array: ?objc.Object = null,
     built: u64 = std.math.maxInt(u64),
@@ -287,7 +294,9 @@ pub fn elements(s: *Surface) ?objc.Object {
         // A listbox precedes what is inside it, so its array is ready.
         const parent = if (e.container != 0) listedPayload(s, e.container) else null;
         const kids = if (parent) |lp| lp.kids else null;
-        objc.msg(void, kids orelse arr, "addObject:", .{el});
+        p.area = if (kids == null) e.scroller else 0;
+        const into = kids orelse if (p.area != 0) a11y_scroll.kidsOf(s, p.area, arr) else arr;
+        objc.msg(void, into, "addObject:", .{el});
     }
     st.hash = h.final();
     if (st.selection.update(list.items)) |sc| {
@@ -295,6 +304,7 @@ pub fn elements(s: *Surface) ?objc.Object {
         st.pending_sel_len = access_selection.formatAnnouncement(&st.pending_sel_msg, sc).len;
     }
     prune(s);
+    a11y_scroll.prune(s);
     if (st.array) |old| objc.release(old);
     st.array = objc.retain(arr);
     return arr;
@@ -338,6 +348,7 @@ pub fn clearCache(s: *Surface) void {
     var it = st.cache.valueIterator();
     while (it.next()) |el| forget(s.gpa, el.*);
     st.cache.deinit(s.gpa);
+    a11y_scroll.clear(s);
     if (st.array) |a| objc.release(a);
     st.array = null;
     st.arena.deinit();
@@ -375,6 +386,7 @@ fn elemParent(obj: objc.Object, _: objc.SEL) callconv(.c) ?objc.Object {
     if (p.container != 0) if (listedPayload(p.surface, p.container)) |lp| if (lp.kids != null) {
         return p.surface.a11y_cache.cache.get(p.container);
     };
+    if (p.area != 0) if (a11y_scroll.listed(p.surface, p.area)) |area| return area;
     return p.surface.nsview;
 }
 
