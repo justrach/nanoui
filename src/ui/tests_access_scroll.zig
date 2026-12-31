@@ -159,7 +159,7 @@ test "access scroll: a box tells which ways it can page" {
 test "access scroll: the boxes around published elements, outer before inner" {
     var l: Listed = .{};
     var t: ui.Tester = undefined;
-    try t.init(testing.allocator, .init(&l, Listed.view), .{ .width = 300, .height = 400, .scale = 1 });
+    try t.init(testing.allocator, .init(&l, Listed.view), .{ .width = 300, .height = 225, .scale = 1 });
     defer t.deinit();
     t.settle(0.1);
     try testing.expect(t.ctx.reveal(l.strip));
@@ -181,8 +181,11 @@ test "access scroll: the boxes around published elements, outer before inner" {
     try testing.expectEqual(l.box, only[1].outer);
     try testing.expectEqual(ui.access_scroll.Room{ .right = true }, only[1].room);
     try testing.expectEqual(ui.access_scroll.Room{ .up = true }, only[0].room);
-    // Clipped to the view: the box is 200 tall from y 24 or so, the view 400.
-    try testing.expect(only[0].rect.y >= 0 and only[0].rect.y + only[0].rect.h <= 400);
+    // Clipped to the view: the box is 200 tall below the heading, the view 225.
+    const full = t.ctx.nodes.items[t.ctx.nodeIndex(l.box).?].rect;
+    try testing.expect(full.y + full.h > 225);
+    try testing.expectEqual(full.y, only[0].rect.y);
+    try testing.expectEqual(@as(f32, 225), only[0].rect.y + only[0].rect.h);
     try testing.expectEqual(t.ctx.nodes.items[t.ctx.nodeIndex(l.strip).?].rect.w, only[1].rect.w);
     // All of them: each box once.
     const all = try ui.access_scroll.boxes(&t.ctx, a, out.items);
