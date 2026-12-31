@@ -259,3 +259,73 @@ test "macOS picker projects AXList selected row and emits one announcement per m
     s.frame();
     try testing.expectEqual(@as(u32, 1), st.selection_announcements);
 }
+
+fn axString(el: objc.Object, comptime attribute: [:0]const u8) []const u8 {
+    return objc.fromNSString(objc.msg(?objc.Object, el, attribute, .{}));
+}
+
+fn axNumber(el: objc.Object) f64 {
+    const n = objc.msg(?objc.Object, el, "accessibilityValue", .{}) orelse return -1;
+    return objc.msg(f64, n, "doubleValue", .{});
+}
+
+test "macOS scroll box is an AXScrollArea whose scroll bar VoiceOver pages and sets" {
+    const Filters = struct {
+        box: u64 = 0,
+        fn view(f: *@This(), c: *ui.Context) void {
+            ui.column(c, .{ .width = .fill, .height = .fill });
+            defer ui.end(c);
+            ui.text(c, "Filters", .{ .size = 24 });
+            f.box = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = 150 } }, "filters");
+            for (0..20) |i| {
+                _ = c.open(.{ .width = .fill, .height = .{ .px = 30 } }, c.print("row{d}", .{i}));
+                _ = ui.button(c, c.print("Row {d}", .{i}), .{});
+                c.end();
+            }
+            ui.end(c);
+        }
+    };
+
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    a11y.screen_reader_override = true;
+    defer a11y.screen_reader_override = null;
+    const app = try makeApp(testing.allocator);
+    defer freeApp(app);
+    var f: Filters = .{};
+    const w = try app.newWindow(.{ .title = "Scroll a11y", .width = 320, .height = 240, .visible = false, .content = .{ .view = .init(&f, Filters.view) } });
+    const s = w.surface.?;
+    s.frame();
+
+    const top = objc.msg(objc.Object, s.nsview, "accessibilityChildren", .{});
+    try testing.expectEqual(@as(objc.NSUInteger, 2), objc.msg(objc.NSUInteger, top, "count", .{}));
+    const area = objc.msg(objc.Object, top, "objectAtIndex:", .{@as(objc.NSUInteger, 1)});
+    try testing.expectEqualStrings("AXScrollArea", axString(area, "accessibilityRole"));
+    const rows = objc.msg(objc.Object, area, "accessibilityChildren", .{});
+    const first = objc.msg(objc.Object, rows, "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
+    try testing.expectEqualStrings("Row 0", axString(first, "accessibilityLabel"));
+    try testing.expect(objc.msg(?objc.Object, first, "accessibilityParent", .{}) == area);
+    try testing.expect(objc.msg(?objc.Object, area, "accessibilityParent", .{}) == s.nsview);
+    try testing.expect(objc.msg(?objc.Object, area, "accessibilityHorizontalScrollBar", .{}) == null);
+
+    const bar = objc.msg(?objc.Object, area, "accessibilityVerticalScrollBar", .{}) orelse return error.NoScrollBar;
+    try testing.expectEqualStrings("AXScrollBar", axString(bar, "accessibilityRole"));
+    try testing.expectEqual(@as(objc.NSInteger, 1), objc.msg(objc.NSInteger, bar, "accessibilityOrientation", .{}));
+    try testing.expect(objc.msg(?objc.Object, bar, "accessibilityParent", .{}) == area);
+    try testing.expectEqual(@as(f64, 0), axNumber(bar));
+    try testing.expect(objc.msg(objc.BOOL, bar, "accessibilityPerformDecrement", .{}) == objc.NO);
+    // A page down: the box moves, the bar's value follows, and the area
+    // now starts further down.
+    try testing.expect(objc.msg(objc.BOOL, bar, "accessibilityPerformIncrement", .{}) == objc.YES);
+    // 20 rows of 30 in 150: 450 to scroll, a page of 131.25.
+    try testing.expectEqual(@as(f32, 131.25), ui.scrollOffset(&s.ctx, f.box, .y));
+    try testing.expectApproxEqAbs(@as(f64, 131.25 / 450.0), axNumber(bar), 0.001);
+    const moved = objc.msg(objc.Object, objc.msg(objc.Object, area, "accessibilityChildren", .{}), "objectAtIndex:", .{@as(objc.NSUInteger, 0)});
+    try testing.expect(!std.mem.eql(u8, "Row 0", axString(moved, "accessibilityLabel")));
+    // Setting the value jumps there: the end, where a page down stops.
+    objc.msg(void, bar, "setAccessibilityValue:", .{objc.msg(objc.Object, objc.class("NSNumber"), "numberWithDouble:", .{@as(f64, 1)})});
+    s.frame();
+    try testing.expectEqual(@as(f64, 1), axNumber(bar));
+    try testing.expect(objc.msg(objc.BOOL, bar, "accessibilityPerformIncrement", .{}) == objc.NO);
+    try testing.expect(objc.msg(objc.BOOL, bar, "accessibilityPerformDecrement", .{}) == objc.YES);
+}

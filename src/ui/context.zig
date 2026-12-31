@@ -204,6 +204,8 @@ pub const Context = struct {
     /// The largest scroll offset of each scrolling box in the last layout
     /// (follow_end and scroll-linked motion both read it).
     scroll_max: std.AutoHashMapUnmanaged(u64, f32) = .empty,
+    /// The same across, for each `scroll_x` box.
+    scroll_x_max: std.AutoHashMapUnmanaged(u64, f32) = .empty,
     /// Whether each of those follows its end, and the offset layout last left it at.
     scroll_follow: std.AutoHashMapUnmanaged(u64, bool) = .empty,
     scroll_seen: std.AutoHashMapUnmanaged(u64, f32) = .empty,
@@ -370,6 +372,7 @@ pub const Context = struct {
         while (edits.next()) |edit| edit.undo.deinit(c.gpa);
         c.edits.deinit(c.gpa);
         c.scroll_max.deinit(c.gpa);
+        c.scroll_x_max.deinit(c.gpa);
         c.scroll_follow.deinit(c.gpa);
         c.scroll_seen.deinit(c.gpa);
         c.overlay_bars.deinit(c.gpa);
@@ -500,6 +503,12 @@ pub const Context = struct {
         return &c.nodes.items[index];
     }
 
+    /// Where box `id` is in `nodes`, as last laid out.
+    pub fn nodeIndex(c: *const Context, id: u64) ?u32 {
+        for (c.nodes.items, 0..) |n, i| if (n.id == id) return @intCast(i);
+        return null;
+    }
+
     pub const peekId = hooks.peekId;
 
     pub const interact = hooks.interact;
@@ -525,6 +534,8 @@ pub const Context = struct {
     pub const a11yStep = hooks.a11yStep;
     pub const a11yPress = hooks.a11yPress;
     pub const a11yRevealText = hooks.a11yRevealText;
+    /// A screen reader pages scroll box `id` (`access_scroll.zig`).
+    pub const a11yScroll = @import("access_scroll.zig").scroll;
     pub const shortcut = hooks.shortcut;
     /// The Edit menu's Undo and Redo for the view's own steps (`undo_offer.zig`).
     pub const offerUndo = @import("undo_offer.zig").offerUndo;
@@ -560,4 +571,5 @@ pub const Context = struct {
     pub const hitAt = hooks.hitAt;
     pub const inStageHoleAt = hooks.inStageHoleAt;
     pub const setScroll = @import("scroll_x.zig").setScroll;
+    pub const reveal = @import("scroll_x.zig").reveal;
 };

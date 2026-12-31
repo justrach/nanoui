@@ -126,9 +126,10 @@ event that shows it.
 With `dpad`, an arrow the view did not take as a shortcut moves the focus
 to the Tab stop that lies that way on the screen (`spatial.zig`), or
 failing that along the Tab order; the first arrow takes the first stop.
-A stop scrolled out of sight is scrolled into view. What has the focus
-is ringed in the theme's text color (`Context.focus_ring`; set your own
-after `create`, or null, and it is kept). OK is Return, Back is Escape
+A stop scrolled out of sight is scrolled into view (`Context.reveal`).
+What has the focus is ringed in the theme's text color
+(`Context.focus_ring`; set your own after `create`, or null, and it is
+kept). OK is Return, Back is Escape
 (SDL's `AC_BACK` too). A key SDL's keymap gives no keycode comes as
 `scancode | 1 << 30`: name it in `key_aliases` to have it act as Back,
 or take it in `on_key`. In a text field of one line up and down leave it

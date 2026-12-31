@@ -139,7 +139,7 @@ fn key(s: *Surface, k: *const c.KeyboardEvent) void {
         if (!s.frame()) in.key = null;
         in.shift = mods.shift;
         // The Tab order took the focus out of sight: into view.
-        if (p.move != null and spatial.reveal(&s.ctx, s.ctx.focus)) _ = s.frame();
+        if (p.move != null and s.ctx.reveal(s.ctx.focus)) _ = s.frame();
     }
 }
 

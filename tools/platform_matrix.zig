@@ -205,6 +205,24 @@ pub const features = [_]Feature{
         },
     },
     .{
+        .name = "a11y page scroll reaches the host",
+        .why = "access_scroll pages a scroll box from the last layout: VoiceOver's three-finger swipe on iOS, and an AXScrollArea's scroll bars on macOS; the other hosts' bridges do not call it yet",
+        .macos = .yes,
+        .ios = .yes,
+        .linux = .no,
+        .windows = .no,
+        .android = .no,
+        .web = .no,
+        .evidence = &.{
+            .{ .path = "src/ui/access_scroll.zig", .needle = "pub fn pageBy(", .want = .present },
+            .{ .path = "src/ui/a11y_scroll.zig", .needle = "access_scroll.pageBy", .want = .present },
+            .{ .path = "src/ios/access.zig", .needle = "access_scroll.pageBy", .want = .present },
+            .{ .path = "src/android/access.zig", .needle = "access_scroll", .want = .absent },
+            .{ .path = "src/windows/automation.zig", .needle = "access_scroll", .want = .absent },
+            .{ .path = "src/web/interaction.zig", .needle = "access_scroll", .want = .absent },
+        },
+    },
+    .{
         .name = "Android IME selection range",
         .android = .yes,
         .evidence = &.{

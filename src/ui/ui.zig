@@ -54,6 +54,7 @@ pub const A11yRole = ctx_mod.A11yRole;
 pub const A11yItem = ctx_mod.A11yItem;
 /// Accessibility: labels, headings, announcements, Dynamic Type (`access.zig`).
 pub const access = @import("access.zig");
+pub const access_scroll = @import("access_scroll.zig");
 /// Key combinations as the platform writes them: `ui.keys.label("⌘P")`.
 pub const keys = @import("keys.zig");
 /// The line icons drawn where there are no SF Symbols, by name.
@@ -427,6 +428,8 @@ test {
     _ = @import("tests_dock.zig");
     _ = @import("tests_dock_hooks.zig");
     _ = @import("tests_scroll_api.zig");
+    _ = @import("tests_access_scroll.zig");
+    _ = @import("access_scroll.zig");
     _ = @import("markdown.zig");
     _ = @import("tests_tester_verbs.zig");
     _ = @import("wake_trace.zig");

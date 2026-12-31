@@ -7,11 +7,15 @@
 //! focus stays on it across frames. Activating one (a double tap) clicks
 //! its box (`Context.a11yPress`); swiping up or down on an adjustable one
 //! steps it (`Context.a11yStep`). A listbox is a list container
-//! (`UIAccessibilityContainerTypeList`) holding its options.
+//! (`UIAccessibilityContainerTypeList`) holding its options. A three-finger
+//! swipe (`accessibilityScroll:`) pages the scroll box around the focused
+//! element, or else the view's first box that can move that way, and
+//! VoiceOver says the page it shows.
 const std = @import("std");
 const objc = @import("../objc.zig");
 const access = @import("../ui/access.zig");
 const access_selection = @import("../ui/access_selection.zig");
+const access_scroll = @import("../ui/access_scroll.zig");
 const model = @import("access_model.zig");
 const Surface = @import("surface.zig").Surface;
 
@@ -26,6 +30,7 @@ extern "c" const UIAccessibilityTraitAdjustable: u64;
 extern "c" const UIAccessibilityLayoutChangedNotification: u32;
 extern "c" const UIAccessibilityScreenChangedNotification: u32;
 extern "c" const UIAccessibilityAnnouncementNotification: u32;
+extern "c" const UIAccessibilityPageScrolledNotification: u32;
 extern "c" fn UIAccessibilityPostNotification(notification: u32, argument: ?objc.Object) void;
 extern "c" fn UIAccessibilityIsVoiceOverRunning() bool;
 extern "c" fn UIAccessibilityDarkerSystemColorsEnabled() bool;
@@ -43,6 +48,8 @@ const Payload = struct {
     editable: bool = false,
     enabled: bool = true,
     role: access.Role = .group,
+    /// The scroll box around it (`Element.scroller`), 0 when none.
+    scroller: u64 = 0,
     /// Inside a listbox: its frame is converted from `rect`, as the
     /// container is an element rather than the view.
     nested: bool = false,
@@ -91,6 +98,7 @@ fn forget(gpa: std.mem.Allocator, el: objc.Object) void {
 pub const view_methods = [_]objc.Method{
     .{ .name = "isAccessibilityElement", .imp = &viewIsElement, .types = "c@:" },
     .{ .name = "accessibilityElements", .imp = &viewElements, .types = "@@:" },
+    .{ .name = "accessibilityScroll:", .imp = &viewScroll, .types = "c@:q" },
 };
 
 fn viewIsElement(_: objc.Object, _: objc.SEL) callconv(.c) objc.BOOL {
@@ -112,6 +120,7 @@ fn elementClass() objc.Class {
             .{ .name = "accessibilityIncrement", .imp = &increment, .types = "v@:" },
             .{ .name = "accessibilityDecrement", .imp = &decrement, .types = "v@:" },
             .{ .name = "accessibilityFrame", .imp = &frameOf, .types = "{CGRect={CGPoint=dd}{CGSize=dd}}@:" },
+            .{ .name = "accessibilityScroll:", .imp = &elemScroll, .types = "c@:q" },
         },
     });
 }
@@ -205,6 +214,7 @@ pub fn elements(s: *Surface) ?objc.Object {
         p.editable = model.isEditable(e);
         p.enabled = e.enabled;
         p.role = e.role;
+        p.scroller = e.scroller;
         update(el, e);
         const listbox = e.role == .listbox;
         objc.msg(void, el, "setIsAccessibilityElement:", .{if (listbox) objc.NO else objc.YES});
@@ -313,6 +323,42 @@ fn frameOf(obj: objc.Object, _: objc.SEL) callconv(.c) objc.CGRect {
     const p = objc.getZig(Payload, obj) orelse return .{};
     if (!p.nested or p.surface.dead) return objc.msgSuper(objc.CGRect, obj, objc.class("UIAccessibilityElement"), "accessibilityFrame", .{});
     return UIAccessibilityConvertFrameToScreenCoordinates(p.rect, p.surface.uiview);
+}
+
+/// A three-finger swipe on an element: its scroll box pages. NO lets
+/// UIKit ask the view, which tries the other boxes.
+fn elemScroll(obj: objc.Object, _: objc.SEL, direction: objc.NSInteger) callconv(.c) objc.BOOL {
+    const p = objc.getZig(Payload, obj) orelse return objc.NO;
+    if (p.surface.dead or p.scroller == 0) return objc.NO;
+    return pageScroll(p.surface, p.scroller, direction);
+}
+
+/// The swipe reached the view: the first box in reading order that moves.
+fn viewScroll(obj: objc.Object, _: objc.SEL, direction: objc.NSInteger) callconv(.c) objc.BOOL {
+    const s = objc.getZig(Surface, obj) orelse return objc.NO;
+    if (s.dead) return objc.NO;
+    const arr = s.access.array orelse return objc.NO;
+    const n = objc.msg(objc.NSUInteger, arr, "count", .{});
+    var tried: u64 = 0;
+    for (0..n) |k| {
+        const el = objc.msg(objc.Object, arr, "objectAtIndex:", .{@as(objc.NSUInteger, k)});
+        const p = objc.getZig(Payload, el) orelse continue;
+        if (p.scroller == 0 or p.scroller == tried) continue;
+        tried = p.scroller;
+        if (pageScroll(s, p.scroller, direction) == objc.YES) return objc.YES;
+    }
+    return objc.NO;
+}
+
+fn pageScroll(s: *Surface, scroller: u64, direction: objc.NSInteger) objc.BOOL {
+    const want = model.scrollWant(direction) orelse return objc.NO;
+    s.depth += 1;
+    defer s.leave();
+    const page = access_scroll.pageBy(&s.ctx, scroller, want) orelse return objc.NO;
+    s.frame();
+    var buf: [48]u8 = undefined;
+    UIAccessibilityPostNotification(UIAccessibilityPageScrolledNotification, objc.nsString(model.pageMessage(&buf, page)));
+    return objc.YES;
 }
 
 fn increment(obj: objc.Object, _: objc.SEL) callconv(.c) void {

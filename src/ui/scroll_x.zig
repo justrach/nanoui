@@ -1,8 +1,10 @@
-//! Scroll offsets set by hand and by the wheel's x (`Style.scroll_x`);
+//! Scroll offsets set by hand and by the wheel's x (`Style.scroll_x`), and
+//! an element revealed through the boxes around it, across and down;
 //! `layout.arrange` clamps them to the content.
 const std = @import("std");
 const types = @import("types.zig");
 const Context = @import("context.zig").Context;
+const none = @import("context.zig").none;
 
 pub const Axis = enum { x, y };
 
@@ -140,7 +142,59 @@ pub fn setScrollOffset(c: *Context, id: u64, axis: Axis, value: f32) void {
 
 /// The furthest box `id` scrolls down, as last laid out (0: it all fits).
 pub fn scrollMax(c: *const Context, id: u64) f32 {
-    return c.scroll_max.get(id) orelse 0;
+    return maxAlong(c, id, .y);
+}
+
+/// The furthest box `id` scrolls along `axis`, as last laid out.
+pub fn maxAlong(c: *const Context, id: u64, axis: Axis) f32 {
+    const map = if (axis == .x) &c.scroll_x_max else &c.scroll_max;
+    return map.get(id) orelse 0;
+}
+
+/// Scrolls the boxes around box `id` until it is inside them, as far as
+/// they go: a focus moved by a screen reader or a D-pad brought into view.
+/// True when one scrolled: draw another frame, whose layout moves it.
+pub fn reveal(c: *Context, id: u64) bool {
+    var i = c.nodeIndex(id) orelse return false;
+    var r = c.nodes.items[i].rect;
+    var scrolled = false;
+    i = c.nodes.items[i].parent;
+    while (i != none and i < c.nodes.items.len) : (i = c.nodes.items[i].parent) {
+        const n = c.nodes.items[i];
+        if (!n.style.scroll_x and !n.style.scroll) continue;
+        if (n.style.scroll_x and revealAlong(c, n.id, .x, n.rect.x, n.rect.w, &r.x, r.w)) scrolled = true;
+        if (n.style.scroll and revealAlong(c, n.id, .y, n.rect.y, n.rect.h, &r.y, r.h)) scrolled = true;
+        // What this box still clips is out of sight: the boxes around it
+        // show the part it shows.
+        r = r.intersect(n.rect);
+    }
+    return scrolled;
+}
+
+/// Scrolls box `id` along `axis` so the span at `at.*` of `len` points is
+/// inside its view at `view` of `view_len`, as far as the box goes, and
+/// moves the span with it. True when it scrolled.
+fn revealAlong(c: *Context, id: u64, axis: Axis, view: f32, view_len: f32, at: *f32, len: f32) bool {
+    const now = scrollOffset(c, id, axis);
+    const want = std.math.clamp(now + offsetInto(view, view_len, at.*, len), 0, maxAlong(c, id, axis));
+    if (@abs(want - now) <= 0.5) return false;
+    setScroll(c, id, axis, want);
+    at.* -= want - now;
+    return true;
+}
+
+/// How far a view scrolls on to hold a span: 0 when it already does.
+fn offsetInto(view: f32, view_len: f32, at: f32, len: f32) f32 {
+    const margin: f32 = 8;
+    if (at < view + margin) return at - view - margin;
+    const over = at + len + margin - (view + view_len);
+    return if (over > 0) @min(over, at - view - margin) else 0;
+}
+
+test "reveal: a span out of view scrolls just into it" {
+    try std.testing.expectEqual(@as(f32, 0), offsetInto(100, 300, 200, 40));
+    try std.testing.expectEqual(@as(f32, 48), offsetInto(100, 300, 400, 40));
+    try std.testing.expectEqual(@as(f32, -68), offsetInto(100, 300, 40, 40));
 }
 
 /// Whether box `id` is scrolled to its end (within a point), or has

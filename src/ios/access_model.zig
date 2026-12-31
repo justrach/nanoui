@@ -5,6 +5,41 @@ const std = @import("std");
 const access = @import("../ui/access.zig");
 const ui = @import("../ui/ui.zig");
 
+const access_scroll = @import("../ui/access_scroll.zig");
+
+/// VoiceOver's three-finger swipe (`UIAccessibilityScrollDirection`) as a
+/// page asked of a scroll box. The swipe names where the fingers go, and
+/// the content follows them: up shows what is below.
+pub fn scrollWant(direction: isize) ?access_scroll.Want {
+    return switch (direction) {
+        1 => .left,
+        2 => .right,
+        3 => .down,
+        4 => .up,
+        5 => .next,
+        6 => .previous,
+        else => null,
+    };
+}
+
+/// What VoiceOver says after a page scroll.
+pub fn pageMessage(buf: []u8, p: access_scroll.Page) []const u8 {
+    return std.fmt.bufPrint(buf, "Page {d} of {d}", .{ p.page, p.pages }) catch "";
+}
+
+test "a three-finger swipe pages the way the content follows the fingers" {
+    // UIAccessibilityScrollDirectionRight, Left, Up, Down, Next, Previous.
+    try std.testing.expectEqual(access_scroll.Want.left, scrollWant(1).?);
+    try std.testing.expectEqual(access_scroll.Want.right, scrollWant(2).?);
+    try std.testing.expectEqual(access_scroll.Want.down, scrollWant(3).?);
+    try std.testing.expectEqual(access_scroll.Want.up, scrollWant(4).?);
+    try std.testing.expectEqual(access_scroll.Want.next, scrollWant(5).?);
+    try std.testing.expectEqual(access_scroll.Want.previous, scrollWant(6).?);
+    try std.testing.expectEqual(@as(?access_scroll.Want, null), scrollWant(0));
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("Page 2 of 5", pageMessage(&buf, .{ .page = 2, .pages = 5 }));
+}
+
 pub fn valueOf(e: access.Element) []const u8 {
     if (e.password) return "";
     if (e.value.len > 0) return e.value;

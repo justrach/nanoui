@@ -257,9 +257,11 @@ pub fn arrange(c: *Context, index: u32, rect_in: types.Rect) void {
                 if (!c.node(child).style.absolute) content_w = @max(content_w, c.node(child).measured.w);
             }
         }
+        const max_x = @max(0, content_w - inner.w);
+        c.scroll_x_max.put(c.gpa, n.id, max_x) catch {};
         // Moved by the wheel's x before the view was built (`scroll_x.zig`).
         if (c.scroll_x.getPtr(n.id)) |s| {
-            s.* = std.math.clamp(s.*, 0, @max(0, content_w - inner.w));
+            s.* = std.math.clamp(s.*, 0, max_x);
             scroll_x = s.*;
         }
     }
